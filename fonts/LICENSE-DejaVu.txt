@@ -1,0 +1,4 @@
+DejaVu Sans (fonts/DejaVuSans.ttf) — шрифт DejaVu Fonts, свободная лицензия (Bitstream Vera Fonts Copyright + public domain
+для изменений DejaVu). Разрешено свободное использование и распространение, в том числе в составе игр.
+Подробнее: https://dejavu-fonts.github.io/License.html
+Вы можете заменить этот файл любым другим .ttf — движок берёт первый .ttf из папки fonts/ (для кириллицы нужен шрифт с её поддержкой).

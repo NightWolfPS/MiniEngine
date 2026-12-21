@@ -1,0 +1,178 @@
+#pragma once
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <unordered_map>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <sstream>
+#include <cstdio>
+#include <cmath>
+#include "Vfs.hpp"
+#include <array>
+
+// Слой материала на грани: текстура (пусто = сплошной цвет tint), тайлинг, смещение, прозрачность, режим смешивания.
+// mode: 0 = mix (обычное наложение), 1 = multiply (умножение), 2 = add (сложение). world = тайлинг "на метр" вместо "на грань".
+struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; };
+using Faces = std::array<std::vector<Layer>, 6>;   // грани: +X, -X, +Y(верх), -Y(низ), +Z, -Z; слои снизу вверх
+
+struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
+
+// type: "mesh" (обычный объект), "light" (точечный свет), "spawn" (точка появления игрока),
+//       "trigger" (зона: action = next_level | respawn | lua, target = путь сцены)
+struct Entity {
+    int id = 0, parent = -1, owner = -1;
+    std::string name = "Entity", type = "mesh", mesh = "cube", script, action = "next_level", target;
+    glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
+    bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
+    bool shadow = true;                              // mesh: отбрасывает тень; light: лампа создаёт тени
+    // Параметры формы (mesh = cube | sphere | cone | torus):
+    //   cube : sides = число боковых граней (4 = куб, больше = призма/цилиндр)
+    //   cone : sides = число боковых граней (4 = пирамида, больше = конус)
+    //   sphere: sides = сегменты, rings = кольца
+    //   torus: sides = сегменты кольца, rings = сегменты трубки, inner = толщина трубки
+    int sides = 4, rings = 8; float inner = 0.3f; bool smooth = false;   // smooth = сглаженные нормали
+    Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf)
+    bool grounded = false;                           // не сохраняется
+};
+
+// Задаёт форму и параметры по умолчанию для типа меша
+inline void defaultShape(Entity& e, const std::string& mesh) {
+    e.mesh = mesh;
+    if (mesh == "cube")   { e.sides = 4;  e.rings = 8;  e.smooth = false; }
+    if (mesh == "cone")   { e.sides = 24; e.rings = 8;  e.smooth = true; }
+    if (mesh == "sphere") { e.sides = 24; e.rings = 12; e.smooth = true; }
+    if (mesh == "torus")  { e.sides = 28; e.rings = 14; e.inner = 0.3f; e.smooth = true; }
+}
+
+struct Scene {
+    std::unordered_map<int, Entity> ents;
+    int next = 1;
+    std::string gameScript = "scripts/game.lua", nextScene;   // nextScene: куда ведёт "конец уровня" без явной цели
+    glm::vec3 ambient{0.3f}; float sun = 0.8f;
+    float sunYaw = 53.f, sunPitch = 63.f;           // направление солнца: азимут и высота над горизонтом (градусы)
+    bool shadows = true; int shadowRes = 2048; float shadowDist = 40.f;   // динамические тени: вкл, разрешение, дальность от камеры
+    glm::vec3 sunDir() const {                       // направление ОТ поверхности К солнцу
+        float y = glm::radians(sunYaw), p = glm::radians(glm::clamp(sunPitch, 5.f, 89.f));
+        return glm::vec3(std::sin(y) * std::cos(p), std::sin(p), std::cos(y) * std::cos(p));
+    }
+    std::unordered_map<int, Faces> mats;             // клиент: материалы, полученные от сервера (id сущности -> слои)
+
+    Entity& add(const std::string& n) { Entity e; e.id = next++; e.name = n; return ents[e.id] = e; }
+    Entity* get(int id) { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
+    void remove(int id) {
+        std::vector<int> kids;
+        for (auto& [k, e] : ents) if (e.parent == id) kids.push_back(k);
+        for (int k : kids) remove(k);
+        ents.erase(id);
+    }
+    // Поворот объекта — в том же порядке, что и в world() (Y, X, Z); по нему строится и коллайдер
+    static glm::mat3 rotMat(const Entity& e) {
+        glm::mat4 m(1.f);
+        m = glm::rotate(m, glm::radians(e.rot.y), {0, 1, 0});
+        m = glm::rotate(m, glm::radians(e.rot.x), {1, 0, 0});
+        m = glm::rotate(m, glm::radians(e.rot.z), {0, 0, 1});
+        return glm::mat3(m);
+    }
+    // Мировая матрица БЕЗ масштаба (чтобы оружие-ребёнок не искажалось). Масштаб применяется при отрисовке.
+    glm::mat4 world(const Entity& e) {
+        glm::mat4 m = glm::translate(glm::mat4(1), e.pos);
+        m = glm::rotate(m, glm::radians(e.rot.y), {0, 1, 0});
+        m = glm::rotate(m, glm::radians(e.rot.x), {1, 0, 0});
+        m = glm::rotate(m, glm::radians(e.rot.z), {0, 0, 1});
+        if (e.parent >= 0) if (auto* p = get(e.parent)) m = world(*p) * m;
+        return m;
+    }
+
+    static std::string enc(const std::string& s) {      // безопасная запись путей (пробелы и спецсимволы -> %XX)
+        if (s.empty()) return "-";
+        std::string r; char b[8];
+        for (unsigned char c : s) { if (c == ' ' || c == '%' || c == ';' || c == '|' || c == '=' || c < 32) { std::snprintf(b, sizeof b, "%%%02X", c); r += b; } else r += (char)c; }
+        return r;
+    }
+    static std::string dec(const std::string& s) {
+        if (s == "-") return "";
+        std::string r;
+        for (size_t i = 0; i < s.size(); i++) { if (s[i] == '%' && i + 2 < s.size()) { r += (char)std::stoi(s.substr(i + 1, 2), nullptr, 16); i += 2; } else r += s[i]; }
+        return r;
+    }
+    static std::vector<std::string> split(const std::string& s, char d) {
+        std::vector<std::string> r; std::string cur; for (char c : s) { if (c == d) { r.push_back(cur); cur.clear(); } else cur += c; } r.push_back(cur); return r;
+    }
+    static std::string layersStr(const std::vector<Layer>& L) {
+        std::string r;
+        for (size_t i = 0; i < L.size(); i++) {
+            auto& l = L[i]; char b[256];
+            std::snprintf(b, sizeof b, "|%g,%g,%g|%g,%g|%g,%g|%g|%d|%d", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world);
+            if (i) r += ';'; r += enc(l.tex) + b;
+        }
+        return r;
+    }
+    static std::vector<Layer> parseLayers(const std::string& v) {
+        std::vector<Layer> out;
+        for (auto& ls : split(v, ';')) {
+            auto p = split(ls, '|'); if (p.size() < 7) continue;
+            Layer l; l.tex = dec(p[0]); l.tint = v3(p[1]);
+            std::sscanf(p[2].c_str(), "%f,%f", &l.scale.x, &l.scale.y); std::sscanf(p[3].c_str(), "%f,%f", &l.offset.x, &l.offset.y);
+            l.opacity = std::stof(p[4]); l.mode = std::stoi(p[5]); l.world = p[6] == "1"; out.push_back(l);
+        }
+        return out;
+    }
+
+    static std::string tok(std::string s) { if (s.empty()) return "-"; for (auto& c : s) if (c == ' ') c = '_'; return s; }
+    static std::string untok(const std::string& s) { return s == "-" ? "" : s; }
+    static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%g,%g,%g", v.x, v.y, v.z); return b; }
+    static glm::vec3 v3(const std::string& s) { glm::vec3 r(0); std::sscanf(s.c_str(), "%f,%f,%f", &r.x, &r.y, &r.z); return r; }
+
+    void save(const std::string& path) {
+        std::ofstream f(path);
+        f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\n";
+        for (auto& [k, e] : ents) {
+            f << "e id=" << e.id << " parent=" << e.parent << " owner=" << e.owner << " name=" << tok(e.name) << " type=" << tok(e.type)
+              << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
+              << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
+              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow
+              << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth;
+            for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
+            f << "\n";
+        }
+    }
+    bool load(const std::string& path) {
+        std::string data; if (!vfs::read(path, data)) return false;   // с диска или из архива внутри exe
+        std::istringstream f(data);
+        *this = Scene(); std::string line;
+        while (std::getline(f, line)) {
+            std::istringstream s(line); std::string t; s >> t;
+            if (t == "game") { s >> gameScript; gameScript = untok(gameScript); }
+            else if (t == "next") { s >> nextScene; nextScene = untok(nextScene); }
+            else if (t == "ambient") { std::string v; s >> v; ambient = v3(v); }
+            else if (t == "sun") s >> sun;
+            else if (t == "sundir") s >> sunYaw >> sunPitch;
+            else if (t == "shadows") { int on = 1; s >> on >> shadowRes >> shadowDist; shadows = on != 0; }
+            else if (t == "e") {
+                Entity e; std::string w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") e.id = std::stoi(v); else if (k == "parent") e.parent = std::stoi(v); else if (k == "owner") e.owner = std::stoi(v);
+                    else if (k == "name") e.name = untok(v); else if (k == "type") e.type = untok(v); else if (k == "mesh") e.mesh = untok(v);
+                    else if (k == "script") e.script = untok(v); else if (k == "action") e.action = untok(v); else if (k == "target") e.target = untok(v);
+                    else if (k == "pos") e.pos = v3(v); else if (k == "rot") e.rot = v3(v); else if (k == "scale") e.scale = v3(v); else if (k == "color") e.color = v3(v);
+                    else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1"; else if (k == "lockrot") e.lockrot = v == "1";
+                    else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
+                    else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d", &e.sides, &e.rings, &e.inner, &sm); e.smooth = sm != 0; }
+                    else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
+                }
+                ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+            else if (t == "entity") {   // старый формат (v1) — чтобы не потерять прежние сцены
+                Entity e; std::string n, m, sc;
+                s >> e.id >> e.parent >> e.owner >> n >> m >> sc >> e.pos.x >> e.pos.y >> e.pos.z >> e.rot.x >> e.rot.y >> e.rot.z
+                  >> e.scale.x >> e.scale.y >> e.scale.z >> e.color.r >> e.color.g >> e.color.b >> e.body >> e.dynamic >> e.mass;
+                e.name = untok(n); e.mesh = untok(m); e.script = untok(sc);
+                ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+        }
+        return true;
+    }
+};

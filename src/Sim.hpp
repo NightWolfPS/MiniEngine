@@ -1,0 +1,222 @@
+#pragma once
+extern "C" {
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+}
+#include "Physics.hpp"
+#include "Vfs.hpp"
+#include <unordered_set>
+#include <cstdio>
+
+// Симуляция игры: сцена + физика + Lua + триггеры. Используется и в одиночной игре, и на сервере.
+struct Sim {
+    Scene scene; Physics phys{scene};
+    lua_State* L = nullptr;
+    std::unordered_map<int, Input> inputs;   // ввод по id игрока
+    std::unordered_map<int, int> envs;       // entity id -> ссылка на Lua-окружение скрипта
+    std::unordered_set<int> started;
+    std::unordered_set<long long> inside;    // пары (триггер, тело), которые уже внутри зоны
+    std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
+    std::string pendingScene; bool sceneChanged = false;
+    int spawnIdx = 0; double time = 0;
+
+    Sim() = default; Sim(const Sim&) = delete;
+    ~Sim() { if (L) lua_close(L); }
+
+    void start();
+    int join(int pid);
+    void leave(int pid) {
+        for (auto& [k, e] : scene.ents) if (e.owner == pid && e.parent < 0) { scene.remove(k); break; }
+        inputs.erase(pid);
+    }
+    void update(float dt);
+    void call(int id, const char* fn, float arg, bool hasArg);
+    int envOf(Entity& e);
+    glm::vec3 nextSpawn();
+    void triggers();
+    void fire(int tid, int bid);
+    void switchScene(const std::string& path);
+};
+
+static Sim* S = nullptr;   // текущая симуляция для Lua-функций
+
+// Загружает Lua-файл (с диска или из архива игры). Как luaL_loadfile: при ошибке кладёт сообщение на стек.
+static int loadLuaFile(lua_State* L, const std::string& path) {
+    std::string data;
+    if (!vfs::read(path, data)) { lua_pushfstring(L, "cannot open %s", path.c_str()); return LUA_ERRFILE; }
+    return luaL_loadbuffer(L, data.data(), data.size(), ("@" + path).c_str());
+}
+
+#define LF(n) static int n(lua_State* L)
+static Entity* E_(lua_State* L, int i) { return S->scene.get((int)luaL_checkinteger(L, i)); }
+static glm::vec3 V_(lua_State* L, int i) { return {(float)luaL_checknumber(L, i), (float)luaL_checknumber(L, i + 1), (float)luaL_checknumber(L, i + 2)}; }
+static int pushV(lua_State* L, glm::vec3 v) { lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z); return 3; }
+
+LF(l_spawn)   { auto& e = S->scene.add(luaL_checkstring(L, 1)); defaultShape(e, luaL_checkstring(L, 2)); e.pos = V_(L, 3); lua_pushinteger(L, e.id); return 1; }   // mesh: cube | sphere | cone | torus | none
+LF(l_set_shape) {   // id, sides, rings, inner, smooth — параметры формы (см. Entity)
+    if (auto* e = E_(L, 1)) { e->sides = (int)luaL_optinteger(L, 2, e->sides); e->rings = (int)luaL_optinteger(L, 3, e->rings); e->inner = (float)luaL_optnumber(L, 4, e->inner); if (lua_gettop(L) >= 5) e->smooth = lua_toboolean(L, 5); }
+    return 0;
+}
+LF(l_spawn_light) {   // x,y,z, r,g,b, intensity, range -> id
+    auto& e = S->scene.add("Light"); e.type = "light"; e.mesh = "none"; e.pos = V_(L, 1); e.color = V_(L, 4);
+    e.intensity = (float)luaL_optnumber(L, 7, 1); e.range = (float)luaL_optnumber(L, 8, 12); e.shadow = false;   // лампы из Lua (вспышки) без теней
+    lua_pushinteger(L, e.id); return 1;
+}
+LF(l_set_light) { if (auto* e = E_(L, 1)) { e->intensity = (float)luaL_checknumber(L, 2); if (lua_gettop(L) >= 3) e->range = (float)luaL_checknumber(L, 3); } return 0; }
+LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
+LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
+LF(l_get_name) { auto* e = E_(L, 1); lua_pushstring(L, e ? e->name.c_str() : ""); return 1; }
+LF(l_destroy) { S->scene.remove((int)luaL_checkinteger(L, 1)); return 0; }
+LF(l_exists)  { lua_pushboolean(L, E_(L, 1) != nullptr); return 1; }
+LF(l_set_pos) { if (auto* e = E_(L, 1)) e->pos = V_(L, 2); return 0; }
+LF(l_get_pos) { auto* e = E_(L, 1); return e ? pushV(L, e->pos) : 0; }
+LF(l_world_pos) { auto* e = E_(L, 1); return e ? pushV(L, glm::vec3(S->scene.world(*e)[3])) : 0; }
+LF(l_set_rot) { if (auto* e = E_(L, 1)) e->rot = V_(L, 2); return 0; }
+LF(l_set_scale) { if (auto* e = E_(L, 1)) e->scale = V_(L, 2); return 0; }
+LF(l_set_color) { if (auto* e = E_(L, 1)) e->color = V_(L, 2); return 0; }
+LF(l_set_vel) { if (auto* e = E_(L, 1)) e->vel = V_(L, 2); return 0; }
+LF(l_add_vel) { if (auto* e = E_(L, 1)) e->vel += V_(L, 2); return 0; }
+LF(l_get_vel) { auto* e = E_(L, 1); return e ? pushV(L, e->vel) : 0; }
+LF(l_set_body) { if (auto* e = E_(L, 1)) { e->body = lua_toboolean(L, 2); e->dynamic = lua_toboolean(L, 3); e->mass = (float)luaL_optnumber(L, 4, 1); if (lua_gettop(L) >= 5) e->lockrot = lua_toboolean(L, 5); } return 0; }
+LF(l_grounded) { auto* e = E_(L, 1); lua_pushboolean(L, e && e->grounded); return 1; }
+LF(l_attach)  { auto* c = E_(L, 1); if (c) c->parent = (int)luaL_checkinteger(L, 2); return 0; }   // привязка (оружие -> игрок)
+LF(l_get_parent) { auto* e = E_(L, 1); lua_pushinteger(L, e ? e->parent : -1); return 1; }
+LF(l_set_script) { if (auto* e = E_(L, 1)) e->script = luaL_checkstring(L, 2); return 0; }
+LF(l_set_owner) { if (auto* e = E_(L, 1)) e->owner = (int)luaL_checkinteger(L, 2); return 0; }
+LF(l_get_owner) { auto* e = E_(L, 1); lua_pushinteger(L, e ? e->owner : -1); return 1; }
+LF(l_find) {
+    std::string n = luaL_checkstring(L, 1);
+    for (auto& [k, e] : S->scene.ents) if (e.name == n) { lua_pushinteger(L, k); return 1; }
+    return 0;
+}
+LF(l_time) { lua_pushnumber(L, S->time); return 1; }
+LF(l_input) {
+    Input& in = S->inputs[(int)luaL_checkinteger(L, 1)];
+    lua_newtable(L);
+    lua_pushnumber(L, in.fx); lua_setfield(L, -2, "fx");   lua_pushnumber(L, in.fz); lua_setfield(L, -2, "fz");
+    lua_pushnumber(L, in.yaw); lua_setfield(L, -2, "yaw"); lua_pushnumber(L, in.pitch); lua_setfield(L, -2, "pitch");
+    lua_pushboolean(L, in.jump); lua_setfield(L, -2, "jump"); lua_pushboolean(L, in.fire); lua_setfield(L, -2, "fire");
+    return 1;
+}
+LF(l_raycast) {  // ox,oy,oz, dx,dy,dz, maxdist, ignoreId -> id, hx,hy,hz
+    glm::vec3 o = V_(L, 1), d = V_(L, 4); float t;
+    int id = S->phys.raycast(o, glm::normalize(d), (float)luaL_checknumber(L, 7), (int)luaL_optinteger(L, 8, -1), t);
+    if (id < 0) return 0;
+    lua_pushinteger(L, id); pushV(L, o + glm::normalize(d) * t); return 4;
+}
+
+inline void Sim::start() {
+    if (L) { lua_close(L); L = nullptr; }
+    envs.clear(); started.clear();
+    S = this; L = luaL_newstate(); luaL_openlibs(L);
+    static const luaL_Reg fns[] = {
+        {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
+        {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
+        {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
+        {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
+        {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"attach", l_attach},
+        {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
+        {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast}, {nullptr, nullptr}};
+    luaL_newlib(L, fns); lua_setglobal(L, "engine");
+    if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
+        std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1);
+    }
+}
+
+inline int Sim::join(int pid) {   // вызывает on_player_join(pid) из game.lua
+    S = this; inputs[pid] = Input{};
+    lua_getglobal(L, "on_player_join");
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return -1; }
+    lua_pushinteger(L, pid);
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1); return -1; }
+    int id = (int)lua_tointeger(L, -1); lua_pop(L, 1); return id;
+}
+
+inline glm::vec3 Sim::nextSpawn() {
+    std::vector<int> ids;
+    for (auto& [k, e] : scene.ents) if (e.type == "spawn") ids.push_back(k);
+    if (ids.empty()) return {0, 2, 0};
+    std::sort(ids.begin(), ids.end());
+    return glm::vec3(scene.world(scene.ents[ids[spawnIdx++ % ids.size()]])[3]);
+}
+
+inline int Sim::envOf(Entity& e) {
+    auto it = envs.find(e.id); if (it != envs.end()) return it->second;
+    int ref = LUA_NOREF;
+    if (!e.script.empty()) {
+        lua_newtable(L);                                    // env
+        lua_newtable(L); lua_getglobal(L, "_G"); lua_setfield(L, -2, "__index"); lua_setmetatable(L, -2);
+        if (loadLuaFile(L, e.script) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 2); }
+        else {
+            lua_pushvalue(L, -2); lua_setupvalue(L, -2, 1);  // _ENV чанка = env (у каждой сущности свои переменные)
+            if (lua_pcall(L, 0, 0, 0) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1); }
+            ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        }
+    }
+    envs[e.id] = ref; return ref;
+}
+
+inline void Sim::call(int id, const char* fn, float arg, bool hasArg) {
+    Entity* e = scene.get(id); if (!e) return;
+    int ref = envOf(*e); if (ref == LUA_NOREF) return;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    lua_pushstring(L, fn); lua_rawget(L, -2);
+    if (lua_isfunction(L, -1)) {
+        lua_pushinteger(L, id); if (hasArg) lua_pushnumber(L, arg);
+        if (lua_pcall(L, hasArg ? 2 : 1, 0, 0) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1); }
+    } else lua_pop(L, 1);
+    lua_pop(L, 1);
+}
+
+// Сработал триггер tid от тела bid (один раз при входе в зону)
+inline void Sim::fire(int tid, int bid) {
+    lua_getglobal(L, "on_trigger");                          // необязательный хук из game.lua: on_trigger(trigger_id, body_id)
+    if (lua_isfunction(L, -1)) {
+        lua_pushinteger(L, tid); lua_pushinteger(L, bid);
+        if (lua_pcall(L, 2, 0, 0) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1); }
+    } else lua_pop(L, 1);
+    Entity* t = scene.get(tid); Entity* b = scene.get(bid); if (!t || !b) return;
+    bool player = b->owner >= 0;
+    if (t->action == "next_level") { if (player) pendingScene = t->target.empty() ? scene.nextScene : t->target; }
+    else if (t->action == "respawn") { if (player) { b->pos = nextSpawn(); b->vel = glm::vec3(0); } else scene.remove(bid); }
+}
+
+inline void Sim::triggers() {
+    std::vector<int> trig, bodies;
+    for (auto& [k, e] : scene.ents) {
+        if (e.type == "trigger") trig.push_back(k);
+        else if (e.body && e.dynamic && e.parent < 0) bodies.push_back(k);
+    }
+    for (int t : trig) for (int b : bodies) {
+        Entity* T = scene.get(t); Entity* B = scene.get(b); if (!T || !B) continue;
+        glm::vec3 n; float dp; long long key = (long long)t * 1000000 + b;
+        bool in = Physics::sat(Physics::obbOf(*T, glm::vec3(scene.world(*T)[3])), Physics::obbOf(*B), n, dp);   // зона тоже учитывает поворот
+        if (!in) { inside.erase(key); continue; }
+        if (!inside.insert(key).second) continue;
+        fire(t, b);
+        if (!pendingScene.empty()) return;
+    }
+}
+
+inline void Sim::switchScene(const std::string& path) {
+    Scene n; if (!n.load(path)) { std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str()); return; }
+    std::vector<int> pids; for (auto& [p, i] : inputs) pids.push_back(p);
+    scene = n; inside.clear(); spawnIdx = 0; rejoined.clear();
+    start();                                                  // перезапуск Lua под новую сцену
+    for (int p : pids) rejoined[p] = join(p);
+    sceneChanged = true;
+}
+
+inline void Sim::update(float dt) {
+    S = this;
+    std::vector<int> ids; for (auto& [k, e] : scene.ents) if (!e.script.empty()) ids.push_back(k);
+    for (int id : ids) {
+        if (!scene.get(id)) continue;
+        if (!started.count(id)) { started.insert(id); call(id, "on_start", 0, false); }
+        call(id, "on_update", dt, true);
+    }
+    phys.step(dt); time += dt;
+    triggers();
+    if (!pendingScene.empty()) { std::string p = pendingScene; pendingScene.clear(); switchScene(p); }
+}

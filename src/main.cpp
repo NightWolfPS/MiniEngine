@@ -1,0 +1,751 @@
+// MiniEngine: режимы запуска
+//   engine --editor [--scene scenes/main.scene]   редактор сцен
+//   engine --play   [--scene ...]                  одиночная игра
+//   engine --server [--scene ...]                  выделенный сервер (порт 7777)
+//   engine --client --host 127.0.0.1               клиент
+//   engine --game                                  игра с меню (как собранный exe)
+//   engine --build [--out dir]                     собрать игру в один exe без окна
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "Vfs.hpp"
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+#include <filesystem>
+#include <chrono>
+#include <thread>
+#include <memory>
+#include <cmath>
+#include <initializer_list>
+#include <cctype>
+#include "Sim.hpp"
+#include "Net.hpp"
+#include "Renderer.hpp"
+#include "Project.hpp"
+#include "UI.hpp"
+
+namespace fs = std::filesystem;
+static const int PORT = 7777;
+static const float STEP = 1.f / 60.f;
+
+static Layer mkLayer(const char* tex, float sx, float sy, bool world, float op = 1.f, int mode = 0, glm::vec3 tint = glm::vec3(1.f)) {
+    Layer l; l.tex = tex; l.scale = {sx, sy}; l.world = world; l.opacity = op; l.mode = mode; l.tint = tint; return l;
+}
+
+// ---------------- Шаблоны сцен ----------------
+static Entity& addType(Scene& s, const char* type, const char* name, glm::vec3 pos) {
+    auto& e = s.add(name); e.type = type; e.pos = pos;
+    if (e.type != "mesh") e.mesh = "none";
+    if (e.type == "light") { e.color = {1.f, 0.92f, 0.75f}; e.intensity = 1.2f; e.range = 18; }
+    if (e.type == "spawn") e.color = {0.2f, 1.f, 0.3f};
+    if (e.type == "trigger") { e.scale = {3, 3, 3}; e.color = {1.f, 0.45f, 0.1f}; e.action = "next_level"; }
+    return e;
+}
+static Entity& addShape(Scene& s, const char* name, const char* mesh, glm::vec3 pos, int sides = -1) {
+    auto& e = s.add(name); e.pos = pos; defaultShape(e, mesh);
+    if (sides > 0) { e.sides = sides; e.smooth = true; }     // цилиндр = куб с большим числом сторон
+    return e;
+}
+static Scene blankScene() {
+    Scene s;
+    auto& f = s.add("Floor"); f.pos = {0, -0.5f, 0}; f.scale = {60, 1, 60}; f.color = {0.35f, 0.55f, 0.35f}; f.body = true;
+    f.faces[2].push_back(mkLayer("textures/checker.png", 0.5f, 0.5f, true, 1.f, 0, glm::vec3(0.55f, 0.85f, 0.55f)));   // верх пола
+    addType(s, "spawn", "Spawn", {0, 1, 0}); addType(s, "light", "Lamp", {0, 6, 0});
+    return s;
+}
+static Scene demoScene() {
+    Scene s = blankScene(); s.nextScene = "scenes/level2.scene";
+    s.sunYaw = 210.f; s.sunPitch = 40.f;   // солнце напротив игрока: тени падают в его сторону
+    for (int i = 0; i < 12; i++) {
+        auto& b = s.add("Box"); b.pos = {(float)(i % 4) * 1.2f - 2, 0.5f + (i / 4) * 1.05f, -6};
+        b.color = {0.8f, 0.5f + 0.04f * i, 0.2f}; b.body = true; b.dynamic = true; b.mass = 1;
+        for (auto& fc : b.faces) { fc.push_back(mkLayer("textures/stripes.png", 1, 1, false)); fc.push_back(mkLayer("textures/noise.png", 2, 2, false, 0.5f, 1)); }   // 2 слоя на каждой грани
+    }
+    {   // примеры форм: цилиндр (куб с 24 сторонами), шар, конус, тор — все с физикой
+        auto& c = addShape(s, "Cylinder", "cube", {-4, 1.5f, -2}, 24); c.scale = {1, 2, 1}; c.color = {0.3f, 0.6f, 0.9f}; c.body = c.dynamic = true; c.mass = 2;
+        c.faces[0].push_back(mkLayer("textures/stripes.png", 1, 1, true, 1.f, 1, glm::vec3(0.5f, 0.8f, 1.f)));
+        auto& sp = addShape(s, "Sphere", "sphere", {-2, 3, -2}); sp.scale = {1.3f, 1.3f, 1.3f}; sp.color = {0.9f, 0.3f, 0.3f}; sp.body = sp.dynamic = true;
+        sp.faces[0].push_back(mkLayer("textures/checker.png", 4, 2, false, 1.f, 1));
+        auto& lp = addShape(s, "LowPolySphere", "sphere", {-2, 5, -4}); lp.sides = 6; lp.rings = 4; lp.smooth = false; lp.scale = {1.3f, 1.3f, 1.3f}; lp.color = {0.9f, 0.8f, 0.2f}; lp.body = lp.dynamic = true;
+        auto& co = addShape(s, "Cone", "cone", {0, 1.5f, -2}); co.scale = {1.5f, 2, 1.5f}; co.color = {0.4f, 0.8f, 0.4f}; co.body = co.dynamic = true; co.mass = 2;
+        auto& py = addShape(s, "Pyramid", "cone", {3, 1.5f, -2}); py.sides = 4; py.smooth = false; py.scale = {1.5f, 2, 1.5f}; py.color = {0.8f, 0.7f, 0.4f}; py.body = py.dynamic = true; py.mass = 2;
+        auto& to = addShape(s, "Torus", "torus", {5, 3, -1}); to.scale = {2, 2, 2}; to.color = {0.8f, 0.4f, 0.8f}; to.body = to.dynamic = true;
+    }
+    auto& w = s.add("Wall"); w.pos = {6, 1.5f, -4}; w.scale = {1, 3, 8}; w.color = {0.6f, 0.6f, 0.65f}; w.body = true;
+    w.faces[0].push_back(mkLayer("textures/bricks.png", 0.4f, 0.4f, true)); w.faces[1] = w.faces[0];   // кирпич на боковых гранях
+    { auto& mv = s.add("MovingBox"); mv.pos = {0, 3.6f, -3.5f}; mv.scale = {1.6f, 1.6f, 1.6f}; mv.color = {0.9f, 0.9f, 0.3f}; mv.body = true; mv.script = "scripts/mover.lua";   // двигается скриптом: тень следует за ним
+      mv.faces[2].push_back(mkLayer("textures/checker.png", 3, 3, false, 1.f, 1)); }
+    addType(s, "spawn", "Spawn2", {3, 1, 4});
+    auto& l = addType(s, "light", "RedLight", {6, 3, 2}); l.color = {1, 0.2f, 0.2f}; l.range = 14;
+    auto& ex = addType(s, "trigger", "Exit", {-10, 1.5f, -4}); ex.target = "scenes/level2.scene";   // конец уровня
+    auto& kz = addType(s, "trigger", "KillZone", {0, -15, 0}); kz.scale = {300, 2, 300}; kz.action = "respawn";
+    return s;
+}
+static Scene demoScene2() {
+    Scene s = blankScene(); s.ambient = {0.06f, 0.06f, 0.1f}; s.sun = 0.1f; s.nextScene = "scenes/main.scene";
+    for (auto& [k, e] : s.ents) if (e.type == "light") { e.color = {0.3f, 0.5f, 1.f}; e.intensity = 1.5f; }
+    for (int i = 0; i < 4; i++) {
+        auto& p = s.add("Platform"); p.pos = {(float)i * 5 - 2, 0.5f + i * 1.2f, -8.f - i * 2}; p.scale = {4, 1, 4};
+        p.color = {0.5f, 0.5f, 0.6f}; p.body = true;
+        p.faces[2].push_back(mkLayer("textures/bricks.png", 0.5f, 0.5f, true));
+        glm::vec3 lp = p.pos + glm::vec3(0, 2.5f, 0);
+        auto& l = addType(s, "light", "Lamp", lp); l.color = {1.f, 0.6f - 0.1f * i, 0.2f + 0.2f * i}; l.range = 9;
+    }
+    auto& ex = addType(s, "trigger", "Exit", {13, 5.5f, -14}); ex.target = "scenes/main.scene";
+    auto& kz = addType(s, "trigger", "KillZone", {0, -15, 0}); kz.scale = {300, 2, 300}; kz.action = "respawn";
+    return s;
+}
+
+// ---------------- Сцены на диске, связи ----------------
+using Graph = std::vector<std::pair<std::string, std::vector<std::string>>>;
+static std::vector<std::string> listScenes() {
+    std::vector<std::string> v;
+    if (fs::exists("scenes")) for (auto& p : fs::directory_iterator("scenes")) if (p.path().extension() == ".scene") v.push_back("scenes/" + p.path().filename().string());
+    std::sort(v.begin(), v.end()); return v;
+}
+static std::vector<std::string> linksOf(Scene& s) {
+    std::vector<std::string> r;
+    auto add = [&](const std::string& t) { if (!t.empty() && std::find(r.begin(), r.end(), t) == r.end()) r.push_back(t); };
+    add(s.nextScene);
+    for (auto& [k, e] : s.ents) if (e.type == "trigger" && e.action == "next_level") add(e.target);
+    return r;
+}
+static Graph buildGraph() {
+    Graph g; for (auto& f : listScenes()) { Scene t; t.load(f); g.push_back({f, linksOf(t)}); } return g;
+}
+
+// ---------------- UI-хелперы ----------------
+static void textField(const char* l, std::string& s) { char b[128]; std::snprintf(b, sizeof b, "%s", s.c_str()); if (ImGui::InputText(l, b, sizeof b)) s = b; }
+static bool strCombo(const char* l, std::string& val, std::initializer_list<const char*> opts) {
+    bool ch = false;
+    if (ImGui::BeginCombo(l, val.c_str())) {
+        for (auto o : opts) if (ImGui::Selectable(o, val == o)) { val = o; ch = true; }
+        ImGui::EndCombo();
+    }
+    return ch;
+}
+static bool sceneCombo(const char* l, std::string& val, const std::vector<std::string>& files) {
+    bool ch = false;
+    if (ImGui::BeginCombo(l, val.empty() ? "(none)" : val.c_str())) {
+        if (ImGui::Selectable("(none)", val.empty())) { val.clear(); ch = true; }
+        for (auto& f : files) if (ImGui::Selectable(f.c_str(), f == val)) { val = f; ch = true; }
+        ImGui::EndCombo();
+    }
+    return ch;
+}
+
+// ---------------- Текстуры: список, импорт ----------------
+static std::vector<std::string> g_drops;   // файлы, перетащенные в окно
+static void dropCb(GLFWwindow*, int n, const char** paths) { for (int i = 0; i < n; i++) g_drops.push_back(paths[i]); }
+static bool isImage(const fs::path& p) {
+    std::string e = p.extension().string(); for (auto& c : e) c = (char)std::tolower((unsigned char)c);
+    return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".tga";
+}
+static std::vector<std::string> listTextures() {
+    std::vector<std::string> v;
+    if (fs::exists("textures")) for (auto& p : fs::directory_iterator("textures")) if (isImage(p.path())) v.push_back("textures/" + p.path().filename().string());
+    std::sort(v.begin(), v.end()); return v;
+}
+// Копирует картинку в textures/ и возвращает путь внутри проекта ("" при ошибке)
+static std::string importImage(const std::string& src) {
+    fs::path p = fs::u8path(src);
+    std::error_code ec;
+    if (!isImage(p) || !fs::exists(p, ec)) return "";
+    fs::create_directories("textures");
+    fs::path dst = fs::path("textures") / p.filename();
+    if (!fs::exists(dst, ec) || !fs::equivalent(p, dst, ec)) { fs::copy_file(p, dst, fs::copy_options::overwrite_existing, ec); if (ec) return ""; }
+    return "textures/" + dst.filename().generic_string();
+}
+// Параметры формы зависят от типа меша (куб/призма, конус/пирамида, сфера, тор)
+static void shapeUI(Entity& e) {
+    std::string before = e.mesh;
+    strCombo("Shape", e.mesh, {"cube", "sphere", "cone", "torus", "none"});
+    if (e.mesh != before) defaultShape(e, e.mesh);        // при смене типа — параметры по умолчанию
+    if (e.mesh == "cube") { ImGui::SliderInt("Sides", &e.sides, 3, 64); ImGui::TextDisabled("4 = cube, more = prism / cylinder"); }
+    else if (e.mesh == "cone") { ImGui::SliderInt("Sides", &e.sides, 3, 64); ImGui::TextDisabled("4 = pyramid, more = cone"); }
+    else if (e.mesh == "sphere") { ImGui::SliderInt("Segments", &e.sides, 3, 64); ImGui::SliderInt("Rings", &e.rings, 2, 32); }
+    else if (e.mesh == "torus") { ImGui::SliderInt("Ring segments", &e.sides, 3, 64); ImGui::SliderInt("Tube segments", &e.rings, 3, 32); ImGui::SliderFloat("Thickness", &e.inner, 0.05f, 0.95f); }
+    if (e.mesh != "none" && !(e.mesh == "cube" && e.sides == 4)) ImGui::Checkbox("Smooth shading (off = faceted low-poly)", &e.smooth);
+    if (e.mesh == "cube" && e.sides != 4) ImGui::TextUnformatted("Side faces share one material slot; top/bottom are separate.");
+}
+static bool texCombo(const char* l, std::string& val, const std::vector<std::string>& files) {
+    bool ch = false;
+    if (ImGui::BeginCombo(l, val.empty() ? "(none: solid color)" : val.c_str())) {
+        if (ImGui::Selectable("(none: solid color)", val.empty())) { val.clear(); ch = true; }
+        for (auto& f : files) if (ImGui::Selectable(f.c_str(), f == val)) { val = f; ch = true; }
+        ImGui::EndCombo();
+    }
+    return ch;
+}
+
+
+// ---------------- Шаблоны экранов меню ----------------
+static UIElem mkEl(const char* type, const char* text, float size = 1.f, const char* action = "none", const char* target = "",
+                   glm::vec3 color = glm::vec3(1.f), glm::vec3 bg = glm::vec3(0.2f, 0.45f, 0.85f), float w = 320, float h = 52) {
+    UIElem e; e.type = type; e.text = text; e.size = size; e.action = action; e.target = target; e.color = color; e.bg = bg; e.w = w; e.h = h; return e;
+}
+static UIScreen defaultMainMenu() {
+    UIScreen s; s.name = "main_menu"; s.bg = {0.05f, 0.07f, 0.12f, 1.f};
+    s.els.push_back(mkEl("label", "MiniEngine Demo", 2.6f, "none", "", {1.f, 0.88f, 0.45f}));
+    s.els.push_back(mkEl("label", "Shooter sandbox", 0.9f, "none", "", {0.7f, 0.75f, 0.85f}));
+    s.els.push_back(mkEl("spacer", "", 1.f, "none", "", glm::vec3(1.f), glm::vec3(0.f), 0, 26));
+    s.els.push_back(mkEl("button", "Play", 1.1f, "start_game"));
+    s.els.push_back(mkEl("button", "Host game", 1.1f, "host_game", "", glm::vec3(1.f), {0.25f, 0.6f, 0.4f}));
+    { UIElem in = mkEl("input", "127.0.0.1", 1.f, "none", "", {0.8f, 0.85f, 0.95f}); in.id = "ip"; in.label = "Server address"; s.els.push_back(in); }
+    s.els.push_back(mkEl("button", "Join game", 1.1f, "join_game", "", glm::vec3(1.f), {0.25f, 0.6f, 0.4f}));
+    s.els.push_back(mkEl("spacer", "", 1.f, "none", "", glm::vec3(1.f), glm::vec3(0.f), 0, 10));
+    s.els.push_back(mkEl("button", "Quit", 1.1f, "quit", "", glm::vec3(1.f), {0.7f, 0.25f, 0.25f}));
+    return s;
+}
+static UIScreen defaultPauseMenu() {
+    UIScreen s; s.name = "pause_menu"; s.bg = {0.f, 0.f, 0.f, 0.6f};
+    s.els.push_back(mkEl("label", "Paused", 2.2f, "none", "", {1.f, 0.88f, 0.45f}));
+    s.els.push_back(mkEl("spacer", "", 1.f, "none", "", glm::vec3(1.f), glm::vec3(0.f), 0, 20));
+    s.els.push_back(mkEl("button", "Resume", 1.1f, "resume"));
+    s.els.push_back(mkEl("button", "Restart level", 1.1f, "restart", "", glm::vec3(1.f), {0.35f, 0.4f, 0.55f}));
+    s.els.push_back(mkEl("button", "Main menu", 1.1f, "main_menu", "", glm::vec3(1.f), {0.35f, 0.4f, 0.55f}));
+    s.els.push_back(mkEl("button", "Quit game", 1.1f, "quit", "", glm::vec3(1.f), {0.7f, 0.25f, 0.25f}));
+    return s;
+}
+static UIScreen blankScreen(const std::string& name) {
+    UIScreen s; s.name = name; s.els.push_back(mkEl("label", name.c_str(), 2.f)); s.els.push_back(mkEl("button", "Back", 1.f, "open_menu", "main_menu")); return s;
+}
+
+// ---------------- Сеть: сервер (выделенный или встроенный в игру) и клиент ----------------
+struct NetHost {
+    ENetHost* host = nullptr; int nextPid = 1; bool verbose = false;
+    bool open(int port) { ENetAddress a{}; a.host = ENET_HOST_ANY; a.port = (enet_uint16)port; host = enet_host_create(&a, 32, 2, 0, 0); return host != nullptr; }
+    void close() {
+        if (host) {
+            for (size_t i = 0; i < host->peerCount; i++) if (host->peers[i].state == ENET_PEER_STATE_CONNECTED) enet_peer_disconnect_now(&host->peers[i], 0);
+            enet_host_flush(host); enet_host_destroy(host); host = nullptr;
+        }
+        nextPid = 1;
+    }
+    static void sendId(ENetPeer* p, int ent) {
+        Buf b; b.put<uint8_t>(3); b.put<int32_t>(ent);
+        enet_peer_send(p, 0, enet_packet_create(b.d.data(), b.d.size(), ENET_PACKET_FLAG_RELIABLE));
+    }
+    void service(Sim& sim) {
+        if (!host) return; ENetEvent ev;
+        while (enet_host_service(host, &ev, 0) > 0) {
+            if (ev.type == ENET_EVENT_TYPE_CONNECT) {
+                int pid = nextPid++; ev.peer->data = (void*)(intptr_t)pid;
+                sendId(ev.peer, sim.join(pid)); enet_peer_send(ev.peer, 0, pktMaterials(sim.scene));
+                if (verbose) { std::printf("Player %d connected\n", pid); std::fflush(stdout); }
+            } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                Buf b; b.d.assign(ev.packet->data, ev.packet->data + ev.packet->dataLength);
+                if (b.get<uint8_t>() == 1) sim.inputs[(int)(intptr_t)ev.peer->data] = readInput(b);
+                enet_packet_destroy(ev.packet);
+            } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
+                sim.leave((int)(intptr_t)ev.peer->data);
+                if (verbose) { std::printf("Player disconnected\n"); std::fflush(stdout); }
+            }
+        }
+    }
+    void sceneChanged(Sim& sim) {   // уровень сменился: каждому игроку — его новый entity id и материалы
+        if (!host) return;
+        for (size_t i = 0; i < host->peerCount; i++) {
+            ENetPeer* p = &host->peers[i];
+            if (p->state == ENET_PEER_STATE_CONNECTED) { sendId(p, sim.rejoined[(int)(intptr_t)p->data]); enet_peer_send(p, 0, pktMaterials(sim.scene)); }
+        }
+    }
+    void broadcast(Sim& sim) { if (!host) return; enet_host_broadcast(host, 0, pktSnapshot(sim.scene)); enet_host_flush(host); }
+};
+struct NetClient {
+    ENetHost* host = nullptr; ENetPeer* peer = nullptr; double t0 = 0;
+    bool connect(const std::string& ip, int port, double now) {
+        host = enet_host_create(nullptr, 1, 2, 0, 0); if (!host) return false;
+        ENetAddress a{}; if (enet_address_set_host(&a, ip.c_str()) != 0) { close(); return false; }
+        a.port = (enet_uint16)port; peer = enet_host_connect(host, &a, 2, 0); t0 = now;
+        if (!peer) { close(); return false; } return true;
+    }
+    bool up() const { return peer && peer->state == ENET_PEER_STATE_CONNECTED; }
+    void close() { if (host) { if (peer) enet_peer_disconnect_now(peer, 0); enet_host_flush(host); enet_host_destroy(host); } host = nullptr; peer = nullptr; }
+};
+
+static int runServer(const std::string& scenePath) {
+    NetHost h; h.verbose = true;
+    if (!h.open(PORT)) { std::fprintf(stderr, "Cannot open port %d\n", PORT); return 1; }
+    Sim sim; if (!sim.scene.load(scenePath)) { std::fprintf(stderr, "Cannot load scene %s\n", scenePath.c_str()); return 1; }
+    sim.start();
+    std::printf("Server started on port %d, scene %s\n", PORT, scenePath.c_str()); std::fflush(stdout);
+    auto last = std::chrono::steady_clock::now(); float acc = 0;
+    while (true) {
+        h.service(sim);
+        auto now = std::chrono::steady_clock::now(); acc += std::chrono::duration<float>(now - last).count(); last = now;
+        while (acc >= STEP) {
+            sim.update(STEP);
+            if (sim.sceneChanged) { sim.sceneChanged = false; h.sceneChanged(sim); }
+            h.broadcast(sim); acc -= STEP;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+int main(int argc, char** argv) {
+    vfs::mount(vfs::selfPath());                       // если в конце exe лежит архив игры — работаем из него
+    const bool packedGame = vfs::packed();
+    Project proj; proj.load();
+    std::string mode = packedGame ? "game" : "editor", scenePath, hostName = "127.0.0.1", outDir = "build_out";
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--play" || a == "--editor" || a == "--server" || a == "--client" || a == "--game" || a == "--build") mode = a.substr(2);
+        else if (a == "--scene" && i + 1 < argc) scenePath = argv[++i];
+        else if (a == "--host" && i + 1 < argc) hostName = argv[++i];
+        else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
+    }
+    if (scenePath.empty()) scenePath = proj.start;
+    if (!packedGame) {   // режим разработки: создаём демо-ресурсы, если их ещё нет
+        fs::create_directories("scenes");
+        if (!fs::exists(scenePath)) { demoScene().save(scenePath); if (!fs::exists("scenes/level2.scene")) demoScene2().save("scenes/level2.scene"); }
+        if (vfs::list("ui", ".ui").empty()) { fs::create_directories("ui"); defaultMainMenu().save("ui/main_menu.ui"); defaultPauseMenu().save("ui/pause_menu.ui"); }
+        if (!fs::exists("project.cfg")) proj.save();
+    }
+    if (mode == "build") {   // сборка без окна: engine --build [--out папка]
+        std::string msg; bool ok = packer::buildGame(proj, vfs::selfPath(), outDir, msg);
+        std::printf("%s%s\n", ok ? "" : "ERROR: ", msg.c_str()); return ok ? 0 : 1;
+    }
+    enet_initialize();
+    if (mode == "server") return runServer(scenePath);
+
+    glfwInit();
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#ifdef __APPLE__
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+#endif
+    const bool editorMode = mode == "editor";
+    GLFWwindow* win = glfwCreateWindow(editorMode ? 1280 : proj.width, editorMode ? 720 : proj.height, editorMode ? "MiniEngine Editor" : proj.name.c_str(), nullptr, nullptr);
+    if (!win) { std::fprintf(stderr, "Cannot create window / OpenGL 3.3\n"); return 1; }
+    glfwMakeContextCurrent(win); glfwSwapInterval(1);
+    glewExperimental = GL_TRUE; glewInit();
+    Renderer R; R.init();
+    glfwSetDropCallback(win, dropCb);
+
+    // ImGui: нужен и в игре (меню), и в редакторе
+    ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = editorMode ? "imgui.ini" : nullptr;
+    static std::string fontData;
+    { auto fonts = vfs::list("fonts", ".ttf");     // шрифт с кириллицей из папки fonts/
+      if (!fonts.empty() && vfs::read(fonts[0], fontData)) {
+          ImFontConfig cfg; cfg.FontDataOwnedByAtlas = false;
+          io.Fonts->AddFontFromMemoryTTF((void*)fontData.data(), (int)fontData.size(), 17.f, &cfg, io.Fonts->GetGlyphRangesCyrillic());
+          g_uiFonts.menu = io.Fonts->AddFontFromMemoryTTF((void*)fontData.data(), (int)fontData.size(), 56.f, &cfg, io.Fonts->GetGlyphRangesCyrillic());
+          g_uiFonts.base = 24.f / 56.f;
+      } }
+    ImGui_ImplGlfw_InitForOpenGL(win, true); ImGui_ImplOpenGL3_Init("#version 330");
+
+    // ---- состояние ----
+    std::unique_ptr<Sim> sim = std::make_unique<Sim>();
+    Scene edit; NetHost nhost; NetClient ncl;
+    int netMode = 0;                        // 0 = одиночная, 1 = хост (listen-server), 2 = клиент
+    bool playing = false;                   // идёт игра (есть мир)
+    bool preview = false;                   // редактор: тест меню без мира
+    bool connectedOnce = false;
+    int myEnt = -1, sel = -1;
+    std::string menu, curGameScene, status; double statusUntil = 0;
+    std::unordered_map<std::string, UIScreen> screens; std::unordered_map<std::string, std::string> uiVars;
+    auto loadScreens = [&]() {
+        screens.clear();
+        for (auto& p : vfs::list("ui", ".ui")) { UIScreen s; if (s.load(p)) { s.name = fs::path(p).stem().string(); screens[s.name] = s; } }
+    };
+    loadScreens();
+    std::string curPath = scenePath;
+    std::vector<std::string> sceneFiles, texFiles; Graph graph; char newName[64] = "level3";
+    int curFace = 0; char impPath[260] = ""; std::string texMsg, buildMsg;
+    std::string curUI; int selEl = -1; bool uiPreview = false; char newUI[64] = "settings";
+    auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); };
+    auto setStatus = [&](const std::string& m) { status = m; statusUntil = glfwGetTime() + 4.0; };
+    float yaw = 0, pitch = 0;
+
+    // ---- запуск / остановка игры ----
+    auto stopGame = [&]() { nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto startSingle = [&](const std::string& path) -> bool {
+        stopGame(); Scene s;
+        if (!s.load(path)) { setStatus("Cannot load scene: " + path); return false; }
+        curGameScene = path; sim->scene = s; sim->start(); myEnt = sim->join(0); playing = true; netMode = 0; menu.clear(); yaw = pitch = 0; return true;
+    };
+    auto startHost = [&](const std::string& path) {
+        if (!startSingle(path)) return;
+        if (nhost.open(PORT)) { netMode = 1; setStatus("Hosting on port " + std::to_string(PORT) + " - friends can join with your IP"); }
+        else setStatus("Cannot open port " + std::to_string(PORT) + " (already in use?)");
+    };
+    auto startJoin = [&](const std::string& ip) {
+        stopGame();
+        if (!ncl.connect(ip, PORT, glfwGetTime())) { setStatus("Cannot connect to " + ip); return; }
+        netMode = 2; playing = true; menu.clear(); yaw = pitch = 0;
+    };
+    bool isFull = false; int wx = 100, wy = 100, ww = 1280, wh = 720;
+    auto setFullscreen = [&](bool f) {
+        if (f == isFull) return;
+        if (f) { glfwGetWindowPos(win, &wx, &wy); glfwGetWindowSize(win, &ww, &wh); GLFWmonitor* m = glfwGetPrimaryMonitor(); const GLFWvidmode* vm = glfwGetVideoMode(m); glfwSetWindowMonitor(win, m, 0, 0, vm->width, vm->height, vm->refreshRate); }
+        else glfwSetWindowMonitor(win, nullptr, wx, wy, ww, wh, 0);
+        isFull = f;
+    };
+    auto doAction = [&](const std::string& act, const std::string& tgt) {
+        if (act == "start_game") startSingle(tgt.empty() ? proj.start : tgt);
+        else if (act == "host_game") startHost(tgt.empty() ? proj.start : tgt);
+        else if (act == "join_game") startJoin(uiVars.count("ip") && !uiVars["ip"].empty() ? uiVars["ip"] : hostName);
+        else if (act == "resume") menu.clear();
+        else if (act == "restart") { if (playing && netMode == 0) startSingle(curGameScene); }
+        else if (act == "main_menu") {
+            stopGame();
+            if (editorMode && !preview) menu.clear();
+            else if (screens.count(proj.mainMenu)) menu = proj.mainMenu;
+            else if (editorMode) { preview = false; menu.clear(); } else glfwSetWindowShouldClose(win, 1);
+        }
+        else if (act == "open_menu") { if (screens.count(tgt)) menu = tgt; }
+        else if (act == "toggle_fullscreen") setFullscreen(!isFull);
+        else if (act == "quit") { if (editorMode) { stopGame(); preview = false; menu.clear(); } else glfwSetWindowShouldClose(win, 1); }
+    };
+    auto saveAll = [&]() { edit.save(curPath); for (auto& [n, s] : screens) { fs::create_directories("ui"); s.save("ui/" + n + ".ui"); } proj.save(); };
+    auto openScene = [&](const std::string& p) {   // текущая сцена автоматически сохраняется
+        edit.save(curPath);
+        if (!edit.load(p)) edit = blankScene();
+        curPath = p; sel = -1; refresh();
+    };
+
+    if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
+    else if (proj.fullscreen) setFullscreen(true);
+    if (mode == "play") startSingle(scenePath);
+    else if (mode == "client") startJoin(hostName);
+    else if (mode == "game") { if (screens.count(proj.mainMenu)) menu = proj.mainMenu; else startSingle(scenePath); }
+
+    glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
+    double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false; int ignoreLook = 2;
+    auto last = std::chrono::steady_clock::now(); float acc = 0;
+
+    while (!glfwWindowShouldClose(win)) {
+        glfwPollEvents();
+        auto now = std::chrono::steady_clock::now(); float dt = std::chrono::duration<float>(now - last).count(); last = now;
+        dt = std::min(dt, 0.1f);
+        double mx, my; glfwGetCursorPos(win, &mx, &my); float dx = (float)(mx - lx), dy = (float)(my - ly); lx = mx; ly = my;
+        auto key = [&](int k) { return glfwGetKey(win, k) == GLFW_PRESS; };
+        ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
+
+        // ----- Esc: пауза / возобновление / выход из теста меню -----
+        bool escDown = key(GLFW_KEY_ESCAPE), escPressed = escDown && !escPrev; escPrev = escDown;
+        if (escPressed) {
+            if (playing && menu.empty()) { if (screens.count(proj.pauseMenu)) menu = proj.pauseMenu; else doAction("quit", ""); }
+            else if (playing && menu == proj.pauseMenu) menu.clear();
+            else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
+        }
+        const bool editing = editorMode && !playing && !preview;
+
+        bool wantCapture = false;
+        if (editing) {
+            bool over = io.WantCaptureMouse, rmb = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+            if (rmb && !camDrag && !over) camDrag = true;
+            if (!rmb) camDrag = false;
+            wantCapture = camDrag;
+            if (camDrag && ignoreLook == 0) {
+                eyaw -= dx * 0.15f; epitch = glm::clamp(epitch - dy * 0.15f, -89.f, 89.f);
+                float y = glm::radians(eyaw), p = glm::radians(epitch);
+                glm::vec3 fwd{-std::sin(y) * std::cos(p), std::sin(p), -std::cos(y) * std::cos(p)}, right{std::cos(y), 0, -std::sin(y)};
+                float sp = (key(GLFW_KEY_LEFT_SHIFT) ? 20.f : 7.f) * dt;
+                if (key(GLFW_KEY_W)) ecam += fwd * sp; if (key(GLFW_KEY_S)) ecam -= fwd * sp;
+                if (key(GLFW_KEY_D)) ecam += right * sp; if (key(GLFW_KEY_A)) ecam -= right * sp;
+                if (key(GLFW_KEY_E)) ecam.y += sp; if (key(GLFW_KEY_Q)) ecam.y -= sp;
+            }
+        } else {
+            wantCapture = playing && menu.empty();                       // курсор скрыт только во время игры
+            if (wantCapture && ignoreLook == 0) { yaw -= dx * 0.1f; pitch = glm::clamp(pitch - dy * 0.1f, -89.f, 89.f); }
+        }
+        if (wantCapture != captured) { captured = wantCapture; glfwSetInputMode(win, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL); ignoreLook = 2; }
+        else if (ignoreLook > 0) ignoreLook--;
+
+        // ----- Ввод игрока (когда открыто меню — персонаж стоит) -----
+        const bool localInput = playing && menu.empty() && !editing;
+        Input in; in.yaw = yaw; in.pitch = pitch;
+        if (localInput) {
+            in.fx = (key(GLFW_KEY_W) ? 1.f : 0.f) - (key(GLFW_KEY_S) ? 1.f : 0.f);
+            in.fz = (key(GLFW_KEY_D) ? 1.f : 0.f) - (key(GLFW_KEY_A) ? 1.f : 0.f);
+            in.jump = key(GLFW_KEY_SPACE); in.fire = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        }
+
+        // ----- Симуляция / сеть -----
+        if (netMode == 2 && ncl.host) {
+            ENetEvent ev; bool lost = false;
+            while (enet_host_service(ncl.host, &ev, 0) > 0) {
+                if (ev.type == ENET_EVENT_TYPE_CONNECT) connectedOnce = true;
+                else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                    Buf b; b.d.assign(ev.packet->data, ev.packet->data + ev.packet->dataLength);
+                    int t = b.get<uint8_t>();
+                    if (t == 2) readSnapshot(sim->scene, b); else if (t == 3) myEnt = b.get<int32_t>(); else if (t == 4) readMaterials(sim->scene, b);
+                    enet_packet_destroy(ev.packet);
+                } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) { lost = true; break; }
+            }
+            if (!connectedOnce && !ncl.up() && glfwGetTime() - ncl.t0 > 6.0) lost = true;
+            if (ncl.up()) { connectedOnce = true; enet_peer_send(ncl.peer, 0, pktInput(in)); }
+            if (lost) {
+                setStatus(connectedOnce ? "Disconnected from server" : "Connection failed");
+                doAction("main_menu", "");
+            }
+        } else if (playing) {
+            sim->inputs[0] = in;
+            if (netMode == 1) nhost.service(*sim);
+            if (netMode == 1 || menu.empty()) {               // одиночная игра на паузе стоит, сервер продолжает работать
+                acc += dt;
+                while (acc >= STEP) {
+                    sim->update(STEP); acc -= STEP;
+                    if (sim->sceneChanged) { sim->sceneChanged = false; myEnt = sim->rejoined[0]; if (netMode == 1) nhost.sceneChanged(*sim); }
+                    if (netMode == 1) nhost.broadcast(*sim);
+                }
+            }
+        }
+
+        // ----- Камера и рендер мира -----
+        int W, H; glfwGetFramebufferSize(win, &W, &H); glViewport(0, 0, W, H);
+        glm::mat4 proj3 = glm::perspective(glm::radians(70.f), W / (float)std::max(H, 1), 0.1f, 500.f);
+        Scene& view = editing ? edit : sim->scene;
+        float cy = glm::radians(editing ? eyaw : yaw), cp = glm::radians(editing ? epitch : pitch);
+        glm::vec3 fwd{-std::sin(cy) * std::cos(cp), std::sin(cp), -std::cos(cy) * std::cos(cp)}, eye = ecam;
+        if (!editing) { if (auto* pe = view.get(myEnt)) eye = glm::vec3(view.world(*pe)[3]) + glm::vec3(0, 0.7f, 0); else eye = {0, 5, 12}; }
+        if (editing || playing) R.draw(view, glm::lookAt(eye, eye + fwd, {0, 1, 0}), proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing);
+        else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
+
+        // ----- Меню игры (главное, пауза и любые свои экраны) -----
+        {
+            UIScreen* scr = nullptr; bool interactive = true;
+            if (editing) { if (uiPreview && screens.count(curUI)) { scr = &screens[curUI]; interactive = false; } }
+            else if (!menu.empty()) { auto it = screens.find(menu); if (it != screens.end()) scr = &it->second; else menu.clear(); }
+            if (scr) { std::string a, t; if (drawScreen(*scr, R, uiVars, interactive, a, t)) doAction(a, t); }
+        }
+        // ----- HUD: прицел, статус сети -----
+        if (!editing) {
+            ImDrawList* fg = ImGui::GetForegroundDrawList(); ImVec2 ds = io.DisplaySize;
+            if (playing && menu.empty()) fg->AddCircleFilled(ImVec2(ds.x * 0.5f, ds.y * 0.5f), 2.5f, IM_COL32(255, 255, 255, 210));
+            std::string line = status.empty() || glfwGetTime() > statusUntil ? "" : status;
+            if (netMode == 2 && !connectedOnce) line = "Connecting to server...";
+            else if (line.empty() && netMode == 1) line = "Hosting on port " + std::to_string(PORT);
+            if (!line.empty()) { ImVec2 sz = ImGui::CalcTextSize(line.c_str()); ImVec2 p((ds.x - sz.x) * 0.5f, 14); fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 220), line.c_str()); fg->AddText(p, IM_COL32(255, 235, 150, 255), line.c_str()); }
+        }
+
+        // ----- UI редактора -----
+        std::string toOpen, toNew; bool doBuild = false;
+        if (editorMode) {
+            if (!g_drops.empty()) {   // перетащенные в окно картинки -> textures/
+                for (auto& d : g_drops) { std::string r = importImage(d); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; } else texMsg = "Not an image (png/jpg/bmp/tga): " + d; }
+                g_drops.clear(); texFiles = listTextures();
+            }
+            if (editing && ImGui::BeginMainMenuBar()) {
+                if (ImGui::MenuItem("Save")) { saveAll(); refresh(); }
+                if (ImGui::MenuItem("Play")) { saveAll(); startSingle(curPath); }
+                if (ImGui::MenuItem("Test game (menus)")) {
+                    saveAll();
+                    if (screens.count(proj.mainMenu)) { preview = true; menu = proj.mainMenu; } else startSingle(proj.start);
+                }
+                if (ImGui::MenuItem("BUILD GAME (exe)")) doBuild = true;
+                ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
+            }
+            if (editing) {
+                glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
+
+                ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Hierarchy");
+                if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
+                    auto& w = edit.add("Weapon"); w.parent = sel; w.pos = {0.4f, 0.4f, -0.6f}; w.scale = {0.12f, 0.12f, 0.8f}; w.script = "scripts/weapon.lua"; w.color = {0.2f, 0.2f, 0.2f}; sel = w.id; }
+                if (ImGui::Button("+ Sphere")) { auto& e = addShape(edit, "Sphere", "sphere", spot); sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Cylinder")) { auto& e = addShape(edit, "Cylinder", "cube", spot, 24); sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Cone")) { auto& e = addShape(edit, "Cone", "cone", spot); sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Torus")) { auto& e = addShape(edit, "Torus", "torus", spot); sel = e.id; }
+                if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
+                ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
+                ImGui::SameLine(); if (ImGui::Button("+ Trigger")) sel = addType(edit, "trigger", "Trigger", spot).id;
+                if (ImGui::Button("Delete") && edit.get(sel)) { edit.remove(sel); sel = -1; }
+                ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; }
+                std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
+                for (int id : ids) {
+                    auto& e = edit.ents[id];
+                    std::string l = std::to_string(id) + ": [" + e.type + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
+                    if (ImGui::Selectable(l.c_str(), sel == id)) sel = id;
+                }
+                ImGui::End();
+
+                ImGui::SetNextWindowPos(ImVec2(0, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Inspector");
+                if (auto* e = edit.get(sel)) {
+                    textField("Name", e->name); strCombo("Type", e->type, {"mesh", "light", "spawn", "trigger"});
+                    ImGui::DragFloat3("Position", &e->pos.x, 0.05f); ImGui::DragFloat3("Rotation", &e->rot.x, 0.5f);
+                    if (e->type == "mesh") {
+                        shapeUI(*e); textField("Lua script", e->script);
+                        ImGui::DragFloat3("Scale", &e->scale.x, 0.05f); ImGui::ColorEdit3("Color", &e->color.x);
+                        ImGui::Checkbox("Physics body", &e->body); ImGui::SameLine(); ImGui::Checkbox("Dynamic", &e->dynamic);
+                        ImGui::Checkbox("Lock collider rotation", &e->lockrot); ImGui::Checkbox("Cast shadow", &e->shadow);
+                        ImGui::DragFloat("Mass", &e->mass, 0.1f, 0.1f, 1000.f); ImGui::InputInt("Owner (net player)", &e->owner);
+                        ImGui::Separator(); ImGui::TextUnformatted("Material: texture layers per face (last layer = on top)");
+                        auto slots = slotsOf(*e); if (curFace >= (int)slots.size()) curFace = 0;
+                        if (ImGui::BeginCombo("Face / surface", slots[curFace].second)) { for (int i = 0; i < (int)slots.size(); i++) if (ImGui::Selectable(slots[i].second, i == curFace)) curFace = i; ImGui::EndCombo(); }
+                        auto& L = e->faces[slots[curFace].first]; int rm = -1, mv = -1, mvd = 0;
+                        for (size_t i = 0; i < L.size(); i++) {
+                            ImGui::PushID((int)i); auto& l = L[i]; ImGui::Separator(); ImGui::Text("Layer %d%s", (int)i + 1, i == 0 ? " (bottom)" : (i + 1 == L.size() ? " (top)" : ""));
+                            if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
+                            ImGui::BeginGroup(); texCombo("Texture", l.tex, texFiles); ImGui::ColorEdit3("Tint", &l.tint.x); ImGui::EndGroup();
+                            ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f); ImGui::DragFloat2("Offset", &l.offset.x, 0.01f);
+                            ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f); ImGui::Combo("Blend", &l.mode, "Mix\0Multiply\0Add\0");
+                            ImGui::Checkbox("Tile per meter (world size)", &l.world);
+                            if (ImGui::SmallButton("Raise") && i + 1 < L.size()) { mv = (int)i; mvd = 1; }
+                            ImGui::SameLine(); if (ImGui::SmallButton("Lower") && i > 0) { mv = (int)i; mvd = -1; }
+                            ImGui::SameLine(); if (ImGui::SmallButton("Remove")) rm = (int)i;
+                            ImGui::PopID();
+                        }
+                        if (mv >= 0) std::swap(L[mv], L[mv + mvd]);
+                        if (rm >= 0) L.erase(L.begin() + rm);
+                        ImGui::Separator();
+                        if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
+                        ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
+                        ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : e->faces) f = src; }
+                    } else if (e->type == "light") {
+                        ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
+                        ImGui::DragFloat("Range", &e->range, 0.2f, 0.5f, 200.f); ImGui::Checkbox("Cast shadows (2 nearest lamps)", &e->shadow);
+                    } else if (e->type == "spawn") {
+                        ImGui::TextUnformatted("Player appears here (box = player size).\nPlayers use spawn points in turn.");
+                    } else if (e->type == "trigger") {
+                        ImGui::DragFloat3("Size", &e->scale.x, 0.05f);
+                        strCombo("Action", e->action, {"next_level", "respawn", "lua"});
+                        if (e->action == "next_level") { sceneCombo("Target scene", e->target, sceneFiles); ImGui::TextUnformatted("Empty target = scene's 'Next scene'"); }
+                        else if (e->action == "respawn") ImGui::TextUnformatted("Player -> spawn point.\nOther bodies are destroyed.");
+                        else ImGui::TextUnformatted("Calls on_trigger(trigger_id, body_id)\nin game script.");
+                    }
+                    ImGui::InputInt("Parent id (-1 = none)", &e->parent);
+                } else ImGui::TextUnformatted("Nothing selected");
+                ImGui::End();
+
+                ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Scenes");
+                ImGui::Text("Open: %s", curPath.c_str());
+                for (auto& f : sceneFiles) if (ImGui::Selectable(f.c_str(), f == curPath)) toOpen = f;
+                ImGui::TextUnformatted("(switching auto-saves the current scene)");
+                ImGui::Separator();
+                ImGui::InputText("##newname", newName, sizeof newName); ImGui::SameLine();
+                if (ImGui::Button("Create scene") && newName[0]) toNew = newName;
+                ImGui::Separator(); ImGui::TextUnformatted("Scene settings");
+                ImGui::ColorEdit3("Ambient light", &edit.ambient.x); ImGui::DragFloat("Sun", &edit.sun, 0.01f, 0.f, 3.f);
+                ImGui::SliderFloat("Sun direction", &edit.sunYaw, 0.f, 360.f); ImGui::SliderFloat("Sun elevation", &edit.sunPitch, 5.f, 89.f);
+                ImGui::Checkbox("Dynamic shadows", &edit.shadows);
+                if (edit.shadows) {
+                    int q = edit.shadowRes <= 1024 ? 0 : edit.shadowRes >= 4096 ? 2 : 1;
+                    if (ImGui::Combo("Shadow quality", &q, "Low (1024)\0Medium (2048)\0High (4096)\0")) edit.shadowRes = q == 0 ? 1024 : q == 2 ? 4096 : 2048;
+                    ImGui::DragFloat("Shadow distance", &edit.shadowDist, 0.5f, 5.f, 200.f);
+                }
+                sceneCombo("Next scene", edit.nextScene, sceneFiles); textField("Game script", edit.gameScript);
+                ImGui::Separator();
+                if (sceneCombo("Start scene", proj.start, sceneFiles)) proj.save();
+                ImGui::End();
+
+                ImGui::SetNextWindowPos(ImVec2(940, 470), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Textures");
+                ImGui::InputText("Image path", impPath, sizeof impPath); ImGui::SameLine();
+                if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga)"; texFiles = listTextures(); }
+                ImGui::TextUnformatted("or drag & drop an image into this window"); if (!texMsg.empty()) ImGui::TextUnformatted(texMsg.c_str());
+                if (ImGui::Button("Refresh textures")) { for (auto& f : texFiles) R.reload(f); texFiles = listTextures(); }
+                for (auto& f : texFiles) { ImGui::Image((ImTextureID)(intptr_t)R.texture(f), ImVec2(40, 40)); ImGui::SameLine(); ImGui::TextUnformatted(f.c_str()); }
+                ImGui::End();
+
+                ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Level graph");
+                if (ImGui::Button("Refresh")) { edit.save(curPath); refresh(); }
+                for (auto& [f, ls] : graph) {
+                    ImGui::PushID(f.c_str());
+                    if (ImGui::Selectable((f == proj.start ? f + "  [START]" : f).c_str(), f == curPath)) toOpen = f;
+                    for (auto& l : ls) {
+                        bool ok = fs::exists(l);
+                        ImGui::TextColored(ok ? ImVec4(0.4f, 1, 0.5f, 1) : ImVec4(1, 0.4f, 0.4f, 1), "    -> %s%s", l.c_str(), ok ? "" : "  (MISSING)");
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::End();
+
+                // ---------- Проект и сборка ----------
+                ImGui::SetNextWindowPos(ImVec2(610, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 330), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Project / Build");
+                std::vector<std::string> screenNames; for (auto& [n, s] : screens) screenNames.push_back(n); std::sort(screenNames.begin(), screenNames.end());
+                textField("Game name", proj.name); sceneCombo("Start scene", proj.start, sceneFiles);
+                sceneCombo("Main menu", proj.mainMenu, screenNames); sceneCombo("Pause menu", proj.pauseMenu, screenNames);
+                ImGui::InputInt("Window width", &proj.width); ImGui::InputInt("Window height", &proj.height);
+                ImGui::Checkbox("Start fullscreen", &proj.fullscreen); ImGui::Checkbox("Keep console window (Windows)", &proj.console);
+                if (ImGui::Button("Save settings")) proj.save();
+                ImGui::Separator();
+                if (ImGui::Button("Test game with menus")) { saveAll(); if (screens.count(proj.mainMenu)) { preview = true; menu = proj.mainMenu; } else startSingle(proj.start); }
+                if (ImGui::Button("BUILD GAME (single exe)")) doBuild = true;
+                if (!buildMsg.empty()) ImGui::TextWrapped("%s", buildMsg.c_str());
+                ImGui::End();
+
+                // ---------- Редактор меню ----------
+                ImGui::SetNextWindowPos(ImVec2(610, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 350), ImGuiCond_FirstUseEver);
+                ImGui::Begin("UI editor (menus)");
+                for (auto& n : screenNames) if (ImGui::Selectable(n.c_str(), n == curUI)) { curUI = n; selEl = -1; }
+                ImGui::InputText("##newui", newUI, sizeof newUI); ImGui::SameLine();
+                if (ImGui::Button("New screen") && newUI[0]) {
+                    std::string n = newUI; for (auto& c : n) if (!(std::isalnum((unsigned char)c) || c == '_' || c == '-')) c = '_';
+                    if (!screens.count(n)) { screens[n] = blankScreen(n); fs::create_directories("ui"); screens[n].save("ui/" + n + ".ui"); }
+                    curUI = n; selEl = -1;
+                }
+                ImGui::Checkbox("Preview in viewport", &uiPreview);
+                auto sit = screens.find(curUI);
+                if (sit != screens.end()) {
+                    UIScreen& sc = sit->second; ImGui::Separator();
+                    ImGui::ColorEdit4("Background", &sc.bg.x); texCombo("Background image", sc.image, texFiles);
+                    strCombo("Align", sc.align, {"left", "center", "right"}); strCombo("Vertical", sc.valign, {"top", "center"});
+                    ImGui::DragFloat("Spacing", &sc.spacing, 0.5f, 0.f, 120.f);
+                    ImGui::Separator();
+                    if (ImGui::Button("+ Button")) { sc.els.push_back(mkEl("button", "Button", 1.1f)); selEl = (int)sc.els.size() - 1; }
+                    ImGui::SameLine(); if (ImGui::Button("+ Label")) { sc.els.push_back(mkEl("label", "Text", 1.f)); selEl = (int)sc.els.size() - 1; }
+                    ImGui::SameLine(); if (ImGui::Button("+ Input")) { auto e = mkEl("input", "", 1.f); e.id = "ip"; e.label = "Label"; sc.els.push_back(e); selEl = (int)sc.els.size() - 1; }
+                    ImGui::SameLine(); if (ImGui::Button("+ Image")) { auto e = mkEl("image", "", 1.f); e.w = 200; e.h = 200; sc.els.push_back(e); selEl = (int)sc.els.size() - 1; }
+                    ImGui::SameLine(); if (ImGui::Button("+ Spacer")) { sc.els.push_back(mkEl("spacer", "", 1.f, "none", "", glm::vec3(1.f), glm::vec3(0.f), 0, 30)); selEl = (int)sc.els.size() - 1; }
+                    for (int i = 0; i < (int)sc.els.size(); i++) {
+                        std::string l = std::to_string(i + 1) + ". " + sc.els[i].type + (sc.els[i].text.empty() ? "" : ": " + sc.els[i].text);
+                        if (ImGui::Selectable(l.c_str(), selEl == i)) selEl = i;
+                    }
+                    if (selEl >= 0 && selEl < (int)sc.els.size()) {
+                        if (ImGui::Button("Up") && selEl > 0) { std::swap(sc.els[selEl], sc.els[selEl - 1]); selEl--; }
+                        ImGui::SameLine(); if (ImGui::Button("Down") && selEl + 1 < (int)sc.els.size()) { std::swap(sc.els[selEl], sc.els[selEl + 1]); selEl++; }
+                        ImGui::SameLine(); if (ImGui::Button("Delete element")) { sc.els.erase(sc.els.begin() + selEl); selEl = -1; }
+                    }
+                    if (selEl >= 0 && selEl < (int)sc.els.size()) {
+                        UIElem& e = sc.els[selEl]; ImGui::Separator(); ImGui::Text("Element: %s", e.type.c_str());
+                        if (e.type == "label") { textField("Text", e.text); ImGui::DragFloat("Text size", &e.size, 0.05f, 0.3f, 6.f); ImGui::ColorEdit3("Color", &e.color.x); }
+                        else if (e.type == "button") {
+                            textField("Text", e.text); ImGui::DragFloat("Text size", &e.size, 0.05f, 0.3f, 4.f); ImGui::ColorEdit3("Text color", &e.color.x); ImGui::ColorEdit3("Button color", &e.bg.x);
+                            ImGui::DragFloat("Width", &e.w, 1.f, 40.f, 1200.f); ImGui::DragFloat("Height", &e.h, 1.f, 20.f, 400.f);
+                            if (ImGui::BeginCombo("Action", e.action.c_str())) { for (int k = 0; k < kActionCount; k++) if (ImGui::Selectable(kActions[k], e.action == kActions[k])) e.action = kActions[k]; ImGui::EndCombo(); }
+                            if (e.action == "start_game" || e.action == "host_game") { sceneCombo("Scene (empty = start scene)", e.target, sceneFiles); }
+                            else if (e.action == "open_menu") sceneCombo("Screen to open", e.target, screenNames);
+                            else if (e.action == "join_game") ImGui::TextUnformatted("Address comes from the input with id 'ip'");
+                        }
+                        else if (e.type == "input") { textField("Variable id", e.id); textField("Default value", e.text); textField("Label", e.label); ImGui::DragFloat("Text size", &e.size, 0.05f, 0.3f, 3.f); ImGui::DragFloat("Width", &e.w, 1.f, 60.f, 1200.f); ImGui::ColorEdit3("Label color", &e.color.x); }
+                        else if (e.type == "image") { texCombo("Texture", e.target, texFiles); ImGui::DragFloat("Width", &e.w, 1.f, 8.f, 2000.f); ImGui::DragFloat("Height", &e.h, 1.f, 8.f, 2000.f); }
+                        else if (e.type == "spacer") ImGui::DragFloat("Height", &e.h, 1.f, 1.f, 600.f);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::Button("Save screen")) { fs::create_directories("ui"); sc.save("ui/" + curUI + ".ui"); }
+                    ImGui::SameLine(); if (ImGui::Button("Delete screen")) { std::error_code ec; fs::remove("ui/" + curUI + ".ui", ec); screens.erase(curUI); curUI.clear(); selEl = -1; }
+                }
+                ImGui::End();
+            }
+            ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        } else { ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData()); }
+
+        // ----- отложенные операции редактора -----
+        if (doBuild) { saveAll(); std::string msg; bool ok = packer::buildGame(proj, vfs::selfPath(), "build_out", msg); buildMsg = (ok ? "" : "ERROR: ") + msg; }
+        if (!toNew.empty()) {
+            for (auto& c : toNew) if (c == ' ') c = '_';
+            std::string path = "scenes/" + toNew + (toNew.size() > 6 && toNew.substr(toNew.size() - 6) == ".scene" ? "" : ".scene");
+            if (!fs::exists(path)) blankScene().save(path);
+            toOpen = path;
+        }
+        if (!toOpen.empty() && toOpen != curPath) openScene(toOpen);
+        else if (!toOpen.empty()) refresh();
+        glfwSwapBuffers(win);
+    }
+    nhost.close(); ncl.close();
+    ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();
+    glfwTerminate(); return 0;
+}

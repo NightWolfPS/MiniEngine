@@ -1,0 +1,12 @@
+scene 2
+game scripts/game.lua
+next -
+ambient 0.04,0.04,0.07
+sun 0
+shadows 1 2048 40
+e id=1 parent=-1 owner=-1 name=Floor type=mesh mesh=cube pos=0,-0.5,0 scale=40,1,40 color=0.7,0.7,0.7 body=1 dynamic=0
+e id=2 parent=-1 owner=-1 name=Pillar type=mesh mesh=cube pos=0,1.5,0 scale=1,3,1 color=0.8,0.3,0.3 body=1 dynamic=0
+e id=3 parent=-1 owner=-1 name=Ball type=mesh mesh=sphere pos=-3,1,-2 scale=2,2,2 color=0.3,0.5,0.9 body=1 dynamic=0 shape=24,12,0.3,1
+e id=4 parent=-1 owner=-1 name=Cone type=mesh mesh=cone pos=3,1,-4 scale=2,2,2 color=0.3,0.8,0.4 body=1 dynamic=0 shape=24,8,0.3,1
+e id=5 parent=-1 owner=-1 name=Spawn type=spawn mesh=none pos=0,1,7
+e id=6 parent=-1 owner=-1 name=Lamp type=light mesh=none pos=4,4.5,2 color=1,0.9,0.7 intensity=2.5 range=22 shadow=1
