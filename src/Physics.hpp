@@ -472,7 +472,11 @@ public:
             if (!e || !e->dynamic) continue;
 
             glm::vec3 velocity = e->vel;
-            if (character->IsSupported() && velocity.y <= 0.f) {
+            // IsSupported() is also true for OnSteepGround (including vertical walls).
+            // Only walkable ground may cancel gravity and provide platform velocity.
+            const bool onWalkableGround =
+                character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+            if (onWalkableGround && velocity.y <= 0.f) {
                 const glm::vec3 groundVelocity = gvec(character->GetGroundVelocity());
                 velocity += groundVelocity;
                 velocity.y = groundVelocity.y;
@@ -490,7 +494,8 @@ public:
             const JPH::RVec3 p = character->GetPosition();
             e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
             e->vel = gvec(character->GetLinearVelocity());
-            e->grounded = character->IsSupported();
+            // Steep walls are contacts, not walkable support: keep gravity active there.
+            e->grounded = character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
 
             lastPosition[id] = e->pos;
             lastRotation[id] = e->rot;
