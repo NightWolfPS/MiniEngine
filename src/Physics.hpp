@@ -31,6 +31,7 @@
 #endif
 #include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -466,6 +467,10 @@ public:
 
     void syncBodies(bool force = false) {
         if (!ready) return;
+        if (force) {
+            roomVersion = 0;
+            lastRoomRebuild = {};
+        }
         std::vector<int> remove;
         for (const auto& [id, bodyId] : bodies) {
             const Entity* e = scene.get(id);
