@@ -50,6 +50,10 @@ inline MeshData buildMesh(const Entity& e) {
     MeshData m; Builder B; B.flat = !e.smooth;
     const float PI = 3.14159265358979f;
     if (e.mesh == "custom" && !e.geometry.empty()) {
+        for (int i = 0; i < 6; ++i) {
+            m.wU[i] = glm::vec3(1, 0, 0);
+            m.wV[i] = glm::vec3(0, 1, 0);
+        }
         m.v = e.geometry;
         for (int i = 0; i < 6; ++i) {
             m.first[i] = e.geometryFirst[i];
@@ -164,6 +168,10 @@ inline const MeshData& getMesh(const Entity& e) {
         for (float value : e.geometry) {
             uint32_t bits = 0; std::memcpy(&bits, &value, sizeof(bits));
             hash ^= bits; hash *= 1099511628211ull;
+        }
+        for (int i = 0; i < 6; ++i) {
+            hash ^= static_cast<uint32_t>(e.geometryFirst[i]); hash *= 1099511628211ull;
+            hash ^= static_cast<uint32_t>(e.geometryCount[i]); hash *= 1099511628211ull;
         }
         std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
     } else {
