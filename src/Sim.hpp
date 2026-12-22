@@ -5,6 +5,7 @@ extern "C" {
 #include <lualib.h>
 }
 #include "Physics.hpp"
+#include "Csg.hpp"
 #include "Vfs.hpp"
 #include <unordered_set>
 #include <cstdint>
@@ -73,6 +74,108 @@ static glm::vec3 V_(lua_State* L, int i) {
 static int pushV(lua_State* L, glm::vec3 v) { lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z); return 3; }
 
 LF(l_spawn)   { auto& e = S->scene.add(luaL_checkstring(L, 1)); defaultShape(e, luaL_checkstring(L, 2)); e.pos = V_(L, 3); lua_pushinteger(L, e.id); return 1; }   // mesh: cube | sphere | cone | torus | none
+
+ // Build a closed CSG solid in the target object's local coordinates.
+static bool makeEntitySolid(Scene& scene, const Entity& e, const glm::mat4& toTarget, csg::Solid& out) {
+    if (e.type != "mesh" || e.room || e.mesh == "none") return false;
+    const MeshData& mesh = getMesh(e);
+    if (mesh.v.empty()) return false;
+    const glm::mat4 transform = toTarget * scene.world(e) *
+        glm::scale(glm::mat4(1.f), e.scale);
+    for (int slot = 0; slot < 6; ++slot) {
+        const size_t first = (size_t)mesh.first[slot] * 8;
+        const size_t end = first + (size_t)mesh.count[slot] * 8;
+        if (end > mesh.v.size()) return false;
+        for (size_t i = first; i + 23 < end; i += 24) {
+            csg::Poly poly;
+            poly.tag = slot;
+            for (int k = 0; k < 3; ++k) {
+                const size_t p = i + (size_t)k * 8;
+                const glm::vec4 point = transform * glm::vec4(
+                    mesh.v[p], mesh.v[p + 1], mesh.v[p + 2], 1.f);
+                csg::Vtx v;
+                v.p = csg::V3(point.x, point.y, point.z);
+                v.uv = csg::V2(mesh.v[p + 6], mesh.v[p + 7]);
+                poly.v.push_back(v);
+            }
+            poly.makePlane();
+            if (glm::length(poly.pn) > 0.5) out.push_back(std::move(poly));
+        }
+    }
+    return !out.empty();
+}
+
+LF(l_subtract) {
+    const int targetId = (int)luaL_checkinteger(L, 1);
+    const int cutterId = (int)luaL_checkinteger(L, 2);
+    const bool removeCutter = lua_toboolean(L, 3);
+    if (targetId == cutterId)
+        return luaL_error(L, "engine.subtract: target and cutter must be different objects");
+    Entity* target = S->scene.get(targetId);
+    Entity* cutter = S->scene.get(cutterId);
+    if (!target || !cutter)
+        return luaL_error(L, "engine.subtract: object not found");
+    if (target->type != "mesh" || cutter->type != "mesh" ||
+        target->room || cutter->room || target->mesh == "none" || cutter->mesh == "none")
+        return luaL_error(L, "engine.subtract: both objects must be regular mesh objects");
+    if (target->dynamic)
+        return luaL_error(L, "engine.subtract: dynamic targets are not supported; make the target static first");
+
+    const glm::mat4 targetTransform = S->scene.world(*target) *
+        glm::scale(glm::mat4(1.f), target->scale);
+    const float determinant = glm::determinant(targetTransform);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
+        return luaL_error(L, "engine.subtract: target has a zero or invalid scale");
+    const glm::mat4 toTarget = glm::inverse(targetTransform);
+
+    csg::Solid a, b;
+    if (!makeEntitySolid(S->scene, *target, toTarget, a) ||
+        !makeEntitySolid(S->scene, *cutter, toTarget, b))
+        return luaL_error(L, "engine.subtract: failed to build input geometry");
+    csg::Solid result = csg::subtract(a, b);
+
+    std::array<std::vector<float>, 6> slots;
+    for (const csg::Poly& poly : result) {
+        if (poly.v.size() < 3) continue;
+        const int slot = std::clamp(poly.tag, 0, 5);
+        for (size_t k = 1; k + 1 < poly.v.size(); ++k) {
+            const csg::Vtx* tri[3] = {&poly.v[0], &poly.v[k], &poly.v[k + 1]};
+            for (const csg::Vtx* v : tri) {
+                const glm::vec3 p((float)v->p.x, (float)v->p.y, (float)v->p.z);
+                const glm::vec3 n((float)poly.pn.x, (float)poly.pn.y, (float)poly.pn.z);
+                slots[slot].insert(slots[slot].end(), {
+                    p.x, p.y, p.z, n.x, n.y, n.z,
+                    (float)v->uv.x, (float)v->uv.y
+                });
+            }
+        }
+    }
+
+    size_t vertexCount = 0;
+    for (const auto& slot : slots) vertexCount += slot.size() / 8;
+    if (vertexCount > 2000000u)
+        return luaL_error(L, "engine.subtract: result is too complex (over 2 million vertices)");
+
+    target->geometry.clear();
+    target->geometry.reserve(vertexCount * 8);
+    for (int slot = 0; slot < 6; ++slot) {
+        target->geometryFirst[slot] = (int)(target->geometry.size() / 8);
+        target->geometryCount[slot] = (int)(slots[slot].size() / 8);
+        target->geometry.insert(target->geometry.end(), slots[slot].begin(), slots[slot].end());
+    }
+    target->mesh = target->geometry.empty() ? "none" : "custom";
+    target->sides = 4;
+    target->rings = 8;
+    target->smooth = false;
+
+    // Rebuild the static Jolt collider only because this explicit operation changed the mesh.
+    S->phys.removeEntity(targetId);
+    if (target->body) S->phys.sync(true);
+    if (removeCutter) S->removeEntity(cutterId);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 LF(l_set_shape) {   // id, sides, rings, inner, smooth — параметры формы (см. Entity)
     if (auto* e = E_(L, 1)) { e->sides = (int)luaL_optinteger(L, 2, e->sides); e->rings = (int)luaL_optinteger(L, 3, e->rings); e->inner = (float)luaL_optnumber(L, 4, e->inner); if (lua_gettop(L) >= 5) e->smooth = lua_toboolean(L, 5); }
     return 0;
@@ -179,7 +282,7 @@ inline void Sim::start() {
     envs.clear(); started.clear(); inside.clear();
     S = this; L = luaL_newstate(); luaL_openlibs(L);
     static const luaL_Reg fns[] = {
-        {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
+        {"spawn", l_spawn}, {"subtract", l_subtract}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
         {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
         {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
