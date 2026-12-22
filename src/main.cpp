@@ -26,6 +26,7 @@
 #include "Sim.hpp"
 #include "Net.hpp"
 #include "Renderer.hpp"
+#include "Csg.hpp"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 #include "Project.hpp"
@@ -108,6 +109,200 @@ static int pickSceneEntity(Scene& scene, Renderer& renderer,
         }
     }
     return bestId;
+}
+
+// ---------------- Ручные булевы операции редактора ----------------
+static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
+                         csg::Solid& out, std::string& error) {
+    const MeshData& mesh = getMesh(entity);
+    if (mesh.v.empty() || mesh.v.size() % 8 != 0) {
+        error = "An operand has no valid triangle mesh.";
+        return false;
+    }
+    const glm::mat3 linear(toTarget);
+    const float determinant = glm::determinant(linear);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f) {
+        error = "An operand has a singular transform.";
+        return false;
+    }
+    const glm::mat3 normalMatrix = glm::transpose(glm::inverse(linear));
+    size_t triangleCount = 0;
+    for (int slot = 0; slot < 6; ++slot) {
+        const size_t first = static_cast<size_t>(std::max(0, mesh.first[slot]));
+        const size_t count = static_cast<size_t>(std::max(0, mesh.count[slot]));
+        if (first > mesh.v.size() / 8 || count > mesh.v.size() / 8 - first || count % 3 != 0) {
+            error = "Mesh material ranges are invalid.";
+            return false;
+        }
+        triangleCount += count / 3;
+    }
+    if (triangleCount == 0 || triangleCount > 5000) {
+        error = "Operand is empty or too dense (limit: 5000 triangles).";
+        return false;
+    }
+
+    out.clear();
+    out.reserve(triangleCount);
+    for (int slot = 0; slot < 6; ++slot) {
+        const size_t first = static_cast<size_t>(std::max(0, mesh.first[slot])) * 8;
+        const size_t end = first + static_cast<size_t>(std::max(0, mesh.count[slot])) * 8;
+        for (size_t i = first; i + 23 < end; i += 24) {
+            csg::Poly poly;
+            poly.tag = slot;
+            for (int vertex = 0; vertex < 3; ++vertex) {
+                const size_t p = i + static_cast<size_t>(vertex) * 8;
+                glm::vec3 position(mesh.v[p], mesh.v[p + 1], mesh.v[p + 2]);
+                glm::vec3 normal(mesh.v[p + 3], mesh.v[p + 4], mesh.v[p + 5]);
+                glm::vec4 transformed = toTarget * glm::vec4(position, 1.f);
+                glm::vec3 n = normalMatrix * normal;
+                if (!std::isfinite(transformed.x) || !std::isfinite(transformed.y) ||
+                    !std::isfinite(transformed.z) || !std::isfinite(n.x) ||
+                    !std::isfinite(n.y) || !std::isfinite(n.z)) {
+                    error = "Mesh contains non-finite vertex data.";
+                    return false;
+                }
+                const float nlen = glm::length(n);
+                if (nlen > 1e-8f) n /= nlen;
+                else n = glm::vec3(0, 1, 0);
+                poly.v.push_back({
+                    csg::V3(transformed.x, transformed.y, transformed.z),
+                    csg::V3(n.x, n.y, n.z),
+                    csg::V2(mesh.v[p + 6], mesh.v[p + 7])
+                });
+            }
+            if (determinant < 0.f) std::swap(poly.v[1], poly.v[2]);
+            poly.makePlane();
+            if (glm::length(poly.pn) > 0.5 && std::isfinite(poly.pw))
+                out.push_back(std::move(poly));
+        }
+    }
+    if (out.empty() || std::abs(csg::volume(out)) < 1e-8) {
+        error = "Operand is not a closed solid with a measurable volume.";
+        return false;
+    }
+    return true;
+}
+
+static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
+                                  std::string& message) {
+    Entity* target = scene.get(targetId);
+    Entity* cutter = scene.get(cutterId);
+    if (!target || !cutter || targetId == cutterId) {
+        message = "Select two different objects.";
+        return false;
+    }
+    if (target->type != "mesh" || cutter->type != "mesh" ||
+        target->mesh == "none" || cutter->mesh == "none" ||
+        target->room || cutter->room) {
+        message = "Boolean Difference supports regular mesh objects, not rooms or helper objects.";
+        return false;
+    }
+    if (target->body && target->dynamic) {
+        message = "The result must be static: dynamic concave collision is approximated by a convex hull.";
+        return false;
+    }
+    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f))) ||
+        glm::any(glm::lessThanEqual(cutter->scale, glm::vec3(1e-4f)))) {
+        message = "Negative, zero, or near-zero scale is not supported.";
+        return false;
+    }
+
+    const glm::mat4 targetModel = scene.worldNoAlloc(*target) *
+        glm::scale(glm::mat4(1.f), target->scale);
+    const glm::mat4 cutterModel = scene.worldNoAlloc(*cutter) *
+        glm::scale(glm::mat4(1.f), cutter->scale);
+    const glm::mat4 cutterToTarget = glm::inverse(targetModel) * cutterModel;
+    if (!std::isfinite(glm::determinant(glm::mat3(targetModel))) ||
+        std::abs(glm::determinant(glm::mat3(targetModel))) < 1e-8f) {
+        message = "Target transform cannot be inverted.";
+        return false;
+    }
+
+    csg::Solid a, b;
+    std::string error;
+    if (!makeCsgSolid(*target, glm::mat4(1.f), a, error) ||
+        !makeCsgSolid(*cutter, cutterToTarget, b, error)) {
+        message = error;
+        return false;
+    }
+
+    const double originalVolume = std::abs(csg::volume(a));
+    csg::Solid result = csg::subtract(a, b);
+    if (result.empty()) {
+        message = "The cutter removes the entire target; operation cancelled.";
+        return false;
+    }
+    const double resultVolume = std::abs(csg::volume(result));
+    if (!std::isfinite(resultVolume) || resultVolume < 1e-8) {
+        message = "CSG produced an invalid or empty result.";
+        return false;
+    }
+    if (std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6)) {
+        message = "The objects do not intersect; target was not changed.";
+        return false;
+    }
+
+    std::array<std::vector<float>, 6> slots;
+    for (const csg::Poly& poly : result) {
+        if (poly.v.size() < 3) continue;
+        const int slot = std::clamp(poly.tag, 0, 5);
+        for (size_t tri = 1; tri + 1 < poly.v.size(); ++tri) {
+            const csg::Vtx* vertices[3] = { &poly.v[0], &poly.v[tri], &poly.v[tri + 1] };
+            for (const csg::Vtx* vertex : vertices) {
+                glm::vec3 normal(
+                    static_cast<float>(vertex->n.x),
+                    static_cast<float>(vertex->n.y),
+                    static_cast<float>(vertex->n.z));
+                float normalLength = glm::length(normal);
+                if (!std::isfinite(normalLength) || normalLength < 1e-6f) {
+                    normal = glm::vec3(
+                        static_cast<float>(poly.pn.x),
+                        static_cast<float>(poly.pn.y),
+                        static_cast<float>(poly.pn.z));
+                    normalLength = glm::length(normal);
+                }
+                if (normalLength > 1e-6f) normal /= normalLength;
+                else normal = glm::vec3(0, 1, 0);
+                const glm::vec3 position(
+                    static_cast<float>(vertex->p.x),
+                    static_cast<float>(vertex->p.y),
+                    static_cast<float>(vertex->p.z));
+                const glm::vec2 uv(
+                    static_cast<float>(vertex->uv.x),
+                    static_cast<float>(vertex->uv.y));
+                if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+                    !std::isfinite(position.z)) {
+                    message = "CSG generated non-finite geometry; target was not changed.";
+                    return false;
+                }
+                auto& dst = slots[slot];
+                dst.insert(dst.end(), {
+                    position.x, position.y, position.z,
+                    normal.x, normal.y, normal.z, uv.x, uv.y
+                });
+            }
+        }
+    }
+
+    std::vector<float> geometry;
+    std::array<int, 6> first{}, count{};
+    for (int slot = 0; slot < 6; ++slot) {
+        first[slot] = static_cast<int>(geometry.size() / 8);
+        count[slot] = static_cast<int>(slots[slot].size() / 8);
+        geometry.insert(geometry.end(), slots[slot].begin(), slots[slot].end());
+    }
+    if (geometry.empty() || geometry.size() % 24 != 0) {
+        message = "CSG could not triangulate the result; target was not changed.";
+        return false;
+    }
+
+    target->mesh = "custom";
+    target->geometry = std::move(geometry);
+    target->geometryFirst = first;
+    target->geometryCount = count;
+    target->room = false;
+    message = "Difference applied to " + target->name + "; cutter kept.";
+    return true;
 }
 
 // ---------------- Шаблоны сцен ----------------
@@ -883,6 +1078,18 @@ int main(int argc, char** argv) {
                 ImGui::TextDisabled("Tool: %s | Drag colored handles", modeName);
                 if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
                 ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
+                if (selectedEntities.size() == 2 && selectedEntities.count(sel)) {
+                    int cutterId = -1;
+                    for (int id : selectedEntities) if (id != sel) cutterId = id;
+                    ImGui::Separator();
+                    if (ImGui::Button("Boolean Difference  (active - other)")) {
+                        std::string resultMessage;
+                        const bool applied = subtractSceneEntities(edit, sel, cutterId, resultMessage);
+                        setStatus(resultMessage);
+                        if (applied) gizmoDragging = false;
+                    }
+                    ImGui::TextDisabled("Active object is the target; the other selected object is the cutter.");
+                }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
                     auto& e = edit.ents[id];
