@@ -14,8 +14,9 @@ struct Renderer {
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
+    struct RoomGpuEntry { GLMesh mesh; uint64_t geometryHash = 0, lastSeen = 0; };
     ResourceManager resources;
-    std::unordered_map<size_t, GLMesh> roomGL; uint64_t roomGLVer = 0;     // GPU-буферы геометрии комнат (пересоздаются при смене версии)
+    std::unordered_map<uint64_t, RoomGpuEntry> roomGL; // стабильный ключ корзины -> переиспользуемый GPU-буфер
     std::unordered_map<GLuint, std::unordered_map<std::string, GLint>> uniformCache; // program -> uniform name -> location
 
     GLint uniform(GLuint program, const char* name) {
@@ -37,15 +38,27 @@ struct Renderer {
     GLuint texture(const std::string& path) { return resources.texture(path); }
     GLMesh& gl(const MeshData& md) { return resources.mesh(md); }
     GLMesh& roomMesh(const RoomData& rd, size_t i) {
-        if (roomGLVer != rd.version) { for (auto& [k, g] : roomGL) { glDeleteBuffers(1, &g.vbo); glDeleteVertexArrays(1, &g.vao); } roomGL.clear(); roomGLVer = rd.version; }
-        auto it = roomGL.find(i); if (it != roomGL.end()) return it->second;
-        const RoomBucket& b = rd.buckets[i]; GLMesh g; g.verts = (int)b.v.size() / 8;
-        glGenVertexArrays(1, &g.vao); glGenBuffers(1, &g.vbo); glBindVertexArray(g.vao); glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+        const RoomBucket& b = rd.buckets[i];
+        auto it = roomGL.find(b.cacheKey);
+        if (it != roomGL.end()) {
+            if (it->second.geometryHash == b.geometryHash) {
+                it->second.lastSeen = rd.version;
+                return it->second.mesh;
+            }
+            if (it->second.mesh.vbo) glDeleteBuffers(1, &it->second.mesh.vbo);
+            if (it->second.mesh.vao) glDeleteVertexArrays(1, &it->second.mesh.vao);
+            roomGL.erase(it);
+        }
+
+        GLMesh g; g.verts = (int)b.v.size() / 8;
+        glGenVertexArrays(1, &g.vao); glGenBuffers(1, &g.vbo);
+        glBindVertexArray(g.vao); glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
         glBufferData(GL_ARRAY_BUFFER, b.v.size() * sizeof(float), b.v.data(), GL_STATIC_DRAW);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0);  glEnableVertexAttribArray(0);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void*)12); glEnableVertexAttribArray(1);
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
-        return roomGL[i] = g;
+        auto inserted = roomGL.emplace(b.cacheKey, RoomGpuEntry{g, b.geometryHash, rd.version});
+        return inserted.first->second.mesh;
     }
     void reload(const std::string& path) { resources.reload(path); }
 
@@ -333,15 +346,25 @@ void main(){
             }
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
+        const uint64_t activeRoomVersion = s.rooms ? s.rooms->version : 0;
+        for (auto it = roomGL.begin(); it != roomGL.end();) {
+            if (it->second.lastSeen != activeRoomVersion) {
+                if (it->second.mesh.vbo) glDeleteBuffers(1, &it->second.mesh.vbo);
+                if (it->second.mesh.vao) glDeleteVertexArrays(1, &it->second.mesh.vao);
+                it = roomGL.erase(it);
+            } else {
+                ++it;
+            }
+        }
         resources.collectUnused();
     }
 
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
-        for (auto& [key, gpu] : roomGL) {
-            if (gpu.vbo) glDeleteBuffers(1, &gpu.vbo);
-            if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
+        for (auto& [key, entry] : roomGL) {
+            if (entry.mesh.vbo) glDeleteBuffers(1, &entry.mesh.vbo);
+            if (entry.mesh.vao) glDeleteVertexArrays(1, &entry.mesh.vao);
         }
         roomGL.clear();
         if (sunTex) glDeleteTextures(1, &sunTex);
@@ -352,6 +375,6 @@ void main(){
         if (depthProg) glDeleteProgram(depthProg);
         sunTex = sunFbo = pFbo = prog = depthProg = 0;
         pCube[0] = pCube[1] = pCube[2] = pCube[3] = 0;
-        sunRes = 0; roomGLVer = 0; uniformCache.clear();
+        sunRes = 0; uniformCache.clear();
     }
 };
