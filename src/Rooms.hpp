@@ -19,6 +19,7 @@
 struct RoomBucket {            // часть геометрии комнаты с одним материалом: (комната, снаружи/внутри, слот) в одной зоне
     int ent = 0, kind = 0, slot = 0, zone = 0;   // kind: 0 = наружная поверхность, 1 = внутренняя
     std::vector<float> v;                        // вершины в МИРОВЫХ координатах: pos(3) normal(3) uv(2)
+    uint64_t cacheKey = 0, geometryHash = 0;
     glm::vec3 lo{1e30f}, hi{-1e30f};
 };
 struct RoomTri { glm::vec3 p[3]; glm::vec3 n; int ent; };
