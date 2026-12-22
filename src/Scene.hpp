@@ -41,6 +41,7 @@ struct Entity {
     bool room = false, stitch = true; float wall = 0.3f; glm::vec3 innerColor{0.85f, 0.85f, 0.8f};   // smooth = сглаженные нормали
     Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf); у комнаты — наружная поверхность
     Faces innerFaces;                                // материалы внутренней поверхности комнаты
+    std::vector<std::vector<Layer>> surfaceFaces;     // индивидуальные материалы полигональных поверхностей меша
     // Geometry produced by Boolean operations; vertex layout: pos(3), normal(3), uv(2).
     std::vector<float> geometry;
     std::array<int, 6> geometryFirst{0, 0, 0, 0, 0, 0};
@@ -246,6 +247,9 @@ struct Scene {
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
+            for (size_t surface = 0; surface < e.surfaceFaces.size(); ++surface)
+                if (!e.surfaceFaces[surface].empty())
+                    f << "sf id=" << e.id << " index=" << surface << " layers=" << layersStr(e.surfaceFaces[surface]) << "\n";
             if (!e.geometry.empty()) {
                 f << "g id=" << e.id << " slots=";
                 for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.geometryFirst[i] << "," << e.geometryCount[i]; }
@@ -298,6 +302,21 @@ struct Scene {
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+            else if (t == "sf") {
+                int id = -1; size_t index = 0; std::string layers, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "index") index = static_cast<size_t>(std::stoull(v));
+                    else if (k == "layers") layers = v;
+                }
+                Entity* e = get(id);
+                if (e && index < 1000000u && !layers.empty()) {
+                    if (e->surfaceFaces.size() <= index) e->surfaceFaces.resize(index + 1);
+                    e->surfaceFaces[index] = parseLayers(layers);
+                }
             }
             else if (t == "g") {
                 int id = -1; size_t offset = 0; std::string slots, values, w;
