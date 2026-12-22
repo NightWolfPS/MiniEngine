@@ -118,10 +118,25 @@ class PhysicsWorld {
     }
 
     static glm::vec3 euler(const JPH::Quat& q) {
-        glm::mat4 m = glm::mat4_cast(glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()));
-        float yaw = 0.f, pitch = 0.f, roll = 0.f;
-        glm::extractEulerAngleYXZ(m, yaw, pitch, roll);
-        return glm::degrees(glm::vec3(pitch, yaw, roll));
+        // Inverse of Scene::rotMat: Ry(yaw) * Rx(pitch) * Rz(roll).
+        const glm::mat3 m = glm::mat3_cast(
+            glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()));
+        const float sinPitch = std::clamp(-m[2][1], -1.f, 1.f);
+        const float pitch = std::asin(sinPitch);
+        const float cosPitch = std::cos(pitch);
+
+        float yaw = 0.f;
+        float roll = 0.f;
+        if (std::abs(cosPitch) > 1e-6f) {
+            yaw = std::atan2(m[2][0], m[2][2]);
+            roll = std::atan2(m[0][1], m[1][1]);
+        } else {
+            // Gimbal lock: keep roll at zero and preserve the combined yaw.
+            yaw = std::atan2(std::copysign(1.f, sinPitch) * m[0][1], m[0][0]);
+        }
+
+        constexpr float RAD_TO_DEG = 57.29577951308232f;
+        return glm::vec3(pitch, yaw, roll) * RAD_TO_DEG;
     }
 
     JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) const {
@@ -202,7 +217,7 @@ class PhysicsWorld {
         auto shape = makeShape(e, !dynamic);
         if (!shape) return false;
 
-        JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
+        JPH::BodyCreationSettings settings(shape.GetPtr(), jrvec(e.pos), rotation(e),
             dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
             dynamic ? LAYER_MOVING : LAYER_STATIC);
         settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
