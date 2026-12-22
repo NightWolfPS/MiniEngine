@@ -113,7 +113,11 @@ inline Shape shapeFor(const Entity& e, const glm::mat4& W, float margin) {
     sh.s = glm::max(glm::abs(e.scale), glm::vec3(1e-4f)) + glm::vec3(2.f * margin); sh.bound = sh.md->bound * std::max(sh.s.x, std::max(sh.s.y, sh.s.z)); return sh;
 }
 inline bool overlap(const Shape& a, const Shape& b) {
-    if (glm::length(a.c - b.c) > a.bound + b.bound) return false;
+    const glm::vec3 d = glm::abs(a.c - b.c);
+    const float radius = a.bound + b.bound;
+    // Дешёвый AABB broadphase по трём осям до сферической проверки и GJK.
+    if (d.x > radius || d.y > radius || d.z > radius) return false;
+    if (glm::dot(d, d) > radius * radius) return false;
     gjk::Simplex sx; return gjk::run(a, b, sx) && sx.n == 4;
 }
 struct DSU { std::vector<int> p; explicit DSU(int n) : p(n) { for (int i = 0; i < n; i++) p[i] = i; } int f(int x) { return p[x] == x ? x : p[x] = f(p[x]); } void u(int a, int b) { p[f(a)] = f(b); } };
