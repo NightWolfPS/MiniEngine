@@ -183,8 +183,10 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
     return true;
 }
 
-static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
-                                  std::string& message) {
+enum class BooleanOperation { Difference, Union, Intersection };
+
+static bool applyBooleanSceneEntities(Scene& scene, int targetId, int cutterId,
+                                      BooleanOperation operation, std::string& message) {
     Entity* target = scene.get(targetId);
     Entity* cutter = scene.get(cutterId);
     if (!target || !cutter || targetId == cutterId) {
@@ -194,7 +196,7 @@ static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
     if (target->type != "mesh" || cutter->type != "mesh" ||
         target->mesh == "none" || cutter->mesh == "none" ||
         target->room || cutter->room) {
-        message = "Boolean Difference supports regular mesh objects, not rooms or helper objects.";
+        message = "Boolean operations support regular mesh objects, not rooms or helper objects.";
         return false;
     }
     if (target->body && target->dynamic) {
@@ -226,10 +228,19 @@ static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
         return false;
     }
 
-    const double originalVolume = std::abs(csg::volume(a));
-    csg::Solid result = csg::subtract(a, b);
+    const double volumeA = std::abs(csg::volume(a));
+    const double volumeB = std::abs(csg::volume(b));
+    csg::Solid result;
+    switch (operation) {
+    case BooleanOperation::Difference: result = csg::subtract(a, b); break;
+    case BooleanOperation::Union: result = csg::unite(a, b); break;
+    case BooleanOperation::Intersection: result = csg::intersect(a, b); break;
+    }
+
     if (result.empty()) {
-        message = "The cutter removes the entire target; operation cancelled.";
+        message = operation == BooleanOperation::Intersection
+            ? "The objects do not overlap; intersection is empty."
+            : "The Boolean operation produced an empty result; target was not changed.";
         return false;
     }
     const double resultVolume = std::abs(csg::volume(result));
@@ -237,8 +248,20 @@ static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
         message = "CSG produced an invalid or empty result.";
         return false;
     }
-    if (std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6)) {
+    const double tolerance = std::max(1e-8, std::max(volumeA, volumeB) * 1e-6);
+    if (operation == BooleanOperation::Difference &&
+        std::abs(volumeA - resultVolume) <= tolerance) {
         message = "The objects do not intersect; target was not changed.";
+        return false;
+    }
+    if (operation == BooleanOperation::Intersection &&
+        resultVolume > std::min(volumeA, volumeB) + tolerance) {
+        message = "CSG produced an invalid intersection; target was not changed.";
+        return false;
+    }
+    if (operation == BooleanOperation::Union &&
+        resultVolume + tolerance < std::max(volumeA, volumeB)) {
+        message = "CSG produced an invalid union; target was not changed.";
         return false;
     }
 
@@ -301,7 +324,10 @@ static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
     target->geometryFirst = first;
     target->geometryCount = count;
     target->room = false;
-    message = "Difference applied to " + target->name + "; cutter kept.";
+    const char* operationName =
+        operation == BooleanOperation::Difference ? "Difference" :
+        operation == BooleanOperation::Union ? "Union" : "Intersection";
+    message = std::string(operationName) + " applied to " + target->name + "; second object kept.";
     return true;
 }
 
@@ -1176,13 +1202,30 @@ int main(int argc, char** argv) {
                     int cutterId = -1;
                     for (int id : selectedEntities) if (id != sel) cutterId = id;
                     ImGui::Separator();
-                    if (ImGui::Button("Boolean Difference  (active - other)")) {
+                    if (ImGui::Button("Difference  (active - other)")) {
                         std::string resultMessage;
-                        const bool applied = subtractSceneEntities(edit, sel, cutterId, resultMessage);
+                        const bool applied = applyBooleanSceneEntities(
+                            edit, sel, cutterId, BooleanOperation::Difference, resultMessage);
                         setStatus(resultMessage);
                         if (applied) gizmoDragging = false;
                     }
-                    ImGui::TextDisabled("Active object is the target; the other selected object is the cutter.");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Union")) {
+                        std::string resultMessage;
+                        const bool applied = applyBooleanSceneEntities(
+                            edit, sel, cutterId, BooleanOperation::Union, resultMessage);
+                        setStatus(resultMessage);
+                        if (applied) gizmoDragging = false;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Intersection")) {
+                        std::string resultMessage;
+                        const bool applied = applyBooleanSceneEntities(
+                            edit, sel, cutterId, BooleanOperation::Intersection, resultMessage);
+                        setStatus(resultMessage);
+                        if (applied) gizmoDragging = false;
+                    }
+                    ImGui::TextDisabled("Active object is the target; the other selected object is kept.");
                 }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
