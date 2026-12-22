@@ -211,12 +211,12 @@ static bool subtractSceneEntities(Scene& scene, int targetId, int cutterId,
         glm::scale(glm::mat4(1.f), target->scale);
     const glm::mat4 cutterModel = scene.worldNoAlloc(*cutter) *
         glm::scale(glm::mat4(1.f), cutter->scale);
-    const glm::mat4 cutterToTarget = glm::inverse(targetModel) * cutterModel;
-    if (!std::isfinite(glm::determinant(glm::mat3(targetModel))) ||
-        std::abs(glm::determinant(glm::mat3(targetModel))) < 1e-8f) {
+    const float targetDeterminant = glm::determinant(glm::mat3(targetModel));
+    if (!std::isfinite(targetDeterminant) || std::abs(targetDeterminant) < 1e-8f) {
         message = "Target transform cannot be inverted.";
         return false;
     }
+    const glm::mat4 cutterToTarget = glm::inverse(targetModel) * cutterModel;
 
     csg::Solid a, b;
     std::string error;
