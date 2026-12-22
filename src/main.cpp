@@ -185,83 +185,145 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
 
 enum class BooleanOperation { Difference, Union, Intersection };
 
-static bool applyBooleanSceneEntities(Scene& scene, int targetId, int cutterId,
-                                      BooleanOperation operation, std::string& message) {
+static bool applyBooleanSceneEntities(Scene& scene, int targetId,
+                                      const std::vector<int>& operandIds,
+                                      BooleanOperation operation, bool deleteOperands,
+                                      std::string& message) {
     Entity* target = scene.get(targetId);
-    Entity* cutter = scene.get(cutterId);
-    if (!target || !cutter || targetId == cutterId) {
-        message = "Select two different objects.";
+    if (!target || operandIds.empty()) {
+        message = "Select an active target and at least one other object.";
         return false;
     }
-    if (target->type != "mesh" || cutter->type != "mesh" ||
-        target->mesh == "none" || cutter->mesh == "none" ||
-        target->room || cutter->room) {
-        message = "Boolean operations support regular mesh objects, not rooms or helper objects.";
+    if (target->type != "mesh" || target->mesh == "none" || target->room) {
+        message = "The active target must be a regular mesh, not a room or helper object.";
         return false;
     }
     if (target->body && target->dynamic) {
         message = "The result must be static: dynamic concave collision is approximated by a convex hull.";
         return false;
     }
-    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f))) ||
-        glm::any(glm::lessThanEqual(cutter->scale, glm::vec3(1e-4f)))) {
-        message = "Negative, zero, or near-zero scale is not supported.";
+    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f)))) {
+        message = "Negative, zero, or near-zero target scale is not supported.";
         return false;
+    }
+
+    std::vector<int> cutters = operandIds;
+    std::sort(cutters.begin(), cutters.end());
+    cutters.erase(std::unique(cutters.begin(), cutters.end()), cutters.end());
+    cutters.erase(std::remove(cutters.begin(), cutters.end(), targetId), cutters.end());
+    if (cutters.empty()) {
+        message = "Select at least one operand different from the active target.";
+        return false;
+    }
+
+    if (deleteOperands) {
+        for (int id : cutters) {
+            const Entity* operand = scene.get(id);
+            if (!operand) {
+                message = "A selected operand no longer exists.";
+                return false;
+            }
+            for (const auto& [childId, child] : scene.ents) {
+                int parent = child.parent;
+                std::unordered_set<int> visited;
+                while (parent >= 0 && visited.insert(parent).second) {
+                    if (parent == id) {
+                        message = "Cannot delete an operand that has child objects. Uncheck delete operands or detach its children first.";
+                        return false;
+                    }
+                    const Entity* p = scene.get(parent);
+                    if (!p) break;
+                    parent = p->parent;
+                }
+            }
+        }
     }
 
     const glm::mat4 targetModel = scene.worldNoAlloc(*target) *
         glm::scale(glm::mat4(1.f), target->scale);
-    const glm::mat4 cutterModel = scene.worldNoAlloc(*cutter) *
-        glm::scale(glm::mat4(1.f), cutter->scale);
     const float targetDeterminant = glm::determinant(glm::mat3(targetModel));
     if (!std::isfinite(targetDeterminant) || std::abs(targetDeterminant) < 1e-8f) {
         message = "Target transform cannot be inverted.";
         return false;
     }
-    const glm::mat4 cutterToTarget = glm::inverse(targetModel) * cutterModel;
+    const glm::mat4 inverseTarget = glm::inverse(targetModel);
 
-    csg::Solid a, b;
+    csg::Solid result;
     std::string error;
-    if (!makeCsgSolid(*target, glm::mat4(1.f), a, error) ||
-        !makeCsgSolid(*cutter, cutterToTarget, b, error)) {
+    if (!makeCsgSolid(*target, glm::mat4(1.f), result, error)) {
         message = error;
         return false;
     }
+    double resultVolume = std::abs(csg::volume(result));
+    const double originalVolume = resultVolume;
+    bool changed = false;
 
-    const double volumeA = std::abs(csg::volume(a));
-    const double volumeB = std::abs(csg::volume(b));
-    csg::Solid result;
-    switch (operation) {
-    case BooleanOperation::Difference: result = csg::subtract(a, b); break;
-    case BooleanOperation::Union: result = csg::unite(a, b); break;
-    case BooleanOperation::Intersection: result = csg::intersect(a, b); break;
+    for (int id : cutters) {
+        Entity* cutter = scene.get(id);
+        if (!cutter || cutter->type != "mesh" || cutter->mesh == "none" || cutter->room) {
+            message = "All operands must be regular mesh objects, not rooms or helper objects.";
+            return false;
+        }
+        if (glm::any(glm::lessThanEqual(cutter->scale, glm::vec3(1e-4f)))) {
+            message = "Negative, zero, or near-zero operand scale is not supported.";
+            return false;
+        }
+
+        const glm::mat4 cutterModel = scene.worldNoAlloc(*cutter) *
+            glm::scale(glm::mat4(1.f), cutter->scale);
+        const glm::mat4 cutterToTarget = inverseTarget * cutterModel;
+        csg::Solid operand;
+        if (!makeCsgSolid(*cutter, cutterToTarget, operand, error)) {
+            message = "Operand " + cutter->name + ": " + error;
+            return false;
+        }
+
+        const double operandVolume = std::abs(csg::volume(operand));
+        csg::Solid next;
+        switch (operation) {
+        case BooleanOperation::Difference: next = csg::subtract(result, operand); break;
+        case BooleanOperation::Union: next = csg::unite(result, operand); break;
+        case BooleanOperation::Intersection: next = csg::intersect(result, operand); break;
+        }
+
+        if (next.empty()) {
+            message = operation == BooleanOperation::Intersection
+                ? "Intersection became empty at operand " + cutter->name + "; target was not changed."
+                : "The Boolean operation produced an empty result at operand " + cutter->name + ".";
+            return false;
+        }
+        const double nextVolume = std::abs(csg::volume(next));
+        if (!std::isfinite(nextVolume) || nextVolume < 1e-8) {
+            message = "CSG produced an invalid or empty result.";
+            return false;
+        }
+        const double tolerance = std::max(1e-8, std::max(resultVolume, operandVolume) * 1e-6);
+        if (operation == BooleanOperation::Difference) {
+            if (std::abs(resultVolume - nextVolume) <= tolerance) continue;
+            if (nextVolume > resultVolume + tolerance) {
+                message = "CSG produced an invalid difference; target was not changed.";
+                return false;
+            }
+        } else if (operation == BooleanOperation::Intersection) {
+            if (nextVolume > std::min(resultVolume, operandVolume) + tolerance) {
+                message = "CSG produced an invalid intersection; target was not changed.";
+                return false;
+            }
+        } else if (operation == BooleanOperation::Union) {
+            if (nextVolume + tolerance < std::max(resultVolume, operandVolume)) {
+                message = "CSG produced an invalid union; target was not changed.";
+                return false;
+            }
+        }
+
+        result = std::move(next);
+        resultVolume = nextVolume;
+        changed = true;
     }
 
-    if (result.empty()) {
-        message = operation == BooleanOperation::Intersection
-            ? "The objects do not overlap; intersection is empty."
-            : "The Boolean operation produced an empty result; target was not changed.";
-        return false;
-    }
-    const double resultVolume = std::abs(csg::volume(result));
-    if (!std::isfinite(resultVolume) || resultVolume < 1e-8) {
-        message = "CSG produced an invalid or empty result.";
-        return false;
-    }
-    const double tolerance = std::max(1e-8, std::max(volumeA, volumeB) * 1e-6);
-    if (operation == BooleanOperation::Difference &&
-        std::abs(volumeA - resultVolume) <= tolerance) {
-        message = "The objects do not intersect; target was not changed.";
-        return false;
-    }
-    if (operation == BooleanOperation::Intersection &&
-        resultVolume > std::min(volumeA, volumeB) + tolerance) {
-        message = "CSG produced an invalid intersection; target was not changed.";
-        return false;
-    }
-    if (operation == BooleanOperation::Union &&
-        resultVolume + tolerance < std::max(volumeA, volumeB)) {
-        message = "CSG produced an invalid union; target was not changed.";
+    if (!changed || (operation != BooleanOperation::Union &&
+        std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6))) {
+        message = "The selected objects do not change the target; no operation was applied.";
         return false;
     }
 
@@ -324,10 +386,15 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId, int cutterId,
     target->geometryFirst = first;
     target->geometryCount = count;
     target->room = false;
+
+    if (deleteOperands) {
+        for (int id : cutters) scene.remove(id);
+    }
     const char* operationName =
         operation == BooleanOperation::Difference ? "Difference" :
         operation == BooleanOperation::Union ? "Union" : "Intersection";
-    message = std::string(operationName) + " applied to " + target->name + "; second object kept.";
+    message = std::string(operationName) + " applied to " + target->name +
+        (deleteOperands ? "; operand objects deleted." : "; operand objects kept.");
     return true;
 }
 
@@ -1198,34 +1265,53 @@ int main(int argc, char** argv) {
                 ImGui::TextDisabled("Tool: %s | Drag colored handles", modeName);
                 if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
                 ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
-                if (selectedEntities.size() == 2 && selectedEntities.count(sel)) {
-                    int cutterId = -1;
-                    for (int id : selectedEntities) if (id != sel) cutterId = id;
+                if (selectedEntities.size() >= 2 && selectedEntities.count(sel)) {
+                    std::vector<int> operands;
+                    for (int id : selectedEntities) if (id != sel) operands.push_back(id);
+                    std::sort(operands.begin(), operands.end());
+                    static bool deleteBooleanOperands = false;
                     ImGui::Separator();
-                    if (ImGui::Button("Difference  (active - other)")) {
+                    ImGui::Text("Boolean operands: %d", (int)operands.size());
+                    ImGui::Checkbox("Delete other selected objects after operation", &deleteBooleanOperands);
+                    if (ImGui::Button("Difference  (active - all others)")) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
-                            edit, sel, cutterId, BooleanOperation::Difference, resultMessage);
+                            edit, sel, operands, BooleanOperation::Difference,
+                            deleteBooleanOperands, resultMessage);
                         setStatus(resultMessage);
-                        if (applied) gizmoDragging = false;
+                        if (applied) {
+                            gizmoDragging = false;
+                            selectedEntities.clear();
+                            selectedEntities.insert(sel);
+                        }
                     }
                     ImGui::SameLine();
-                    if (ImGui::Button("Union")) {
+                    if (ImGui::Button("Union all")) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
-                            edit, sel, cutterId, BooleanOperation::Union, resultMessage);
+                            edit, sel, operands, BooleanOperation::Union,
+                            deleteBooleanOperands, resultMessage);
                         setStatus(resultMessage);
-                        if (applied) gizmoDragging = false;
+                        if (applied) {
+                            gizmoDragging = false;
+                            selectedEntities.clear();
+                            selectedEntities.insert(sel);
+                        }
                     }
                     ImGui::SameLine();
-                    if (ImGui::Button("Intersection")) {
+                    if (ImGui::Button("Intersection all")) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
-                            edit, sel, cutterId, BooleanOperation::Intersection, resultMessage);
+                            edit, sel, operands, BooleanOperation::Intersection,
+                            deleteBooleanOperands, resultMessage);
                         setStatus(resultMessage);
-                        if (applied) gizmoDragging = false;
+                        if (applied) {
+                            gizmoDragging = false;
+                            selectedEntities.clear();
+                            selectedEntities.insert(sel);
+                        }
                     }
-                    ImGui::TextDisabled("Active object is the target; the other selected object is kept.");
+                    ImGui::TextDisabled("Active object is the target; operations are applied to other selected meshes in ID order.");
                 }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
