@@ -138,16 +138,33 @@ struct Physics {
         const int substeps = requestedSubsteps >= (float)MAX_PHYSICS_SUBSTEPS
             ? MAX_PHYSICS_SUBSTEPS : std::max(1, (int)std::ceil(requestedSubsteps));
         const float subDt = dt / (float)substeps;
+        std::unordered_map<int, float> bodyRadii;
+        bodyRadii.reserve(ids.size());
+        std::vector<int> staticIds;
+        for (int id : ids) {
+            const Entity& e = s.ents[id];
+            const MeshData& md = getMesh(e);
+            const glm::vec3 sc = glm::abs(e.scale);
+            bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
+            if (!e.dynamic) staticIds.push_back(id);
+        }
+        auto bodyRadius = [&](int id) { return bodyRadii[id]; };
         for (int substep = 0; substep < substeps; ++substep) {
             for (int id : ids) {
                 Entity& e = s.ents[id]; if (!e.dynamic) continue;
                 e.vel += gravity * subDt; float remaining = subDt;
                 for (int sweep = 0; isBoxShape(e) && sweep < 3 && remaining > 1e-6f; ++sweep) {
                     float earliest = remaining; glm::vec3 hitNormal(0.f); bool hit = false;
-                    for (int otherId : ids) {
-                        if (otherId == id) continue;
+                    for (int otherId : staticIds) {
                         const Entity& obstacle = s.ents[otherId];
-                        if (obstacle.dynamic || !isBoxShape(obstacle)) continue;
+                        if (!isBoxShape(obstacle)) continue;
+                        const glm::vec3 path = obstacle.pos - e.pos;
+                        const float speed2 = glm::dot(e.vel, e.vel);
+                        const float closestT = speed2 > 1e-10f ? std::clamp(glm::dot(path, e.vel) / speed2, 0.f, remaining) : 0.f;
+                        const glm::vec3 closest = e.pos + e.vel * closestT;
+                        const float broad = bodyRadius(id) + bodyRadius(otherId) + 0.05f;
+                        const glm::vec3 offset = obstacle.pos - closest;
+                        if (glm::dot(offset, offset) > broad * broad) continue;
                         float toi = 0.f; glm::vec3 n(0.f);
                         if (sweepObb(obbOf(e, e.pos), obbOf(obstacle), e.vel, remaining, toi, n) && toi <= earliest) { earliest = toi; hitNormal = n; hit = true; }
                     }
@@ -164,15 +181,6 @@ struct Physics {
         // только тела, чьи ограничивающие сферы попадают в общие ячейки.
         constexpr float GRID_CELL = 4.f;
         constexpr size_t MAX_BODY_CELLS = 4096;
-        std::unordered_map<int, float> bodyRadii;
-        bodyRadii.reserve(ids.size());
-        for (int id : ids) {
-            const Entity& e = s.ents[id];
-            const MeshData& md = getMesh(e);
-            glm::vec3 sc = glm::abs(e.scale);
-            bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
-        }
-        auto bodyRadius = [&](int id) { return bodyRadii[id]; };
         auto cellRange = [GRID_CELL](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(radius)) return false;
             x0 = (int)std::floor((p.x - radius) / GRID_CELL);
