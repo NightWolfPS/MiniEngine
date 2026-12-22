@@ -3,6 +3,7 @@
 #include <map>
 #include <tuple>
 #include <cmath>
+#include <cstdint>
 
 // Процедурные меши: cube(призма/цилиндр) / cone(пирамида/конус) / sphere / torus.
 // Геометрия строится в «единичном» пространстве (габарит ~ [-0.5, 0.5]) и масштабируется Scale объекта.
@@ -134,12 +135,79 @@ inline MeshData buildMesh(const Entity& e) {
     return m;
 }
 
-// Кэш мешей по параметрам формы
+// CPU-side procedural mesh cache. Entries are only evicted at the end of a render
+// frame, after renderer/physics call sites have finished using getMesh() references.
+struct MeshCache {
+    struct Entry {
+        MeshData data;
+        std::uint64_t lastUsedFrame = 0;
+    };
+
+    std::map<std::string, Entry> entries;
+    std::uint64_t frame = 0;
+    std::size_t maxEntries = 512;
+    std::uint64_t unusedFrameLimit = 600;
+
+    void beginFrame() { ++frame; }
+
+    const MeshData& get(const Entity& e) {
+        int N = std::max(3, std::min(64, e.sides));
+        int M = std::max(2, std::min(32, e.rings));
+        char key[160];
+        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f",
+                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+
+        auto it = entries.find(key);
+        if (it == entries.end()) {
+            MeshData data = buildMesh(e);
+            data.key = key;
+            Entry entry;
+            entry.data = std::move(data);
+            entry.lastUsedFrame = frame;
+            it = entries.emplace(key, std::move(entry)).first;
+        } else {
+            it->second.lastUsedFrame = frame;
+        }
+        return it->second.data;
+    }
+
+    void collectUnused() {
+        if (entries.empty()) return;
+        if (entries.size() <= maxEntries && frame % 120 != 0) return;
+
+        std::vector<std::pair<std::uint64_t, std::string>> candidates;
+        candidates.reserve(entries.size());
+        const bool overCapacity = entries.size() > maxEntries;
+        for (const auto& [key, entry] : entries) {
+            if (entry.lastUsedFrame == frame) continue;
+            const std::uint64_t age = frame >= entry.lastUsedFrame ? frame - entry.lastUsedFrame : 0;
+            if (age > unusedFrameLimit || overCapacity)
+                candidates.emplace_back(entry.lastUsedFrame, key);
+        }
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        for (const auto& candidate : candidates) {
+            if (entries.size() <= maxEntries &&
+                frame - entries.at(candidate.second).lastUsedFrame <= unusedFrameLimit)
+                break;
+            entries.erase(candidate.second);
+        }
+    }
+
+    void clear() { entries.clear(); }
+};
+
+inline MeshCache& proceduralMeshCache() {
+    static MeshCache cache;
+    return cache;
+}
+
+inline void beginMeshCacheFrame() { proceduralMeshCache().beginFrame(); }
+inline void collectMeshCache() { proceduralMeshCache().collectUnused(); }
+inline void clearMeshCache() { proceduralMeshCache().clear(); }
+
 inline const MeshData& getMesh(const Entity& e) {
-    static std::map<std::string, MeshData> cache;
-    int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
-    char key[160]; std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f", e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
-    auto it = cache.find(key);
-    if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
-    return it->second;
+    return proceduralMeshCache().get(e);
 }
