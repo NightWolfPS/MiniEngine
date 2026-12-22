@@ -66,6 +66,30 @@ struct Physics {
         nOut = bestL; depth = bestPen; return true;
     }
 
+    // Swept SAT for a translating OBB against a fixed OBB.
+    static bool sweepObb(const Obb& moving, const Obb& fixed, glm::vec3 velocity, float maxTime, float& timeOut, glm::vec3& normalOut) {
+        const glm::vec3 delta = moving.c - fixed.c;
+        float enter = 0.f, leave = maxTime; glm::vec3 enterNormal(0.f);
+        auto testAxis = [&](glm::vec3 axis) -> bool {
+            const float len2 = glm::dot(axis, axis); if (len2 < 1e-10f) return true;
+            axis /= std::sqrt(len2); float ra = 0.f, rb = 0.f;
+            for (int i = 0; i < 3; ++i) { ra += moving.h[i] * std::abs(glm::dot(moving.u[i], axis)); rb += fixed.h[i] * std::abs(glm::dot(fixed.u[i], axis)); }
+            const float radius = ra + rb, distance = glm::dot(delta, axis), speed = glm::dot(velocity, axis);
+            if (std::abs(speed) < 1e-8f) return std::abs(distance) <= radius;
+            float t0 = (-radius - distance) / speed, t1 = (radius - distance) / speed;
+            glm::vec3 n0 = distance + speed * t0 < 0.f ? -axis : axis;
+            if (t0 > t1) std::swap(t0, t1);
+            if (t0 > enter) { enter = t0; enterNormal = n0; }
+            leave = std::min(leave, t1); return enter <= leave;
+        };
+        for (int i = 0; i < 3; ++i) if (!testAxis(moving.u[i])) return false;
+        for (int i = 0; i < 3; ++i) if (!testAxis(fixed.u[i])) return false;
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) if (!testAxis(glm::cross(moving.u[i], fixed.u[j]))) return false;
+        if (leave < 0.f || enter > maxTime || enterNormal == glm::vec3(0.f)) return false;
+        if (enter < 1e-6f && glm::dot(velocity, enterNormal) >= 0.f) return false;
+        timeOut = std::max(0.f, enter); normalOut = enterNormal; return true;
+    }
+
     // Универсальная коллизия двух сущностей (учитывает форму, поворот и масштаб)
     static bool collide(const Entity& A, const Entity& B, glm::vec3& n, float& depth) {
         if (isBoxShape(A) && isBoxShape(B)) return sat(obbOf(A), obbOf(B), n, depth);
@@ -77,7 +101,7 @@ struct Physics {
     }
 
     // Столкновение тела со стенами комнат: каждый треугольник стены — плоская выпуклая фигура (GJK/EPA)
-    void collideRooms(Entity& A) {
+    void collideRooms(Entity& A, float dt) {
         if (!s.rooms || s.rooms->tris.empty()) return;
         Shape a = shapeOf(A, A.pos); static thread_local std::vector<int> cand;
         s.rooms->query(a.c - glm::vec3(a.bound + 0.05f), a.c + glm::vec3(a.bound + 0.05f), cand);
@@ -91,7 +115,7 @@ struct Physics {
             A.pos += n * d;
             float rel = glm::dot(A.vel, n);
             if (rel < 0) A.vel -= n * rel * (1.f + (rel < -1.5f ? 0.2f : 0.f));
-            if (n.y > 0.5f) { A.grounded = true; float f = 1 - std::min(1.f, 6 * (1.f / 60.f)); A.vel.x *= f; A.vel.z *= f; }
+            if (n.y > 0.5f) { A.grounded = true; float f = 1 - std::min(1.f, 6 * dt); A.vel.x *= f; A.vel.z *= f; }
         }
     }
 
@@ -100,15 +124,40 @@ struct Physics {
         ensureRooms(s);
         std::vector<int> ids;
         for (auto& [k, e] : s.ents) if (e.body && e.parent < 0 && !e.room) ids.push_back(k);   // комнаты — не выпуклые тела (см. collideRooms)
+        float maxTravel = 0.f;
         for (int id : ids) {
-            Entity& e = s.ents[id];
-            e.grounded = false;
-            if (e.dynamic)
-                e.mass = std::isfinite(e.mass) ? std::clamp(e.mass, 1e-4f, 1e6f) : 1.f;
+            Entity& e = s.ents[id]; e.grounded = false;
             if (!e.dynamic) continue;
-            e.vel += gravity * dt;
-            e.pos += e.vel * dt;
+            e.mass = std::isfinite(e.mass) ? std::clamp(e.mass, 1e-4f, 1e6f) : 1.f;
+            const float travel = (glm::length(e.vel) + glm::length(gravity) * dt) * dt;
+            if (std::isfinite(travel)) maxTravel = std::max(maxTravel, travel);
         }
+        constexpr float MAX_TRAVEL_PER_SUBSTEP = 0.10f;
+        constexpr int MAX_PHYSICS_SUBSTEPS = 256;
+        const int substeps = std::clamp((int)std::ceil(maxTravel / MAX_TRAVEL_PER_SUBSTEP), 1, MAX_PHYSICS_SUBSTEPS);
+        const float subDt = dt / (float)substeps;
+        for (int substep = 0; substep < substeps; ++substep) {
+            for (int id : ids) {
+                Entity& e = s.ents[id]; if (!e.dynamic) continue;
+                e.vel += gravity * subDt; float remaining = subDt;
+                for (int sweep = 0; sweep < 3 && remaining > 1e-6f; ++sweep) {
+                    float earliest = remaining; glm::vec3 hitNormal(0.f); bool hit = false;
+                    for (int otherId : ids) {
+                        if (otherId == id) continue;
+                        const Entity& obstacle = s.ents[otherId];
+                        if (obstacle.dynamic || !isBoxShape(obstacle)) continue;
+                        float toi = 0.f; glm::vec3 n(0.f);
+                        if (sweepObb(obbOf(e, e.pos), obbOf(obstacle), e.vel, remaining, toi, n) && toi <= earliest) { earliest = toi; hitNormal = n; hit = true; }
+                    }
+                    if (!hit) { e.pos += e.vel * remaining; remaining = 0.f; break; }
+                    const float safeTime = std::max(0.f, earliest - 1e-4f); e.pos += e.vel * safeTime; remaining -= earliest;
+                    const float vn = glm::dot(e.vel, hitNormal);
+                    if (vn < 0.f) { const float restitution = vn < -1.5f ? 0.25f : 0.f; e.vel -= hitNormal * ((1.f + restitution) * vn); }
+                    if (hitNormal.y > 0.5f) e.grounded = true;
+                    if (earliest <= 1e-6f && std::abs(vn) < 1e-5f) break;
+                }
+                if (remaining > 1e-6f) e.pos += e.vel * remaining;
+            }
         // Пространственная сетка тел: вместо полного перебора всех пар проверяем
         // только тела, чьи ограничивающие сферы попадают в общие ячейки.
         constexpr float GRID_CELL = 4.f;
@@ -195,11 +244,12 @@ struct Physics {
                     }
                     if (n.y > 0.5f) {                                   // стоим на поверхности (в т.ч. на наклонной)
                         A.grounded = true;
-                        float f = 1 - std::min(1.f, 6 * dt); A.vel.x *= f; A.vel.z *= f;
+                        float f = 1 - std::min(1.f, 6 * subDt); A.vel.x *= f; A.vel.z *= f;
                     }
                 }
-                collideRooms(A);
+                collideRooms(A, subDt);
             }
+        }
         }
     }
 
