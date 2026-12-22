@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
     Renderer R; R.init();
     glfwSetDropCallback(win, dropCb);
     if (mode == "shot") {   // один кадр сцены с заданной камерой -> PNG
-        Scene sc; if (!sc.load(scenePath)) { std::fprintf(stderr, "Cannot load %s\n", scenePath.c_str()); return 1; }
+        Scene sc; if (!sc.load(scenePath)) { std::fprintf(stderr, "Cannot load %s\n", scenePath.c_str()); R.shutdown(); glfwTerminate(); return 1; }
         ensureRooms(sc, false);
         int W, H; glfwGetFramebufferSize(win, &W, &H); glViewport(0, 0, W, H);
         float yw = glm::radians(cam[3]), pt = glm::radians(cam[4]); glm::vec3 eye(cam[0], cam[1], cam[2]);
@@ -386,7 +386,7 @@ int main(int argc, char** argv) {
         std::vector<unsigned char> px((size_t)W * H * 3), flip((size_t)W * H * 3); glReadBuffer(GL_BACK); glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, px.data());
         for (int y = 0; y < H; y++) std::memcpy(&flip[(size_t)y * W * 3], &px[(size_t)(H - 1 - y) * W * 3], (size_t)W * 3);
-        stbi_write_png(shotPath.c_str(), W, H, 3, flip.data(), W * 3); std::printf("saved %s\n", shotPath.c_str()); return 0;
+        stbi_write_png(shotPath.c_str(), W, H, 3, flip.data(), W * 3); std::printf("saved %s\n", shotPath.c_str()); R.shutdown(); glfwTerminate(); return 0;
     }
 
     // ImGui: нужен и в игре (меню), и в редакторе
@@ -828,5 +828,6 @@ int main(int argc, char** argv) {
     }
     nhost.close(); ncl.close();
     ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();
+    R.shutdown();
     glfwTerminate(); return 0;
 }
