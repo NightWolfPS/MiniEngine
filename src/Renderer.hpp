@@ -18,6 +18,16 @@ struct Renderer {
     std::unordered_map<size_t, GLMesh> roomGL; uint64_t roomGLVer = 0;     // GPU-буферы геометрии комнат (пересоздаются при смене версии)
     std::unordered_map<std::string, GLMesh> meshes;   // GPU-буферы процедурных мешей по ключу формы
     std::unordered_map<std::string, GLuint> cache;  // путь -> текстура OpenGL
+    std::unordered_map<GLuint, std::unordered_map<std::string, GLint>> uniformCache; // program -> uniform name -> location
+
+    GLint uniform(GLuint program, const char* name) {
+        auto& uniforms = uniformCache[program];
+        auto it = uniforms.find(name);
+        if (it != uniforms.end()) return it->second;
+        GLint location = glGetUniformLocation(program, name);
+        uniforms.emplace(name, location);
+        return location;
+    }
 
     static GLuint compile(GLenum type, const char* src) {
         GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, nullptr); glCompileShader(s);
@@ -181,8 +191,8 @@ void main(){
         GLuint a = compile(GL_VERTEX_SHADER, vs), b = compile(GL_FRAGMENT_SHADER, fs);
         glAttachShader(prog, a); glAttachShader(prog, b); glLinkProgram(prog);
         glUseProgram(prog);
-        for (int i = 0; i < 4; i++) glUniform1i(glGetUniformLocation(prog, ("uTex" + std::to_string(i)).c_str()), i);
-        glUniform1i(glGetUniformLocation(prog, "uSunShadow"), 4); glUniform1i(glGetUniformLocation(prog, "uPCube0"), 5); glUniform1i(glGetUniformLocation(prog, "uPCube1"), 6); glUniform1i(glGetUniformLocation(prog, "uPCube2"), 7); glUniform1i(glGetUniformLocation(prog, "uPCube3"), 8);
+        for (int i = 0; i < 4; i++) glUniform1i(uniform(prog, ("uTex" + std::to_string(i)).c_str()), i);
+        glUniform1i(uniform(prog, "uSunShadow"), 4); glUniform1i(uniform(prog, "uPCube0"), 5); glUniform1i(uniform(prog, "uPCube1"), 6); glUniform1i(uniform(prog, "uPCube2"), 7); glUniform1i(uniform(prog, "uPCube3"), 8);
         // шейдер прохода теней: только глубина
         const char* dvs = "#version 330 core\nlayout(location=0) in vec3 aPos; uniform mat4 uM; uniform mat4 uVP; void main(){ gl_Position = uVP*uM*vec4(aPos,1.0); }";
         const char* dfs = "#version 330 core\nvoid main(){}";
@@ -197,7 +207,16 @@ void main(){
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(prog);
-        auto U = [&](const char* n) { return glGetUniformLocation(prog, n); };
+        auto U = [&](const char* n) { return uniform(prog, n); };
+        // World matrices are computed at most once per entity during this frame,
+        // even when the same object participates in several shadow and color passes.
+        std::unordered_map<int, glm::mat4> worldCache;
+        worldCache.reserve(s.ents.size());
+        auto worldOf = [&](const Entity& e) -> const glm::mat4& {
+            auto it = worldCache.find(e.id);
+            if (it != worldCache.end()) return it->second;
+            return worldCache.emplace(e.id, s.world(e)).first->second;
+        };
         glUniformMatrix4fv(U("uVP"), 1, GL_FALSE, glm::value_ptr(proj * view));
         glUniform3fv(U("uCam"), 1, glm::value_ptr(cam));
         glUniform3fv(U("uAmbient"), 1, glm::value_ptr(s.ambient)); glUniform1f(U("uSun"), s.sun);
@@ -207,7 +226,7 @@ void main(){
         // до 8 ближайших к камере источников света
         struct Lt { glm::vec3 p, c; float r, d; bool sh; int zone; }; std::vector<Lt> ls;
         for (auto& [k, e] : s.ents) if (e.type == "light" && e.intensity > 0.001f) {
-            glm::vec3 p = glm::vec3(s.world(e)[3]); ls.push_back({p, e.color * e.intensity, e.range, glm::length(p - cam), e.shadow, iso ? s.rooms->zoneAt(p) : 0});
+            glm::vec3 p = glm::vec3(worldOf(e)[3]); ls.push_back({p, e.color * e.intensity, e.range, glm::length(p - cam), e.shadow, iso ? s.rooms->zoneAt(p) : 0});
         }
         std::sort(ls.begin(), ls.end(), [](const Lt& a, const Lt& b) { return a.d < b.d; });
         if (ls.size() > 8) ls.resize(8);
@@ -226,22 +245,22 @@ void main(){
             glUseProgram(depthProg);
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.f, 4.f);
             auto drawCasters = [&](const glm::mat4& vpm, const glm::vec3* lightPos, float lightRange) {
-                glUniformMatrix4fv(glGetUniformLocation(depthProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vpm));
+                glUniformMatrix4fv(uniform(depthProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vpm));
                 for (auto& [k, e] : s.ents) {
                     if (e.type != "mesh" || e.mesh == "none" || !e.shadow || e.room) continue;
-                    const MeshData& md = getMesh(e); glm::mat4 m = s.world(e) * glm::scale(glm::mat4(1), e.scale);
+                    const MeshData& md = getMesh(e); glm::mat4 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
                     if (lightPos) {   // у лампы: пропускаем объекты вне её радиуса
                         float rad = md.bound * std::max(e.scale.x, std::max(e.scale.y, e.scale.z));
                         if (glm::length(glm::vec3(m[3]) - *lightPos) > lightRange + rad) continue;
                     }
                     GLMesh& g = gl(md); glBindVertexArray(g.vao);
-                    glUniformMatrix4fv(glGetUniformLocation(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(m)); glDrawArrays(GL_TRIANGLES, 0, g.verts);
+                    glUniformMatrix4fv(uniform(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(m)); glDrawArrays(GL_TRIANGLES, 0, g.verts);
                 }
                 if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
                     const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re || !re->shadow) continue;
                     if (lightPos) { glm::vec3 c = (b.lo + b.hi) * 0.5f; if (glm::length(c - *lightPos) > lightRange + glm::length(b.hi - b.lo) * 0.5f) continue; }
                     GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
-                    glUniformMatrix4fv(glGetUniformLocation(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(glm::mat4(1.f))); glDrawArrays(GL_TRIANGLES, 0, g.verts);
+                    glUniformMatrix4fv(uniform(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(glm::mat4(1.f))); glDrawArrays(GL_TRIANGLES, 0, g.verts);
                 }
             };
             // солнце: ортографическая карта вокруг камеры, привязка к сетке текселей убирает мерцание краёв при движении
@@ -310,7 +329,7 @@ void main(){
         for (auto& [k, e] : s.ents) {
             if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
-            glm::mat4 m = s.world(e) * glm::scale(glm::mat4(1), e.scale);
+            glm::mat4 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
             float hl = k == selected ? 1.f : 0.f; bool any = false;
             glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);   // в какой комнате стоит объект
             for (auto& f : e.faces) if (!f.empty()) any = true;
@@ -341,7 +360,7 @@ void main(){
                 if (e.type == "mesh") continue;
                 glm::vec3 size = e.type == "trigger" ? e.scale : (e.type == "spawn" ? glm::vec3(0.8f, 1.8f, 0.8f) : glm::vec3(0.4f));
                 glm::vec3 col = e.type == "light" ? e.color : (e.type == "spawn" ? glm::vec3(0.2f, 1, 0.3f) : glm::vec3(1, 0.45f, 0.1f));
-                drawRange(s.world(e) * glm::scale(glm::mat4(1), size), col, k == selected ? 1.f : 0.f, 1.f, 0, bg.verts);
+                drawRange(worldOf(e) * glm::scale(glm::mat4(1), size), col, k == selected ? 1.f : 0.f, 1.f, 0, bg.verts);
             }
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
