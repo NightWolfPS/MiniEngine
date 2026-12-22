@@ -97,10 +97,15 @@ inline csg::Solid surface(const Entity& src, const glm::mat4& W, int tag0) {
 
 inline uint64_t roomSignature(Scene& s) {
     uint64_t h = 1469598103934665603ull; auto mix = [&](const void* p, size_t n) { const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } };
-    std::vector<int> ids; for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
+    // Повторно используем буфер между проверками: roomSignature вызывается
+    // часто, но список комнат обычно имеет стабильный размер.
+    thread_local std::vector<int> ids;
+    ids.clear();
+    if (ids.capacity() < s.ents.size()) ids.reserve(s.ents.size());
+    for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
     std::sort(ids.begin(), ids.end());
     for (int id : ids) {
-        const Entity& e = s.ents[id]; glm::mat4 W = s.world(e);
+        const Entity& e = s.ents[id]; glm::mat4 W = s.worldNoAlloc(e);
         mix(&id, sizeof id); mix(e.mesh.data(), e.mesh.size()); mix(&e.sides, sizeof e.sides); mix(&e.rings, sizeof e.rings); mix(&e.inner, sizeof e.inner);
         mix(&e.smooth, sizeof e.smooth); mix(&e.wall, sizeof e.wall); mix(&e.stitch, sizeof e.stitch); mix(&e.body, sizeof e.body); mix(&e.scale, sizeof e.scale); mix(&W, sizeof W);
     }
@@ -113,7 +118,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     std::vector<int> ids; for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
     std::sort(ids.begin(), ids.end()); int n = (int)ids.size(); if (n == 0) return rd;
     std::vector<glm::mat4> W(n); std::vector<Entity> cav(n);
-    for (int i = 0; i < n; i++) { W[i] = s.world(s.ents[ids[i]]); cav[i] = innerEntityOf(s.ents[ids[i]]); }
+    for (int i = 0; i < n; i++) { W[i] = s.worldNoAlloc(s.ents[ids[i]]); cav[i] = innerEntityOf(s.ents[ids[i]]); }
 
     // Группы сшивки и зоны света. Сначала sweep-and-prune по X:
     // пары с непересекающимися интервалами ограничивающих сфер заведомо
