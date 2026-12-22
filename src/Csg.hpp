@@ -101,6 +101,10 @@ inline Solid subtract(const Solid& A, const Solid& B) {
     Node a(A), b(B); a.invert(); a.clipTo(b); b.clipTo(a); b.invert(); b.clipTo(a); b.invert();
     Solid bp; b.allPolygons(bp); a.build(bp); a.invert(); Solid out; a.allPolygons(out); return out;
 }
+inline Solid intersect(const Solid& A, const Solid& B) {
+    Node a(A), b(B); a.invert(); b.clipTo(a); b.invert(); a.clipTo(b); b.clipTo(a);
+    Solid bp; b.allPolygons(bp); a.build(bp); a.invert(); Solid out; a.allPolygons(out); return out;
+}
 
 // Объём замкнутого тела по теореме о дивергенции (для проверок)
 inline double volume(const Solid& s) {
