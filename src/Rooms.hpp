@@ -23,6 +23,12 @@ struct RoomBucket {            // часть геометрии комнаты �
     glm::vec3 lo{1e30f}, hi{-1e30f};
 };
 struct RoomTri { glm::vec3 p[3]; glm::vec3 n; int ent; };
+struct RoomSourceTri {
+    glm::dvec3 p[3], n[3];
+    glm::dvec2 uv[3];
+    glm::dvec3 geometricNormal;
+    int ent = 0, kind = 0, slot = 0;
+};
 struct RoomInfo {              // полость комнаты — для проверки «точка внутри»
     int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0, bound = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
 };
@@ -31,6 +37,8 @@ struct RoomData {
     std::vector<RoomBucket> buckets; std::vector<RoomTri> tris; std::vector<RoomInfo> rooms; int zones = 0;
     // Неизменившиеся группы CSG переживают пересборку RoomData без повторных boolean-операций.
     std::unordered_map<uint64_t, std::shared_ptr<const csg::Solid>> csgGroups;
+    // Триангуляция неизменившихся CSG-групп также переиспользуется между сборками.
+    std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RoomSourceTri>>> groupTriangles;
     float cell = 2.f; std::unordered_map<long long, std::vector<int>> grid;
 
     // Отдельный более крупный индекс для поиска комнат, содержащих точку.
@@ -264,7 +272,11 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         }
         return h;
     };
-    std::vector<std::shared_ptr<const csg::Solid>> allGroups;
+    struct CachedGroup {
+        uint64_t key = 0;
+        std::shared_ptr<const csg::Solid> solid;
+    };
+    std::vector<CachedGroup> allGroups;
     allGroups.reserve(groups.size());
     for (auto& [root, mem] : groups) {
         const uint64_t key = groupSignature(mem);
@@ -272,7 +284,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             auto cached = previousRooms->csgGroups.find(key);
             if (cached != previousRooms->csgGroups.end()) {
                 rd->csgGroups.emplace(key, cached->second);
-                allGroups.push_back(cached->second);
+                allGroups.push_back({key, cached->second});
                 continue;
             }
         }
@@ -290,28 +302,79 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         }
         auto shared = std::make_shared<const csg::Solid>(std::move(result));
         rd->csgGroups.emplace(key, shared);
-        allGroups.push_back(std::move(shared));
+        allGroups.push_back({key, std::move(shared)});
+    }
+
+    // Триангуляция CSG-контуров кэшируется отдельно от зон и корзин:
+    // при изменении соседней комнаты неизменившиеся группы не разбирают полигоны повторно.
+    for (const CachedGroup& group : allGroups) {
+        auto cached = previousRooms ? previousRooms->groupTriangles.find(group.key) :
+                                       std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RoomSourceTri>>>::const_iterator{};
+        if (previousRooms && cached != previousRooms->groupTriangles.end()) {
+            rd->groupTriangles.emplace(group.key, cached->second);
+            continue;
+        }
+
+        auto triangles = std::make_shared<std::vector<RoomSourceTri>>();
+        for (const auto& poly : *group.solid) {
+            for (size_t i = 1; i + 1 < poly.v.size(); ++i) {
+                const csg::Vtx* v[3] = {&poly.v[0], &poly.v[i], &poly.v[i + 1]};
+                const glm::dvec3 cross = glm::cross(v[1]->p - v[0]->p, v[2]->p - v[0]->p);
+                const double area = glm::length(cross);
+                if (area < 1e-9) continue;
+                RoomSourceTri tri;
+                tri.geometricNormal = cross / area;
+                tri.ent = poly.tag >> 4;
+                tri.kind = (poly.tag >> 3) & 1;
+                tri.slot = poly.tag & 7;
+                for (int k = 0; k < 3; ++k) {
+                    tri.p[k] = v[k]->p;
+                    tri.n[k] = v[k]->n;
+                    tri.uv[k] = v[k]->uv;
+                }
+                triangles->push_back(std::move(tri));
+            }
+        }
+        std::shared_ptr<const std::vector<RoomSourceTri>> shared = triangles;
+        rd->groupTriangles.emplace(group.key, shared);
     }
 
     // треугольники -> корзины по (комната, поверхность, слот, зона) + коллизионные треугольники
     std::map<std::tuple<int, int, int, int>, size_t> bidx;
-    for (const auto& group : allGroups) for (const auto& p : *group) for (size_t i = 1; i + 1 < p.v.size(); i++) {
-        const csg::Vtx* tv[3] = {&p.v[0], &p.v[i], &p.v[i + 1]};
-        glm::dvec3 g = glm::cross(tv[1]->p - tv[0]->p, tv[2]->p - tv[0]->p); double area2 = glm::length(g); if (area2 < 1e-9) continue;
-        int ent = p.tag >> 4, kind = (p.tag >> 3) & 1, slot = p.tag & 7; glm::dvec3 gn = g / area2;
-        glm::vec3 cen = glm::vec3((tv[0]->p + tv[1]->p + tv[2]->p) / 3.0);
-        int zone = rd->zoneAt(cen + glm::vec3(gn) * 0.03f);                  // зона = воздух перед поверхностью
-        auto kk = std::make_tuple(ent, kind, slot, zone); auto it = bidx.find(kk);
-        if (it == bidx.end()) { it = bidx.emplace(kk, rd->buckets.size()).first; RoomBucket b; b.ent = ent; b.kind = kind; b.slot = slot; b.zone = zone; rd->buckets.push_back(b); }
-        RoomBucket& b = rd->buckets[it->second];
-        for (int k = 0; k < 3; k++) {
-            glm::vec3 pos = glm::vec3(tv[k]->p); glm::vec3 nn = glm::vec3(tv[k]->n);
-            if (glm::dot(nn, glm::vec3(gn)) < 0) nn = -nn;                       // нормали согласуем с обходом (после булевых операций)
-            b.v.insert(b.v.end(), {pos.x, pos.y, pos.z, nn.x, nn.y, nn.z, (float)tv[k]->uv.x, (float)tv[k]->uv.y});
-            b.lo = glm::min(b.lo, pos); b.hi = glm::max(b.hi, pos);
+    for (const CachedGroup& group : allGroups) {
+        const auto found = rd->groupTriangles.find(group.key);
+        if (found == rd->groupTriangles.end()) continue;
+        for (const RoomSourceTri& tri : *found->second) {
+            const int ent = tri.ent, kind = tri.kind, slot = tri.slot;
+            const glm::dvec3& gn = tri.geometricNormal;
+            const glm::vec3 cen = glm::vec3((tri.p[0] + tri.p[1] + tri.p[2]) / 3.0);
+            const int zone = rd->zoneAt(cen + glm::vec3(gn) * 0.03f);       // зона = воздух перед поверхностью
+            const auto kk = std::make_tuple(ent, kind, slot, zone);
+            auto it = bidx.find(kk);
+            if (it == bidx.end()) {
+                it = bidx.emplace(kk, rd->buckets.size()).first;
+                RoomBucket bucket; bucket.ent = ent; bucket.kind = kind; bucket.slot = slot; bucket.zone = zone;
+                rd->buckets.push_back(std::move(bucket));
+            }
+            RoomBucket& bucket = rd->buckets[it->second];
+            for (int k = 0; k < 3; ++k) {
+                const glm::vec3 pos = glm::vec3(tri.p[k]);
+                glm::vec3 normal = glm::vec3(tri.n[k]);
+                if (glm::dot(normal, glm::vec3(gn)) < 0) normal = -normal;
+                bucket.v.insert(bucket.v.end(), {pos.x, pos.y, pos.z, normal.x, normal.y, normal.z,
+                                                  (float)tri.uv[k].x, (float)tri.uv[k].y});
+                bucket.lo = glm::min(bucket.lo, pos);
+                bucket.hi = glm::max(bucket.hi, pos);
+            }
+            const Entity* entity = s.get(ent);
+            if (entity && entity->body) {
+                RoomTri roomTri;
+                for (int k = 0; k < 3; ++k) roomTri.p[k] = glm::vec3(tri.p[k]);
+                roomTri.n = glm::vec3(gn);
+                roomTri.ent = ent;
+                rd->tris.push_back(roomTri);
+            }
         }
-        const Entity* ee = s.get(ent);
-        if (ee && ee->body) { RoomTri t; for (int k = 0; k < 3; k++) t.p[k] = glm::vec3(tv[k]->p); t.n = glm::vec3(gn); t.ent = ent; rd->tris.push_back(t); }
     }
     // Стабильная идентичность корзины отделена от её содержимого:
     // при следующей сборке можно переиспользовать неизменившийся GPU-буфер.
