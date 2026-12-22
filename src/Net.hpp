@@ -2,26 +2,68 @@
 #include <enet/enet.h>
 #include <cstring>
 #include <cstdint>
+#include <cmath>
+#include <algorithm>
 #include <unordered_set>
 #include "Scene.hpp"
 
 // Модель: авторитетный сервер. Клиент шлёт только ввод, сервер считает физику и Lua, рассылает снимки сцены.
 // Типы пакетов: 1 = ввод (клиент->сервер), 2 = снимок мира (сервер->клиенты), 3 = твой entity id (reliable).
 struct Buf {
-    std::vector<uint8_t> d; size_t r = 0;
-    template <class T> void put(const T& v) { auto p = (const uint8_t*)&v; d.insert(d.end(), p, p + sizeof(T)); }
-    template <class T> T get() { T v{}; if (r + sizeof(T) <= d.size()) { std::memcpy(&v, &d[r], sizeof(T)); r += sizeof(T); } return v; }
-    void str(const std::string& s) { put<uint8_t>((uint8_t)s.size()); d.insert(d.end(), s.begin(), s.end()); }
-    std::string getstr() { size_t n = get<uint8_t>(); if (r + n > d.size()) return ""; std::string s((const char*)&d[r], n); r += n; return s; }
+    std::vector<uint8_t> d;
+    size_t r = 0;
+    bool ok = true;
+
+    template <class T> void put(const T& v) {
+        static_assert(std::is_trivially_copyable<T>::value, "packet fields must be trivially copyable");
+        const auto* p = reinterpret_cast<const uint8_t*>(&v);
+        d.insert(d.end(), p, p + sizeof(T));
+    }
+    template <class T> T get() {
+        static_assert(std::is_trivially_copyable<T>::value, "packet fields must be trivially copyable");
+        T value{};
+        if (!ok || r > d.size() || sizeof(T) > d.size() - r) { ok = false; return value; }
+        std::memcpy(&value, d.data() + r, sizeof(T));
+        r += sizeof(T);
+        return value;
+    }
+    void str(const std::string& value) {
+        const size_t n = std::min<size_t>(value.size(), 255);
+        put<uint8_t>((uint8_t)n);
+        d.insert(d.end(), value.begin(), value.begin() + n);
+    }
+    std::string getstr() {
+        const size_t n = get<uint8_t>();
+        if (!ok || r > d.size() || n > d.size() - r) { ok = false; return {}; }
+        std::string value((const char*)d.data() + r, n);
+        r += n;
+        return value;
+    }
+    bool finished() const { return ok && r == d.size(); }
 };
+
+inline bool validInput(const Input& input) {
+    return std::isfinite(input.fx) && std::isfinite(input.fz) &&
+           std::isfinite(input.yaw) && std::isfinite(input.pitch) &&
+           std::abs(input.fx) <= 1.f && std::abs(input.fz) <= 1.f &&
+           std::abs(input.yaw) <= 1000000.f && std::abs(input.pitch) <= 1000000.f;
+}
 
 inline ENetPacket* pktInput(const Input& i) {
     Buf b; b.put<uint8_t>(1); b.put(i.fx); b.put(i.fz); b.put(i.yaw); b.put(i.pitch); b.put<uint8_t>(i.jump); b.put<uint8_t>(i.fire);
     return enet_packet_create(b.d.data(), b.d.size(), 0);
 }
-inline Input readInput(Buf& b) {
-    Input i; i.fx = b.get<float>(); i.fz = b.get<float>(); i.yaw = b.get<float>(); i.pitch = b.get<float>();
-    i.jump = b.get<uint8_t>(); i.fire = b.get<uint8_t>(); return i;
+inline bool readInput(Buf& b, Input& input) {
+    input.fx = b.get<float>();
+    input.fz = b.get<float>();
+    input.yaw = b.get<float>();
+    input.pitch = b.get<float>();
+    const uint8_t jump = b.get<uint8_t>();
+    const uint8_t fire = b.get<uint8_t>();
+    if (!b.finished() || jump > 1 || fire > 1) return false;
+    input.jump = jump != 0;
+    input.fire = fire != 0;
+    return validInput(input);
 }
 inline ENetPacket* pktSnapshot(Scene& s) {   // spawn/trigger клиентам не нужны — не отправляем
     Buf b; b.put<uint8_t>(2); b.put(s.ambient); b.put(s.sun);
@@ -38,21 +80,82 @@ inline ENetPacket* pktSnapshot(Scene& s) {   // spawn/trigger клиентам �
     }
     return enet_packet_create(b.d.data(), b.d.size(), 0);
 }
-inline void readSnapshot(Scene& s, Buf& b) {
-    s.ambient = b.get<glm::vec3>(); s.sun = b.get<float>();
-    s.sunYaw = b.get<float>(); s.sunPitch = b.get<float>(); s.shadows = b.get<uint8_t>(); s.shadowRes = b.get<uint16_t>(); s.shadowDist = b.get<float>();
-    s.lightIsolation = b.get<uint8_t>(); s.roomAmbient = b.get<float>();
-    int n = b.get<uint16_t>(); std::unordered_set<int> seen;
-    for (int i = 0; i < n; i++) {
-        int id = b.get<int32_t>(); bool isNew = !s.ents.count(id); Entity& e = s.ents[id]; e.id = id;
-        if (isNew) { auto mt = s.mats.find(id); if (mt != s.mats.end()) e.faces = mt->second; auto jt = s.imats.find(id); if (jt != s.imats.end()) e.innerFaces = jt->second; } e.parent = b.get<int32_t>(); e.type = b.getstr(); e.mesh = b.getstr();
-        e.sides = b.get<uint8_t>(); e.rings = b.get<uint8_t>(); e.inner = b.get<float>(); e.smooth = b.get<uint8_t>();
-        e.pos = b.get<glm::vec3>(); e.rot = b.get<glm::vec3>(); e.scale = b.get<glm::vec3>(); e.color = b.get<glm::vec3>();
-        e.intensity = b.get<float>(); e.range = b.get<float>(); e.shadow = b.get<uint8_t>();
-        e.room = b.get<uint8_t>(); e.wall = b.get<float>(); e.stitch = b.get<uint8_t>(); e.innerColor = b.get<glm::vec3>(); e.body = b.get<uint8_t>();
-        seen.insert(id);
+inline bool finiteVec3(const glm::vec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline bool readSnapshot(Scene& scene, Buf& b) {
+    Scene next = scene; // не меняем активную сцену, пока весь пакет не прошёл проверку
+    next.ambient = b.get<glm::vec3>();
+    next.sun = b.get<float>();
+    next.sunYaw = b.get<float>();
+    next.sunPitch = b.get<float>();
+    const uint8_t shadows = b.get<uint8_t>();
+    next.shadowRes = b.get<uint16_t>();
+    next.shadowDist = b.get<float>();
+    const uint8_t isolation = b.get<uint8_t>();
+    next.roomAmbient = b.get<float>();
+    const uint16_t count = b.get<uint16_t>();
+    if (!b.ok || count > 4096 || shadows > 1 || isolation > 1) return false;
+    next.shadows = shadows != 0;
+    next.lightIsolation = isolation != 0;
+
+    std::unordered_set<int> seen;
+    seen.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+        const int id = b.get<int32_t>();
+        if (!b.ok || id <= 0 || !seen.insert(id).second) return false;
+        const bool isNew = !next.ents.count(id);
+        Entity& e = next.ents[id];
+        e.id = id;
+        if (isNew) {
+            auto mt = next.mats.find(id); if (mt != next.mats.end()) e.faces = mt->second;
+            auto jt = next.imats.find(id); if (jt != next.imats.end()) e.innerFaces = jt->second;
+        }
+        e.parent = b.get<int32_t>();
+        e.type = b.getstr();
+        e.mesh = b.getstr();
+        e.sides = b.get<uint8_t>();
+        e.rings = b.get<uint8_t>();
+        e.inner = b.get<float>();
+        const uint8_t smooth = b.get<uint8_t>();
+        e.pos = b.get<glm::vec3>();
+        e.rot = b.get<glm::vec3>();
+        e.scale = b.get<glm::vec3>();
+        e.color = b.get<glm::vec3>();
+        e.intensity = b.get<float>();
+        e.range = b.get<float>();
+        const uint8_t shadow = b.get<uint8_t>();
+        const uint8_t room = b.get<uint8_t>();
+        e.wall = b.get<float>();
+        const uint8_t stitch = b.get<uint8_t>();
+        e.innerColor = b.get<glm::vec3>();
+        const uint8_t body = b.get<uint8_t>();
+
+        if (!b.ok || (e.type != "mesh" && e.type != "light") ||
+            smooth > 1 || shadow > 1 || room > 1 || stitch > 1 || body > 1 ||
+            !finiteVec3(e.pos) || !finiteVec3(e.rot) || !finiteVec3(e.scale) ||
+            !finiteVec3(e.color) || !finiteVec3(e.innerColor) ||
+            !std::isfinite(e.inner) || !std::isfinite(e.intensity) ||
+            !std::isfinite(e.range) || !std::isfinite(e.wall) ||
+            !std::isfinite(next.sun) || !std::isfinite(next.sunYaw) ||
+            !std::isfinite(next.sunPitch) || !std::isfinite(next.shadowDist) ||
+            !std::isfinite(next.roomAmbient) || !finiteVec3(next.ambient))
+            return false;
+
+        e.smooth = smooth != 0;
+        e.shadow = shadow != 0;
+        e.room = room != 0;
+        e.stitch = stitch != 0;
+        e.body = body != 0;
     }
-    for (auto it = s.ents.begin(); it != s.ents.end();) it = seen.count(it->first) ? std::next(it) : s.ents.erase(it);
+    if (!b.finished()) return false;
+
+    for (auto it = next.ents.begin(); it != next.ents.end();)
+        it = seen.count(it->first) ? std::next(it) : next.ents.erase(it);
+    next.validateHierarchy();
+    scene = std::move(next);
+    return true;
 }
 
 // ---- Материалы (слои текстур): отправляются надёжно при входе игрока и после смены сцены (тип пакета 4) ----
@@ -63,15 +166,32 @@ inline void putFaces(Buf& b, const Faces& f) {
     }
 }
 inline Faces getFaces(Buf& b) {
-    Faces f;
-    for (auto& fl : f) {
-        int n = b.get<uint8_t>();
-        for (int i = 0; i < n; i++) {
-            Layer l; l.tex = b.getstr(); l.tint = b.get<glm::vec3>(); l.scale = b.get<glm::vec2>(); l.offset = b.get<glm::vec2>();
-            l.opacity = b.get<float>(); l.mode = b.get<uint8_t>(); l.world = b.get<uint8_t>(); fl.push_back(l);
+    Faces faces;
+    for (auto& face : faces) {
+        const uint8_t count = b.get<uint8_t>();
+        if (!b.ok || count > 4) { b.ok = false; return {}; }
+        for (uint8_t i = 0; i < count; ++i) {
+            Layer layer;
+            layer.tex = b.getstr();
+            layer.tint = b.get<glm::vec3>();
+            layer.scale = b.get<glm::vec2>();
+            layer.offset = b.get<glm::vec2>();
+            layer.opacity = b.get<float>();
+            layer.mode = b.get<uint8_t>();
+            const uint8_t world = b.get<uint8_t>();
+            if (!b.ok || world > 1 || layer.mode > 2 ||
+                !finiteVec3(layer.tint) ||
+                !std::isfinite(layer.scale.x) || !std::isfinite(layer.scale.y) ||
+                !std::isfinite(layer.offset.x) || !std::isfinite(layer.offset.y) ||
+                !std::isfinite(layer.opacity)) {
+                b.ok = false;
+                return {};
+            }
+            layer.world = world != 0;
+            face.push_back(std::move(layer));
         }
     }
-    return f;
+    return faces;
 }
 inline ENetPacket* pktMaterials(Scene& s) {
     Buf b; b.put<uint8_t>(4); uint16_t n = 0;
@@ -83,8 +203,28 @@ inline ENetPacket* pktMaterials(Scene& s) {
     }
     return enet_packet_create(b.d.data(), b.d.size(), ENET_PACKET_FLAG_RELIABLE);
 }
-inline void readMaterials(Scene& s, Buf& b) {
-    s.mats.clear(); s.imats.clear(); int n = b.get<uint16_t>();
-    for (int i = 0; i < n; i++) { int id = b.get<int32_t>(); s.mats[id] = getFaces(b); s.imats[id] = getFaces(b); }
-    for (auto& [id, e] : s.ents) { auto it = s.mats.find(id); e.faces = it != s.mats.end() ? it->second : Faces{}; auto jt = s.imats.find(id); e.innerFaces = jt != s.imats.end() ? jt->second : Faces{}; }
+inline bool readMaterials(Scene& scene, Buf& b) {
+    Scene next = scene;
+    next.mats.clear();
+    next.imats.clear();
+    const uint16_t count = b.get<uint16_t>();
+    if (!b.ok || count > 4096) return false;
+    for (uint16_t i = 0; i < count; ++i) {
+        const int id = b.get<int32_t>();
+        if (!b.ok || id <= 0 || next.mats.count(id)) return false;
+        Faces outer = getFaces(b);
+        Faces inner = getFaces(b);
+        if (!b.ok) return false;
+        next.mats.emplace(id, std::move(outer));
+        next.imats.emplace(id, std::move(inner));
+    }
+    if (!b.finished()) return false;
+    for (auto& [id, entity] : next.ents) {
+        auto outer = next.mats.find(id);
+        entity.faces = outer != next.mats.end() ? outer->second : Faces{};
+        auto inner = next.imats.find(id);
+        entity.innerFaces = inner != next.imats.end() ? inner->second : Faces{};
+    }
+    scene = std::move(next);
+    return true;
 }

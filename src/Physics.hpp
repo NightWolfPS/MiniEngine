@@ -80,13 +80,18 @@ struct Physics {
     }
 
     void step(float dt) {
+        if (!std::isfinite(dt) || dt <= 0.f) return;
         ensureRooms(s);
         std::vector<int> ids;
         for (auto& [k, e] : s.ents) if (e.body && e.parent < 0 && !e.room) ids.push_back(k);   // комнаты — не выпуклые тела (см. collideRooms)
         for (int id : ids) {
-            Entity& e = s.ents[id]; e.grounded = false;
+            Entity& e = s.ents[id];
+            e.grounded = false;
+            if (e.dynamic && (!std::isfinite(e.mass) || e.mass <= 1e-4f))
+                e.mass = 1.f;
             if (!e.dynamic) continue;
-            e.vel += gravity * dt; e.pos += e.vel * dt;
+            e.vel += gravity * dt;
+            e.pos += e.vel * dt;
         }
         for (int it = 0; it < 3; it++)
             for (int a : ids) {

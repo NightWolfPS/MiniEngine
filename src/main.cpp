@@ -268,7 +268,10 @@ struct NetHost {
                 if (verbose) { std::printf("Player %d connected\n", pid); std::fflush(stdout); }
             } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
                 Buf b; b.d.assign(ev.packet->data, ev.packet->data + ev.packet->dataLength);
-                if (b.get<uint8_t>() == 1) sim.inputs[(int)(intptr_t)ev.peer->data] = readInput(b);
+                const uint8_t packetType = b.get<uint8_t>();
+                Input input;
+                if (packetType == 1 && readInput(b, input))
+                    sim.inputs[(int)(intptr_t)ev.peer->data] = input;
                 enet_packet_destroy(ev.packet);
             } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
                 sim.leave((int)(intptr_t)ev.peer->data);
@@ -307,11 +310,18 @@ static int runServer(const std::string& scenePath) {
     while (true) {
         h.service(sim);
         auto now = std::chrono::steady_clock::now(); acc += std::chrono::duration<float>(now - last).count(); last = now;
-        while (acc >= STEP) {
+        constexpr int MAX_CATCHUP_STEPS = 5;
+        int steps = 0;
+        while (acc >= STEP && steps < MAX_CATCHUP_STEPS) {
             sim.update(STEP);
             if (sim.sceneChanged) { sim.sceneChanged = false; h.sceneChanged(sim); }
-            h.broadcast(sim); acc -= STEP;
+            h.broadcast(sim);
+            acc -= STEP;
+            ++steps;
         }
+        // Не пытаемся бесконечно догонять реальное время после долгой остановки/просадки.
+        if (steps == MAX_CATCHUP_STEPS && acc >= STEP)
+            acc = std::fmod(acc, STEP);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }
@@ -525,7 +535,9 @@ int main(int argc, char** argv) {
                 else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
                     Buf b; b.d.assign(ev.packet->data, ev.packet->data + ev.packet->dataLength);
                     int t = b.get<uint8_t>();
-                    if (t == 2) readSnapshot(sim->scene, b); else if (t == 3) myEnt = b.get<int32_t>(); else if (t == 4) readMaterials(sim->scene, b);
+                    if (t == 2) readSnapshot(sim->scene, b);
+                    else if (t == 3) { int32_t id = b.get<int32_t>(); if (b.finished() && id >= -1) myEnt = id; }
+                    else if (t == 4) readMaterials(sim->scene, b);
                     enet_packet_destroy(ev.packet);
                 } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) { lost = true; break; }
             }
@@ -674,7 +686,11 @@ int main(int argc, char** argv) {
                         else if (e->action == "respawn") ImGui::TextUnformatted("Player -> spawn point.\nOther bodies are destroyed.");
                         else ImGui::TextUnformatted("Calls on_trigger(trigger_id, body_id)\nin game script.");
                     }
-                    ImGui::InputInt("Parent id (-1 = none)", &e->parent);
+                    int requestedParent = e->parent;
+                    if (ImGui::InputInt("Parent id (-1 = none)", &requestedParent)) {
+                        if (!edit.setParent(e->id, requestedParent))
+                            requestedParent = e->parent;
+                    }
                 } else ImGui::TextUnformatted("Nothing selected");
                 ImGui::End();
 

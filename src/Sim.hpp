@@ -7,6 +7,8 @@ extern "C" {
 #include "Physics.hpp"
 #include "Vfs.hpp"
 #include <unordered_set>
+#include <cstdint>
+#include <cmath>
 #include <cstdio>
 
 // Симуляция игры: сцена + физика + Lua + триггеры. Используется и в одиночной игре, и на сервере.
@@ -16,7 +18,7 @@ struct Sim {
     std::unordered_map<int, Input> inputs;   // ввод по id игрока
     std::unordered_map<int, int> envs;       // entity id -> ссылка на Lua-окружение скрипта
     std::unordered_set<int> started;
-    std::unordered_set<long long> inside;    // пары (триггер, тело), которые уже внутри зоны
+    std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
     int spawnIdx = 0; double time = 0;
@@ -27,12 +29,22 @@ struct Sim {
     void start();
     int join(int pid);
     void leave(int pid) {
-        for (auto& [k, e] : scene.ents) if (e.owner == pid && e.parent < 0) { scene.remove(k); break; }
+        int ownedRoot = -1;
+        for (const auto& [id, entity] : scene.ents) {
+            if (entity.owner == pid && entity.parent < 0) { ownedRoot = id; break; }
+        }
+        if (ownedRoot >= 0) removeEntity(ownedRoot);
         inputs.erase(pid);
+        rejoined.erase(pid);
     }
     void update(float dt);
     void call(int id, const char* fn, float arg, bool hasArg);
     int envOf(Entity& e);
+    void removeEntity(int id);
+    void setScript(int id, const std::string& path);
+    static uint64_t triggerKey(int triggerId, int bodyId) {
+        return (uint64_t(uint32_t(triggerId)) << 32) | uint32_t(bodyId);
+    }
     glm::vec3 nextSpawn();
     void triggers();
     void fire(int tid, int bid);
@@ -68,7 +80,7 @@ LF(l_set_light) { if (auto* e = E_(L, 1)) { e->intensity = (float)luaL_checknumb
 LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
 LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
 LF(l_get_name) { auto* e = E_(L, 1); lua_pushstring(L, e ? e->name.c_str() : ""); return 1; }
-LF(l_destroy) { S->scene.remove((int)luaL_checkinteger(L, 1)); return 0; }
+LF(l_destroy) { S->removeEntity((int)luaL_checkinteger(L, 1)); return 0; }
 LF(l_exists)  { lua_pushboolean(L, E_(L, 1) != nullptr); return 1; }
 LF(l_set_pos) { if (auto* e = E_(L, 1)) e->pos = V_(L, 2); return 0; }
 LF(l_get_pos) { auto* e = E_(L, 1); return e ? pushV(L, e->pos) : 0; }
@@ -79,11 +91,32 @@ LF(l_set_color) { if (auto* e = E_(L, 1)) e->color = V_(L, 2); return 0; }
 LF(l_set_vel) { if (auto* e = E_(L, 1)) e->vel = V_(L, 2); return 0; }
 LF(l_add_vel) { if (auto* e = E_(L, 1)) e->vel += V_(L, 2); return 0; }
 LF(l_get_vel) { auto* e = E_(L, 1); return e ? pushV(L, e->vel) : 0; }
-LF(l_set_body) { if (auto* e = E_(L, 1)) { e->body = lua_toboolean(L, 2); e->dynamic = lua_toboolean(L, 3); e->mass = (float)luaL_optnumber(L, 4, 1); if (lua_gettop(L) >= 5) e->lockrot = lua_toboolean(L, 5); } return 0; }
+LF(l_set_body) {
+    if (auto* e = E_(L, 1)) {
+        e->body = lua_toboolean(L, 2);
+        e->dynamic = lua_toboolean(L, 3);
+        float mass = (float)luaL_optnumber(L, 4, 1);
+        e->mass = (std::isfinite(mass) && mass > 1e-4f) ? mass : 1.f;
+        if (lua_gettop(L) >= 5) e->lockrot = lua_toboolean(L, 5);
+    }
+    return 0;
+}
 LF(l_grounded) { auto* e = E_(L, 1); lua_pushboolean(L, e && e->grounded); return 1; }
-LF(l_attach)  { auto* c = E_(L, 1); if (c) c->parent = (int)luaL_checkinteger(L, 2); return 0; }   // привязка (оружие -> игрок)
+LF(l_attach) {
+    auto* child = E_(L, 1);
+    if (child) {
+        int parentId = (int)luaL_checkinteger(L, 2);
+        if (!S->scene.setParent(child->id, parentId))
+            return luaL_error(L, "engine.attach: invalid parent or hierarchy cycle");
+    }
+    return 0;
+}   // привязка (оружие -> игрок)
 LF(l_get_parent) { auto* e = E_(L, 1); lua_pushinteger(L, e ? e->parent : -1); return 1; }
-LF(l_set_script) { if (auto* e = E_(L, 1)) e->script = luaL_checkstring(L, 2); return 0; }
+LF(l_set_script) {
+    int id = (int)luaL_checkinteger(L, 1);
+    S->setScript(id, luaL_checkstring(L, 2));
+    return 0;
+}
 LF(l_set_owner) { if (auto* e = E_(L, 1)) e->owner = (int)luaL_checkinteger(L, 2); return 0; }
 LF(l_get_owner) { auto* e = E_(L, 1); lua_pushinteger(L, e ? e->owner : -1); return 1; }
 LF(l_find) {
@@ -109,7 +142,8 @@ LF(l_raycast) {  // ox,oy,oz, dx,dy,dz, maxdist, ignoreId -> id, hx,hy,hz
 
 inline void Sim::start() {
     if (L) { lua_close(L); L = nullptr; }
-    envs.clear(); started.clear();
+    // Все старые registry refs уничтожены вместе с предыдущим Lua state.
+    envs.clear(); started.clear(); inside.clear();
     S = this; L = luaL_newstate(); luaL_openlibs(L);
     static const luaL_Reg fns[] = {
         {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
@@ -142,10 +176,59 @@ inline glm::vec3 Sim::nextSpawn() {
     return glm::vec3(scene.world(scene.ents[ids[spawnIdx++ % ids.size()]])[3]);
 }
 
+inline void Sim::setScript(int id, const std::string& path) {
+    Entity* entity = scene.get(id);
+    if (!entity) return;
+
+    auto it = envs.find(id);
+    if (it != envs.end()) {
+        if (L && it->second != LUA_NOREF && it->second != LUA_REFNIL)
+            luaL_unref(L, LUA_REGISTRYINDEX, it->second);
+        envs.erase(it);
+    }
+    started.erase(id);
+    entity->script = path;
+}
+
+inline void Sim::removeEntity(int id) {
+    if (!scene.get(id)) return;
+
+    std::vector<int> pending{ id }, removed;
+    std::unordered_set<int> visited;
+    while (!pending.empty()) {
+        int current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) continue;
+        removed.push_back(current);
+        for (const auto& [childId, entity] : scene.ents)
+            if (entity.parent == current && !visited.count(childId))
+                pending.push_back(childId);
+    }
+
+    for (int entityId : removed) {
+        auto it = envs.find(entityId);
+        if (it != envs.end()) {
+            if (L && it->second != LUA_NOREF && it->second != LUA_REFNIL)
+                luaL_unref(L, LUA_REGISTRYINDEX, it->second);
+            envs.erase(it);
+        }
+        started.erase(entityId);
+    }
+
+    for (auto it = inside.begin(); it != inside.end();) {
+        int triggerId = (int)(uint32_t)(*it >> 32);
+        int bodyId = (int)(uint32_t)(*it & 0xffffffffu);
+        if (visited.count(triggerId) || visited.count(bodyId)) it = inside.erase(it);
+        else ++it;
+    }
+    scene.remove(id);
+}
+
 inline int Sim::envOf(Entity& e) {
     auto it = envs.find(e.id); if (it != envs.end()) return it->second;
+    if (e.script.empty()) return LUA_NOREF;
     int ref = LUA_NOREF;
-    if (!e.script.empty()) {
+    {
         lua_newtable(L);                                    // env
         lua_newtable(L); lua_getglobal(L, "_G"); lua_setfield(L, -2, "__index"); lua_setmetatable(L, -2);
         if (loadLuaFile(L, e.script) != LUA_OK) { std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 2); }
@@ -180,7 +263,7 @@ inline void Sim::fire(int tid, int bid) {
     Entity* t = scene.get(tid); Entity* b = scene.get(bid); if (!t || !b) return;
     bool player = b->owner >= 0;
     if (t->action == "next_level") { if (player) pendingScene = t->target.empty() ? scene.nextScene : t->target; }
-    else if (t->action == "respawn") { if (player) { b->pos = nextSpawn(); b->vel = glm::vec3(0); } else scene.remove(bid); }
+    else if (t->action == "respawn") { if (player) { b->pos = nextSpawn(); b->vel = glm::vec3(0); } else removeEntity(bid); }
 }
 
 inline void Sim::triggers() {
@@ -191,7 +274,7 @@ inline void Sim::triggers() {
     }
     for (int t : trig) for (int b : bodies) {
         Entity* T = scene.get(t); Entity* B = scene.get(b); if (!T || !B) continue;
-        glm::vec3 n; float dp; long long key = (long long)t * 1000000 + b;
+        glm::vec3 n; float dp; uint64_t key = triggerKey(t, b);
         bool in = Physics::sat(Physics::obbOf(*T, glm::vec3(scene.world(*T)[3])), Physics::obbOf(*B), n, dp);   // зона тоже учитывает поворот
         if (!in) { inside.erase(key); continue; }
         if (!inside.insert(key).second) continue;

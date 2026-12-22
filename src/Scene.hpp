@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <unordered_map>
+#include <unordered_set>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -70,12 +71,54 @@ struct Scene {
 
     Entity& add(const std::string& n) { Entity e; e.id = next++; e.name = n; return ents[e.id] = e; }
     Entity* get(int id) { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
+    // Удаление поддерева без рекурсии: повреждённые циклические связи не приводят к stack overflow.
     void remove(int id) {
-        std::vector<int> kids;
-        for (auto& [k, e] : ents) if (e.parent == id) kids.push_back(k);
-        for (int k : kids) remove(k);
-        ents.erase(id);
+        if (!get(id)) return;
+        std::vector<int> pending{ id }, order;
+        std::unordered_set<int> visited;
+        while (!pending.empty()) {
+            const int current = pending.back();
+            pending.pop_back();
+            if (!visited.insert(current).second) continue;
+            order.push_back(current);
+            for (const auto& [childId, entity] : ents)
+                if (entity.parent == current && !visited.count(childId))
+                    pending.push_back(childId);
+        }
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            ents.erase(*it);
+            mats.erase(*it);
+            imats.erase(*it);
+        }
     }
+
+    // Назначает родителя только если связь не создаёт цикл и обе сущности существуют.
+    bool setParent(int childId, int parentId) {
+        Entity* child = get(childId);
+        if (!child) return false;
+        if (parentId < 0) { child->parent = -1; return true; }
+        if (childId == parentId || !get(parentId)) return false;
+
+        std::unordered_set<int> visited;
+        int current = parentId;
+        while (current >= 0) {
+            if (current == childId || !visited.insert(current).second) return false;
+            const Entity* parent = get(current);
+            if (!parent) break;
+            current = parent->parent;
+        }
+        child->parent = parentId;
+        return true;
+    }
+
+    // Исправляет некорректные связи из старых/повреждённых файлов сцен.
+    void validateHierarchy() {
+        for (auto& [id, entity] : ents) {
+            if (entity.parent >= 0 && !setParent(id, entity.parent))
+                entity.parent = -1;
+        }
+    }
+
     // Поворот объекта — в том же порядке, что и в world() (Y, X, Z); по нему строится и коллайдер
     static glm::mat3 rotMat(const Entity& e) {
         glm::mat4 m(1.f);
@@ -84,14 +127,27 @@ struct Scene {
         m = glm::rotate(m, glm::radians(e.rot.z), {0, 0, 1});
         return glm::mat3(m);
     }
-    // Мировая матрица БЕЗ масштаба (чтобы оружие-ребёнок не искажалось). Масштаб применяется при отрисовке.
+    // Мировая матрица БЕЗ масштаба. Итеративная реализация защищает от циклов в иерархии.
     glm::mat4 world(const Entity& e) {
-        glm::mat4 m = glm::translate(glm::mat4(1), e.pos);
-        m = glm::rotate(m, glm::radians(e.rot.y), {0, 1, 0});
-        m = glm::rotate(m, glm::radians(e.rot.x), {1, 0, 0});
-        m = glm::rotate(m, glm::radians(e.rot.z), {0, 0, 1});
-        if (e.parent >= 0) if (auto* p = get(e.parent)) m = world(*p) * m;
-        return m;
+        std::vector<const Entity*> chain;
+        std::unordered_set<int> visited;
+        const Entity* current = &e;
+        while (current && visited.insert(current->id).second) {
+            chain.push_back(current);
+            if (current->parent < 0) break;
+            current = get(current->parent);
+        }
+
+        glm::mat4 result(1.f);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            const Entity& part = **it;
+            glm::mat4 local = glm::translate(glm::mat4(1.f), part.pos);
+            local = glm::rotate(local, glm::radians(part.rot.y), {0, 1, 0});
+            local = glm::rotate(local, glm::radians(part.rot.x), {1, 0, 0});
+            local = glm::rotate(local, glm::radians(part.rot.z), {0, 0, 1});
+            result *= local;
+        }
+        return result;
     }
 
     static std::string enc(const std::string& s) {      // безопасная запись путей (пробелы и спецсимволы -> %XX)
@@ -187,6 +243,7 @@ struct Scene {
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
             }
         }
+        validateHierarchy();
         return true;
     }
 };
