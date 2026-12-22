@@ -8,6 +8,7 @@
 #include <vector>
 #include <fstream>
 #include <sstream>
+#include <iomanip>
 #include <cstdio>
 #include <cmath>
 #include "Vfs.hpp"
@@ -230,6 +231,7 @@ struct Scene {
 
     std::string serialize() const {
         std::ostringstream f;
+        f << std::setprecision(9);
         f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\n";
         std::vector<int> ids; ids.reserve(ents.size());
         for (const auto& item : ents) ids.push_back(item.first);
