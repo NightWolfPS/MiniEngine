@@ -180,11 +180,13 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     allGroups.reserve(groups.size());
     for (auto& [root, mem] : groups) {
         const uint64_t key = groupSignature(mem);
-        auto cached = previousRooms ? previousRooms->csgGroups.find(key) : decltype(previousRooms->csgGroups.find(key)){};
-        if (previousRooms && cached != previousRooms->csgGroups.end()) {
-            rd->csgGroups.emplace(key, cached->second);
-            allGroups.push_back(cached->second);
-            continue;
+        if (previousRooms) {
+            auto cached = previousRooms->csgGroups.find(key);
+            if (cached != previousRooms->csgGroups.end()) {
+                rd->csgGroups.emplace(key, cached->second);
+                allGroups.push_back(cached->second);
+                continue;
+            }
         }
 
         auto outerOf = [&](int i) { return surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
