@@ -25,7 +25,6 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 
 #include <glm/gtc/quaternion.hpp>
-#include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
