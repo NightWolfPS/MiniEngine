@@ -196,8 +196,9 @@ class PhysicsWorld {
     }
 
     bool createBody(Entity& e) {
-        if (!ready || !e.body || e.parent >= 0 || e.room || e.type == "light" || e.mesh == "none") return false;
+        if (!ready) return false;
         destroyBody(e.id);
+        if (!e.body || e.parent >= 0 || e.room || e.type == "light" || e.mesh == "none") return false;
         const bool dynamic = e.dynamic;
         auto shape = makeShape(e, !dynamic);
         if (!shape) return false;
@@ -316,7 +317,17 @@ public:
         ready = false;
     }
 
-    void removeEntity(int id) { destroyBody(id); }
+    void removeEntity(int id) {
+        destroyBody(id);
+        auto roomIt = roomBodies.find(id);
+        if (roomIt != roomBodies.end()) {
+            auto& bi = system->GetBodyInterface();
+            bi.RemoveBody(roomIt->second);
+            bi.DestroyBody(roomIt->second);
+            roomBodies.erase(roomIt);
+            roomVersion = 0;
+        }
+    }
 
     void setTransform(Entity& e) {
         auto it = bodies.find(e.id);
