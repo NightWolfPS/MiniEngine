@@ -4,20 +4,18 @@
 #include <cstdio>
 #include <algorithm>
 #include <unordered_map>
-#define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
 #include "Scene.hpp"
 #include "Mesh.hpp"
 #include "Rooms.hpp"
+#include "ResourceManager.hpp"
 
 struct Renderer {
     GLuint prog = 0, depthProg = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
-    struct GLMesh { GLuint vao = 0, vbo = 0; int verts = 0; };
+    using GLMesh = ResourceManager::GLMesh;
+    ResourceManager resources;
     std::unordered_map<size_t, GLMesh> roomGL; uint64_t roomGLVer = 0;     // GPU-буферы геометрии комнат (пересоздаются при смене версии)
-    std::unordered_map<std::string, GLMesh> meshes;   // GPU-буферы процедурных мешей по ключу формы
-    std::unordered_map<std::string, GLuint> cache;  // путь -> текстура OpenGL
     std::unordered_map<GLuint, std::unordered_map<std::string, GLint>> uniformCache; // program -> uniform name -> location
 
     GLint uniform(GLuint program, const char* name) {
@@ -36,38 +34,8 @@ struct Renderer {
         return s;
     }
 
-    // Загрузка текстуры с кэшем. Если файл не найден — розово-чёрная «шахматка», чтобы ошибка была видна.
-    GLuint texture(const std::string& path) {
-        auto it = cache.find(path); if (it != cache.end()) return it->second;
-        int w = 0, h = 0, n = 0; unsigned char* d = nullptr;
-        { std::string bytes; if (vfs::read(path, bytes)) d = stbi_load_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &w, &h, &n, 4); }   // с диска или из архива
-        std::vector<unsigned char> chk;
-        if (!d) {
-            std::fprintf(stderr, "[tex] cannot load %s\n", path.c_str());
-            w = h = 8; chk.resize(8 * 8 * 4);
-            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
-                bool m = ((x / 4) + (y / 4)) % 2; unsigned char* p = &chk[(y * 8 + x) * 4];
-                p[0] = m ? 255 : 30; p[1] = m ? 0 : 30; p[2] = m ? 255 : 30; p[3] = 255;
-            }
-        }
-        GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, d ? (void*)d : (void*)chk.data());
-        if (d) stbi_image_free(d);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        cache[path] = t; return t;
-    }
-    GLMesh& gl(const MeshData& md) {
-        auto it = meshes.find(md.key); if (it != meshes.end()) return it->second;
-        GLMesh g; g.verts = (int)md.v.size() / 8;
-        glGenVertexArrays(1, &g.vao); glGenBuffers(1, &g.vbo); glBindVertexArray(g.vao); glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-        glBufferData(GL_ARRAY_BUFFER, md.v.size() * sizeof(float), md.v.data(), GL_STATIC_DRAW);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0);  glEnableVertexAttribArray(0);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void*)12); glEnableVertexAttribArray(1);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
-        return meshes[md.key] = g;
-    }
+    GLuint texture(const std::string& path) { return resources.texture(path); }
+    GLMesh& gl(const MeshData& md) { return resources.mesh(md); }
     GLMesh& roomMesh(const RoomData& rd, size_t i) {
         if (roomGLVer != rd.version) { for (auto& [k, g] : roomGL) { glDeleteBuffers(1, &g.vbo); glDeleteVertexArrays(1, &g.vao); } roomGL.clear(); roomGLVer = rd.version; }
         auto it = roomGL.find(i); if (it != roomGL.end()) return it->second;
@@ -79,7 +47,7 @@ struct Renderer {
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
         return roomGL[i] = g;
     }
-    void reload(const std::string& path) { auto it = cache.find(path); if (it != cache.end()) { glDeleteTextures(1, &it->second); cache.erase(it); } }
+    void reload(const std::string& path) { resources.reload(path); }
 
     // Создаёт/пересоздаёт карты теней нужного разрешения
     void ensureShadowMaps(int res) {
