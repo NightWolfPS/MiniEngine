@@ -1,313 +1,404 @@
 #pragma once
+
 #include "Scene.hpp"
 #include "Mesh.hpp"
-#include "Gjk.hpp"
 #include "Rooms.hpp"
+
+#include <Jolt/Jolt.h>
+#include <Jolt/RegisterTypes.h>
+#include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
+#include <Jolt/Physics/Collision/ObjectLayer.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+
 #include <algorithm>
 #include <cmath>
-#include <cfloat>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
-#include <unordered_set>
+#include <vector>
 
-// Ориентированная коробка: центр, три оси (повороты объекта) и половины размеров (масштаб объекта).
-struct Obb { glm::vec3 c, u[3], h; };
+// MiniEngine <-> Jolt adapter. Entity positions are body-center positions in world units.
+class PhysicsWorld {
+    static constexpr JPH::ObjectLayer LAYER_STATIC = 0;
+    static constexpr JPH::ObjectLayer LAYER_MOVING = 1;
+    static constexpr JPH::uint MAX_BODIES = 65536;
 
-struct PhysicsCell {
-    int x = 0, y = 0, z = 0;
-    bool operator==(const PhysicsCell& o) const { return x == o.x && y == o.y && z == o.z; }
-};
-struct PhysicsCellHash {
-    size_t operator()(const PhysicsCell& c) const {
-        size_t h = std::hash<int>{}(c.x);
-        h ^= std::hash<int>{}(c.y) + 0x9e3779b9u + (h << 6) + (h >> 2);
-        h ^= std::hash<int>{}(c.z) + 0x9e3779b9u + (h << 6) + (h >> 2);
-        return h;
-    }
-};
-
-// Физика: гравитация + коллизии выпуклых форм (коробки — SAT, остальное — GJK/EPA), импульсы, отскок, трение, рейкаст.
-// Ограничения: нет вращательной динамики (тела скользят, а не катятся/кувыркаются); тор сталкивается как выпуклая оболочка.
-struct Physics {
-    Scene& s;
-    glm::vec3 gravity{0, -20, 0};
-    explicit Physics(Scene& sc) : s(sc) {}
-
-    static Obb obbOf(const Entity& e, glm::vec3 center) {
-        Obb b; b.c = center; glm::mat3 R = e.lockrot ? glm::mat3(1.f) : Scene::rotMat(e);
-        for (int i = 0; i < 3; i++) b.u[i] = R[i];
-        b.h = glm::abs(e.scale) * 0.5f; return b;
-    }
-    static Obb obbOf(const Entity& e) { return obbOf(e, e.pos); }
-    static Shape shapeOf(const Entity& e, glm::vec3 center) {
-        Shape sh; sh.md = &getMesh(e); sh.c = center; sh.R = e.lockrot ? glm::mat3(1.f) : Scene::rotMat(e);
-        sh.s = glm::max(glm::abs(e.scale), glm::vec3(1e-4f)); sh.bound = sh.md->bound * std::max(sh.s.x, std::max(sh.s.y, sh.s.z)); return sh;
-    }
-
-    // Тест пересечения двух OBB по 15 осям. n = нормаль выталкивания от B к A, depth = глубина проникновения.
-    static bool sat(const Obb& A, const Obb& B, glm::vec3& nOut, float& depth) {
-        glm::vec3 t = A.c - B.c; float best = 1e30f, bestPen = 0; glm::vec3 bestL(0, 1, 0);
-        auto test = [&](glm::vec3 L, bool cross) -> bool {
-            float ra = 0, rb = 0;
-            for (int i = 0; i < 3; i++) { ra += A.h[i] * std::abs(glm::dot(A.u[i], L)); rb += B.h[i] * std::abs(glm::dot(B.u[i], L)); }
-            float d = glm::dot(t, L), pen = ra + rb - std::abs(d);
-            if (pen <= 0) return false;
-            float score = cross ? pen * 1.05f + 0.001f : pen;      // предпочитаем оси граней осям рёбер
-            if (score < best) { best = score; bestPen = pen; bestL = d >= 0 ? L : -L; }
-            return true;
-        };
-        for (int i = 0; i < 3; i++) if (!test(A.u[i], false)) return false;
-        for (int i = 0; i < 3; i++) if (!test(B.u[i], false)) return false;
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
-            glm::vec3 c = glm::cross(A.u[i], B.u[j]); float len = glm::length(c);
-            if (len < 1e-4f) continue;
-            if (!test(c / len, true)) return false;
+    class Layers final : public JPH::BroadPhaseLayerInterface,
+                         public JPH::ObjectVsBroadPhaseLayerFilter,
+                         public JPH::ObjectLayerPairFilter {
+    public:
+        JPH::uint GetNumBroadPhaseLayers() const override { return 2; }
+        JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
+            return JPH::BroadPhaseLayer(layer == LAYER_MOVING ? 1 : 0);
         }
-        nOut = bestL; depth = bestPen; return true;
+#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
+        const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
+            return layer == JPH::BroadPhaseLayer(0) ? "STATIC" : "MOVING";
+        }
+#endif
+        bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer broad) const override {
+            if (layer == LAYER_STATIC) return broad == JPH::BroadPhaseLayer(1);
+            return true;
+        }
+        bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
+            return a == LAYER_MOVING || b == LAYER_MOVING;
+        }
+    };
+
+    struct Runtime {
+        Runtime() {
+            JPH::RegisterDefaultAllocator();
+            JPH::Factory::sInstance = new JPH::Factory();
+            JPH::RegisterTypes();
+        }
+        ~Runtime() {
+            JPH::UnregisterTypes();
+            delete JPH::Factory::sInstance;
+            JPH::Factory::sInstance = nullptr;
+        }
+    };
+
+    static Runtime& runtime() {
+        static Runtime instance;
+        return instance;
     }
 
-    // Swept SAT for a translating OBB against a fixed OBB.
-    static bool sweepObb(const Obb& moving, const Obb& fixed, glm::vec3 velocity, float maxTime, float& timeOut, glm::vec3& normalOut) {
-        const glm::vec3 delta = moving.c - fixed.c;
-        float enter = -FLT_MAX, leave = maxTime; glm::vec3 enterNormal(0.f);
-        auto testAxis = [&](glm::vec3 axis) -> bool {
-            const float len2 = glm::dot(axis, axis); if (len2 < 1e-10f) return true;
-            axis /= std::sqrt(len2); float ra = 0.f, rb = 0.f;
-            for (int i = 0; i < 3; ++i) { ra += moving.h[i] * std::abs(glm::dot(moving.u[i], axis)); rb += fixed.h[i] * std::abs(glm::dot(fixed.u[i], axis)); }
-            const float radius = ra + rb, distance = glm::dot(delta, axis), speed = glm::dot(velocity, axis);
-            if (std::abs(speed) < 1e-8f) return std::abs(distance) <= radius;
-            float t0 = (-radius - distance) / speed, t1 = (radius - distance) / speed;
-            if (t0 > t1) std::swap(t0, t1);
-            glm::vec3 n0 = distance + speed * t0 < 0.f ? -axis : axis;
-            if (t0 > enter) { enter = t0; enterNormal = n0; }
-            leave = std::min(leave, t1); return enter <= leave;
-        };
-        for (int i = 0; i < 3; ++i) if (!testAxis(moving.u[i])) return false;
-        for (int i = 0; i < 3; ++i) if (!testAxis(fixed.u[i])) return false;
-        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) if (!testAxis(glm::cross(moving.u[i], fixed.u[j]))) return false;
-        if (leave < 0.f || enter < 0.f || enter > maxTime || glm::dot(enterNormal, enterNormal) < 1e-10f) return false;
-        if (enter < 1e-6f && glm::dot(velocity, enterNormal) >= 0.f) return false;
-        timeOut = std::max(0.f, enter); normalOut = enterNormal; return true;
+    Scene& scene;
+    Layers layers;
+    std::unique_ptr<JPH::PhysicsSystem> system;
+    std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
+    std::unique_ptr<JPH::JobSystemThreadPool> jobs;
+    std::unordered_map<int, JPH::BodyID> bodies;
+    std::unordered_map<int, glm::vec3> lastPosition;
+    std::unordered_map<int, glm::vec3> lastRotation;
+    std::unordered_map<int, glm::vec3> lastScale;
+    JPH::BodyID roomBody;
+    uint64_t roomVersion = 0;
+    bool ready = false;
+
+    static JPH::Vec3 jvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
+    static glm::vec3 gvec(JPH::Vec3 v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
+    static JPH::RVec3 jrvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
+
+    static JPH::Quat rotation(const Entity& e) {
+        if (e.lockrot) return JPH::Quat::sIdentity();
+        glm::quat q = glm::quat_cast(Scene::rotMat(e));
+        return JPH::Quat(q.x, q.y, q.z, q.w);
     }
 
-    // Универсальная коллизия двух сущностей (учитывает форму, поворот и масштаб)
-    static bool collide(const Entity& A, const Entity& B, glm::vec3& n, float& depth) {
-        if (isBoxShape(A) && isBoxShape(B)) return sat(obbOf(A), obbOf(B), n, depth);
-        Shape a = shapeOf(A, A.pos), b = shapeOf(B, B.pos);
-        if (glm::length(a.c - b.c) > a.bound + b.bound) return false;
-        gjk::Simplex sx;
-        if (!gjk::run(a, b, sx) || sx.n < 4) return false;
-        return gjk::epa(a, b, sx, n, depth);
+    static glm::vec3 euler(const JPH::Quat& q) {
+        glm::mat4 m = glm::mat4_cast(glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()));
+        float yaw = 0.f, pitch = 0.f, roll = 0.f;
+        glm::extractEulerAngleYXZ(m, yaw, pitch, roll);
+        return glm::degrees(glm::vec3(pitch, yaw, roll));
     }
 
-    // Столкновение тела со стенами комнат: каждый треугольник стены — плоская выпуклая фигура (GJK/EPA)
-    void collideRooms(Entity& A, float dt) {
-        if (!s.rooms || s.rooms->tris.empty()) return;
-        Shape a = shapeOf(A, A.pos); static thread_local std::vector<int> cand;
-        s.rooms->query(a.c - glm::vec3(a.bound + 0.05f), a.c + glm::vec3(a.bound + 0.05f), cand);
-        for (int id : cand) {
-            const RoomTri& t = s.rooms->tris[id]; glm::vec3 c = (t.p[0] + t.p[1] + t.p[2]) / 3.f;
-            float tr = std::max(glm::length(t.p[0] - c), std::max(glm::length(t.p[1] - c), glm::length(t.p[2] - c)));
-            if (glm::length(c - A.pos) > a.bound + tr) continue;
-            Shape tri; tri.pts = t.p; tri.npts = 3; tri.c = c; a.c = A.pos;
-            gjk::Simplex sx; if (!gjk::run(a, tri, sx) || sx.n < 4) continue;
-            glm::vec3 n; float d; if (!gjk::epa(a, tri, sx, n, d) || d > 2.f * a.bound) continue;
-            A.pos += n * d;
-            float rel = glm::dot(A.vel, n);
-            if (rel < 0) A.vel -= n * rel * (1.f + (rel < -1.5f ? 0.2f : 0.f));
-            if (n.y > 0.5f) { A.grounded = true; float f = 1 - std::min(1.f, 6 * dt); A.vel.x *= f; A.vel.z *= f; }
+    JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) const {
+        const glm::vec3 scale = glm::max(glm::abs(e.scale), glm::vec3(1e-3f));
+        if (e.mesh == "sphere") {
+            JPH::SphereShapeSettings settings(0.5f * std::max(scale.x, std::max(scale.y, scale.z)));
+            auto result = settings.Create();
+            if (result.HasError()) return nullptr;
+            return result.Get();
+        }
+        if (e.mesh == "cube" || e.mesh == "none") {
+            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), 0.02f);
+            auto result = settings.Create();
+            if (result.HasError()) return nullptr;
+            return result.Get();
+        }
+
+        const MeshData& mesh = getMesh(e);
+        if (forceStatic) {
+            JPH::VertexList vertices;
+            JPH::IndexedTriangleList triangles;
+            vertices.reserve(mesh.v.size() / 8);
+            triangles.reserve(mesh.v.size() / 24);
+            for (size_t i = 0; i + 23 < mesh.v.size(); i += 24) {
+                const JPH::uint base = static_cast<JPH::uint>(vertices.size());
+                for (int k = 0; k < 3; ++k) {
+                    const size_t p = i + static_cast<size_t>(k) * 8;
+                    vertices.emplace_back(mesh.v[p] * scale.x, mesh.v[p + 1] * scale.y, mesh.v[p + 2] * scale.z);
+                }
+                triangles.emplace_back(base, base + 1, base + 2);
+            }
+            if (triangles.empty()) return nullptr;
+            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+            auto result = settings.Create();
+            if (result.HasError()) return nullptr;
+            return result.Get();
+        }
+
+        JPH::Array<JPH::Vec3> points;
+        points.reserve(mesh.v.size() / 8);
+        for (size_t i = 0; i + 7 < mesh.v.size(); i += 8)
+            points.emplace_back(mesh.v[i] * scale.x, mesh.v[i + 1] * scale.y, mesh.v[i + 2] * scale.z);
+        if (points.size() < 4) {
+            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), 0.02f);
+            auto result = settings.Create();
+            if (result.HasError()) return nullptr;
+            return result.Get();
+        }
+        JPH::ConvexHullShapeSettings settings(points, 0.02f);
+        auto result = settings.Create();
+        if (result.HasError()) return nullptr;
+        return result.Get();
+    }
+
+    void destroyBody(int id) {
+        auto it = bodies.find(id);
+        if (it == bodies.end() || !system) return;
+        JPH::BodyInterface& bi = system->GetBodyInterface();
+        bi.RemoveBody(it->second);
+        bi.DestroyBody(it->second);
+        bodies.erase(it);
+        lastPosition.erase(id);
+        lastRotation.erase(id);
+        lastScale.erase(id);
+    }
+
+    bool createBody(Entity& e) {
+        if (!ready || !e.body || e.parent >= 0 || e.room || e.type == "light" || e.mesh == "none") return false;
+        destroyBody(e.id);
+        const bool dynamic = e.dynamic;
+        auto shape = makeShape(e, !dynamic);
+        if (!shape) return false;
+
+        JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
+            dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
+            dynamic ? LAYER_MOVING : LAYER_STATIC);
+        settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
+        settings.mFriction = 0.65f;
+        settings.mRestitution = 0.05f;
+        settings.mEnhancedInternalEdgeRemoval = !dynamic;
+        if (dynamic) {
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            settings.mMassPropertiesOverride.mMass = std::clamp(
+                std::isfinite(e.mass) ? e.mass : 1.f, 1e-4f, 1e6f);
+            settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+            settings.mLinearDamping = 0.02f;
+            settings.mAngularDamping = 0.08f;
+            if (e.lockrot)
+                settings.mAllowedDOFs = JPH::EAllowedDOFs::TranslationX |
+                    JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
+        }
+
+        JPH::BodyID id = system->GetBodyInterface().CreateAndAddBody(
+            settings, dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        if (id.IsInvalid()) return false;
+        bodies[e.id] = id;
+        lastPosition[e.id] = e.pos;
+        lastRotation[e.id] = e.rot;
+        lastScale[e.id] = e.scale;
+        if (dynamic) system->GetBodyInterface().SetLinearVelocity(id, jvec(e.vel));
+        return true;
+    }
+
+    void rebuildRooms() {
+        if (!ready || !scene.rooms) {
+            if (roomBody.IsInvalid()) return;
+            auto& bi = system->GetBodyInterface();
+            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody); roomBody = JPH::BodyID();
+            roomVersion = 0;
+            return;
+        }
+        if (roomVersion == scene.rooms->version && !roomBody.IsInvalid()) return;
+        if (!roomBody.IsInvalid()) {
+            auto& bi = system->GetBodyInterface();
+            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody); roomBody = JPH::BodyID();
+        }
+        JPH::VertexList vertices;
+        JPH::IndexedTriangleList triangles;
+        vertices.reserve(scene.rooms->tris.size() * 3);
+        triangles.reserve(scene.rooms->tris.size());
+        for (const RoomTri& tri : scene.rooms->tris) {
+            const JPH::uint base = static_cast<JPH::uint>(vertices.size());
+            for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri.p[k]));
+            triangles.emplace_back(base, base + 1, base + 2);
+        }
+        if (triangles.empty()) { roomVersion = scene.rooms->version; return; }
+        JPH::MeshShapeSettings shapeSettings(std::move(vertices), std::move(triangles));
+        auto shape = shapeSettings.Create();
+        if (shape.HasError()) return;
+        JPH::BodyCreationSettings settings(shape.Get(), JPH::RVec3::sZero(),
+            JPH::Quat::sIdentity(), JPH::EMotionType::Static, LAYER_STATIC);
+        settings.mFriction = 0.8f;
+        settings.mRestitution = 0.0f;
+        settings.mEnhancedInternalEdgeRemoval = true;
+        roomBody = system->GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+        if (!roomBody.IsInvalid()) roomVersion = scene.rooms->version;
+    }
+
+public:
+    explicit PhysicsWorld(Scene& s) : scene(s) { (void)runtime(); init(); }
+    PhysicsWorld(const PhysicsWorld&) = delete;
+    PhysicsWorld& operator=(const PhysicsWorld&) = delete;
+    ~PhysicsWorld() { shutdown(); }
+
+    bool init() {
+        if (ready) return true;
+        (void)runtime();
+        system = std::make_unique<JPH::PhysicsSystem>();
+        system->Init(MAX_BODIES, 0, 65536, 16384, layers, layers, layers);
+        system->SetGravity(JPH::Vec3(0, -20.f, 0));
+        tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(16 * 1024 * 1024);
+        jobs = std::make_unique<JPH::JobSystemThreadPool>(
+            JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
+            std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+        ready = true;
+        ensureRooms(scene);
+        syncBodies(true);
+        rebuildRooms();
+        return true;
+    }
+
+    void shutdown() {
+        if (!ready) return;
+        auto& bi = system->GetBodyInterface();
+        for (auto& [entityId, bodyId] : bodies) {
+            bi.RemoveBody(bodyId);
+            bi.DestroyBody(bodyId);
+        }
+        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear();
+        if (!roomBody.IsInvalid()) {
+            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody);
+            roomBody = JPH::BodyID();
+        }
+        roomVersion = 0;
+        jobs.reset(); tempAllocator.reset(); system.reset();
+        ready = false;
+    }
+
+    void removeEntity(int id) { destroyBody(id); }
+
+    void setTransform(Entity& e) {
+        auto it = bodies.find(e.id);
+        if (it == bodies.end()) { if (e.body) createBody(e); return; }
+        const bool changed = lastPosition[e.id] != e.pos ||
+            lastRotation[e.id] != e.rot || lastScale[e.id] != e.scale;
+        if (!changed) return;
+        if (lastScale[e.id] != e.scale) { createBody(e); return; }
+        system->GetBodyInterface().SetPositionAndRotationWhenChanged(
+            it->second, jrvec(e.pos), rotation(e),
+            e.dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        lastPosition[e.id] = e.pos;
+        lastRotation[e.id] = e.rot;
+    }
+
+    void syncBodies(bool force = false) {
+        if (!ready) return;
+        std::vector<int> remove;
+        for (const auto& [id, bodyId] : bodies) {
+            const Entity* e = scene.get(id);
+            if (!e || !e->body || e->parent >= 0 || e->room || e->type == "light") remove.push_back(id);
+        }
+        for (int id : remove) destroyBody(id);
+
+        for (auto& [id, e] : scene.ents) {
+            if (!e.body || e.parent >= 0 || e.room || e.type == "light") continue;
+            auto it = bodies.find(id);
+            if (force || it == bodies.end()) { createBody(e); continue; }
+            const bool changedShape = lastScale[id] != e.scale ||
+                (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
+            if (changedShape) { createBody(e); continue; }
+            if (!e.dynamic) setTransform(e);
+            else if (lastPosition[id] != e.pos || lastRotation[id] != e.rot) {
+                // Script-authored transform wins when it differs from the last physics result.
+                setTransform(e);
+            }
         }
     }
 
     void step(float dt) {
-        if (!std::isfinite(dt) || dt <= 0.f) return;
-        ensureRooms(s);
-        std::vector<int> ids;
-        for (auto& [k, e] : s.ents) if (e.body && e.parent < 0 && !e.room) ids.push_back(k);   // комнаты — не выпуклые тела (см. collideRooms)
-        float maxTravel = 0.f;
-        for (int id : ids) {
-            Entity& e = s.ents[id]; e.grounded = false;
-            if (!e.dynamic) continue;
-            e.mass = std::isfinite(e.mass) ? std::clamp(e.mass, 1e-4f, 1e6f) : 1.f;
-            const float travel = (glm::length(e.vel) + glm::length(gravity) * dt) * dt;
-            if (std::isfinite(travel)) maxTravel = std::max(maxTravel, travel);
-        }
-        constexpr float MAX_TRAVEL_PER_SUBSTEP = 0.10f;
-        constexpr int MAX_PHYSICS_SUBSTEPS = 256;
-        const float requestedSubsteps = maxTravel / MAX_TRAVEL_PER_SUBSTEP;
-        const int substeps = requestedSubsteps >= (float)MAX_PHYSICS_SUBSTEPS
-            ? MAX_PHYSICS_SUBSTEPS : std::max(1, (int)std::ceil(requestedSubsteps));
-        const float subDt = dt / (float)substeps;
-        std::unordered_map<int, float> bodyRadii;
-        bodyRadii.reserve(ids.size());
-        std::vector<int> staticIds;
-        for (int id : ids) {
-            const Entity& e = s.ents[id];
-            const MeshData& md = getMesh(e);
-            const glm::vec3 sc = glm::abs(e.scale);
-            bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
-            if (!e.dynamic) staticIds.push_back(id);
-        }
-        auto bodyRadius = [&](int id) { return bodyRadii[id]; };
-        for (int substep = 0; substep < substeps; ++substep) {
-            for (int id : ids) {
-                Entity& e = s.ents[id]; if (!e.dynamic) continue;
-                e.vel += gravity * subDt; float remaining = subDt;
-                for (int sweep = 0; isBoxShape(e) && sweep < 3 && remaining > 1e-6f; ++sweep) {
-                    float earliest = remaining; glm::vec3 hitNormal(0.f); bool hit = false;
-                    for (int otherId : staticIds) {
-                        const Entity& obstacle = s.ents[otherId];
-                        if (!isBoxShape(obstacle)) continue;
-                        const glm::vec3 path = obstacle.pos - e.pos;
-                        const float speed2 = glm::dot(e.vel, e.vel);
-                        const float closestT = speed2 > 1e-10f ? std::clamp(glm::dot(path, e.vel) / speed2, 0.f, remaining) : 0.f;
-                        const glm::vec3 closest = e.pos + e.vel * closestT;
-                        const float broad = bodyRadius(id) + bodyRadius(otherId) + 0.05f;
-                        const glm::vec3 offset = obstacle.pos - closest;
-                        if (glm::dot(offset, offset) > broad * broad) continue;
-                        float toi = 0.f; glm::vec3 n(0.f);
-                        if (sweepObb(obbOf(e, e.pos), obbOf(obstacle), e.vel, remaining, toi, n) && toi <= earliest) { earliest = toi; hitNormal = n; hit = true; }
-                    }
-                    if (!hit) { e.pos += e.vel * remaining; remaining = 0.f; break; }
-                    const float safeTime = std::max(0.f, earliest - 1e-4f); e.pos += e.vel * safeTime; remaining -= earliest;
-                    const float vn = glm::dot(e.vel, hitNormal);
-                    if (vn < 0.f) { const float restitution = vn < -1.5f ? 0.25f : 0.f; e.vel -= hitNormal * ((1.f + restitution) * vn); }
-                    if (hitNormal.y > 0.5f) e.grounded = true;
-                    if (earliest <= 1e-6f && std::abs(vn) < 1e-5f) break;
-                }
-                if (remaining > 1e-6f) e.pos += e.vel * remaining;
-            }
-        // Пространственная сетка тел: вместо полного перебора всех пар проверяем
-        // только тела, чьи ограничивающие сферы попадают в общие ячейки.
-        constexpr float GRID_CELL = 4.f;
-        constexpr size_t MAX_BODY_CELLS = 4096;
-        auto cellRange = [GRID_CELL](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
-            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(radius)) return false;
-            x0 = (int)std::floor((p.x - radius) / GRID_CELL);
-            y0 = (int)std::floor((p.y - radius) / GRID_CELL);
-            z0 = (int)std::floor((p.z - radius) / GRID_CELL);
-            x1 = (int)std::floor((p.x + radius) / GRID_CELL);
-            y1 = (int)std::floor((p.y + radius) / GRID_CELL);
-            z1 = (int)std::floor((p.z + radius) / GRID_CELL);
-            return true;
-        };
-        for (int it = 0; it < 3; it++) {
-            std::unordered_map<PhysicsCell, std::vector<int>, PhysicsCellHash> grid;
-            std::vector<int> oversized;
-            grid.reserve(ids.size() * 2);
-            for (int id : ids) {
-                const Entity& e = s.ents[id];
-                float radius = bodyRadius(id) + 0.05f;
-                int x0, y0, z0, x1, y1, z1;
-                if (!cellRange(e.pos, radius, x0, y0, z0, x1, y1, z1)) { oversized.push_back(id); continue; }
-                size_t nx = (size_t)(x1 - x0 + 1), ny = (size_t)(y1 - y0 + 1), nz = (size_t)(z1 - z0 + 1);
-                if (nx > MAX_BODY_CELLS || ny > MAX_BODY_CELLS || nz > MAX_BODY_CELLS ||
-                    nx * ny > MAX_BODY_CELLS || nx * ny * nz > MAX_BODY_CELLS) {
-                    oversized.push_back(id);
-                    continue;
-                }
-                for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++)
-                    grid[PhysicsCell{x, y, z}].push_back(id);
-            }
-
-            for (int a : ids) {
-                Entity& A = s.ents[a]; if (!A.dynamic) continue;
-                float radiusA = bodyRadius(a) + 0.05f;
-                int x0, y0, z0, x1, y1, z1;
-                std::unordered_set<int> candidates;
-                if (!cellRange(A.pos, radiusA, x0, y0, z0, x1, y1, z1)) {
-                    candidates.insert(ids.begin(), ids.end());
-                } else {
-                    size_t nx = (size_t)(x1 - x0 + 1), ny = (size_t)(y1 - y0 + 1), nz = (size_t)(z1 - z0 + 1);
-                    if (nx > MAX_BODY_CELLS || ny > MAX_BODY_CELLS || nz > MAX_BODY_CELLS ||
-                        nx * ny > MAX_BODY_CELLS || nx * ny * nz > MAX_BODY_CELLS) {
-                        candidates.insert(ids.begin(), ids.end());
-                    } else {
-                        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
-                            auto itCell = grid.find(PhysicsCell{x, y, z});
-                            if (itCell != grid.end()) candidates.insert(itCell->second.begin(), itCell->second.end());
-                        }
-                        candidates.insert(oversized.begin(), oversized.end());
-                    }
-                }
-                std::vector<int> orderedCandidates(candidates.begin(), candidates.end());
-                std::sort(orderedCandidates.begin(), orderedCandidates.end());
-                for (int b : orderedCandidates) {
-                    if (a == b) continue;
-                    Entity& B = s.ents[b];
-                    if (B.dynamic && b < a) continue;                  // пару двух динамических обрабатываем один раз
-                    float radiusB = bodyRadius(b) + 0.05f;
-                    glm::vec3 delta = A.pos - B.pos;
-                    float broadRadius = radiusA + radiusB;
-                    if (glm::dot(delta, delta) > broadRadius * broadRadius) continue;
-                    glm::vec3 n; float depth;
-                    if (!collide(A, B, n, depth)) continue;
-                    float wa = B.dynamic ? B.mass / (A.mass + B.mass) : 1.f;
-                    A.pos += n * depth * wa;
-                    if (B.dynamic) B.pos -= n * depth * (1.f - wa);
-                    float rel = glm::dot(A.vel, n) - (B.dynamic ? glm::dot(B.vel, n) : 0.f);
-                    if (rel < 0) {
-                        float e = rel < -1.5f ? 0.25f : 0.f;           // отскок только при сильном ударе
-                        float j = -(1 + e) * rel;
-                        if (B.dynamic) { j /= (1 / A.mass + 1 / B.mass); A.vel += n * j / A.mass; B.vel -= n * j / B.mass; }
-                        else A.vel += n * j;
-                    }
-                    if (n.y > 0.5f) {                                   // стоим на поверхности (в т.ч. на наклонной)
-                        A.grounded = true;
-                        float f = 1 - std::min(1.f, 6 * subDt); A.vel.x *= f; A.vel.z *= f;
-                    }
-                }
-                collideRooms(A, subDt);
-            }
-        }
+        if (!ready || !std::isfinite(dt) || dt <= 0.f) return;
+        ensureRooms(scene);
+        syncBodies();
+        rebuildRooms();
+        const float stepDt = std::clamp(dt, 1.f / 1000.f, 1.f / 15.f);
+        system->Update(stepDt, 1, tempAllocator.get(), jobs.get());
+        auto& bi = system->GetBodyInterface();
+        for (auto& [id, bodyId] : bodies) {
+            Entity* e = scene.get(id);
+            if (!e || !e->dynamic) continue;
+            JPH::RVec3 p; JPH::Quat q;
+            bi.GetPositionAndRotation(bodyId, p, q);
+            e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
+            if (!e->lockrot) e->rot = euler(q);
+            e->vel = gvec(bi.GetLinearVelocity(bodyId));
+            e->grounded = false;
+            lastPosition[id] = e->pos;
+            lastRotation[id] = e->rot;
+            lastScale[id] = e->scale;
         }
     }
 
-    // Луч: коробки — по слабам, остальные формы — по треугольникам их меша. Возвращает id попавшей сущности или -1.
-    int raycast(glm::vec3 o, glm::vec3 d, float maxd, int ignore, float& tOut) {
-        int best = -1; float bt = maxd;
-        for (auto& [k, e] : s.ents) {
-            if (!e.body || k == ignore || e.parent >= 0 || e.room) continue;
-            Obb b = obbOf(e); glm::mat3 Rt = glm::transpose(glm::mat3(b.u[0], b.u[1], b.u[2]));
-            if (isBoxShape(e)) {
-                glm::vec3 lo = Rt * (o - b.c), ld = Rt * d; float t0 = 0, t1 = bt; bool ok = true;
-                for (int i = 0; i < 3 && ok; i++) {
-                    if (std::abs(ld[i]) < 1e-8f) { if (lo[i] < -b.h[i] || lo[i] > b.h[i]) ok = false; }
-                    else {
-                        float a = (-b.h[i] - lo[i]) / ld[i], c = (b.h[i] - lo[i]) / ld[i]; if (a > c) std::swap(a, c);
-                        t0 = std::max(t0, a); t1 = std::min(t1, c); if (t0 > t1) ok = false;
-                    }
-                }
-                if (ok && t0 < bt) { bt = t0; best = k; }
-                continue;
-            }
-            const MeshData& md = getMesh(e); glm::vec3 sc = glm::max(glm::abs(e.scale), glm::vec3(1e-4f));
-            glm::vec3 lo = (Rt * (o - e.pos)) / sc, ld = (Rt * d) / sc;      // луч в единичном пространстве меша
-            for (size_t i = 0; i + 23 < md.v.size(); i += 24) {              // 3 вершины * 8 float
-                glm::vec3 p0(md.v[i], md.v[i + 1], md.v[i + 2]), p1(md.v[i + 8], md.v[i + 9], md.v[i + 10]), p2(md.v[i + 16], md.v[i + 17], md.v[i + 18]);
-                glm::vec3 e1 = p1 - p0, e2 = p2 - p0, pv = glm::cross(ld, e2); float det = glm::dot(e1, pv);
-                if (std::abs(det) < 1e-12f) continue;
-                float inv = 1.f / det; glm::vec3 tv = lo - p0; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
-                glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(ld, qv) * inv; if (v < 0 || u + v > 1) continue;
-                float t = glm::dot(e2, qv) * inv; if (t > 0 && t < bt) { bt = t; best = k; }
-            }
+    bool overlapsBox(glm::vec3 center, glm::vec3 halfExtents, glm::vec3 rotationEuler,
+                     int ignoreEntity, int targetEntity) const {
+        if (!ready) return false;
+        JPH::BoxShape shape(jvec(glm::max(halfExtents, glm::vec3(1e-3f))), 0.f);
+        glm::mat4 m(1.f);
+        m = glm::rotate(m, glm::radians(rotationEuler.y), {0, 1, 0});
+        m = glm::rotate(m, glm::radians(rotationEuler.x), {1, 0, 0});
+        m = glm::rotate(m, glm::radians(rotationEuler.z), {0, 0, 1});
+        glm::quat q = glm::quat_cast(glm::mat3(m));
+        JPH::Quat jq(q.x, q.y, q.z, q.w);
+        JPH::RMat44 transform = JPH::RMat44::sRotationTranslation(jq, jrvec(center));
+        JPH::CollideShapeSettings settings;
+        settings.mMaxSeparationDistance = 0.f;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+        system->GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.f),
+            transform, settings, jrvec(center), collector);
+        for (const auto& hit : collector.mHits) {
+            const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID);
+            if (data == 0) continue;
+            const int id = static_cast<int>(static_cast<uint32_t>(data - 1));
+            if (id != ignoreEntity && id == targetEntity) return true;
         }
-        if (s.rooms && !s.rooms->tris.empty()) {
-            // RoomData уже содержит сетку треугольников для физики; используем её и для raycast.
-            glm::vec3 end = o + d * maxd;
-            glm::vec3 lo = glm::min(o, end), hi = glm::max(o, end);
-            static thread_local std::vector<int> roomCandidates;
-            s.rooms->query(lo, hi, roomCandidates);
-            for (int id : roomCandidates) {
-                const RoomTri& t = s.rooms->tris[id];
-                if (t.ent == ignore) continue;
-                glm::vec3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], pv = glm::cross(d, e2); float det = glm::dot(e1, pv);
-                if (std::abs(det) < 1e-12f) continue;
-                float inv = 1.f / det; glm::vec3 tv = o - t.p[0]; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
-                glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(d, qv) * inv; if (v < 0 || u + v > 1) continue;
-                float tt = glm::dot(e2, qv) * inv; if (tt > 0 && tt < bt) { bt = tt; best = t.ent; }
-            }
+        return false;
+    }
+
+    int raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance,
+                int ignoreEntity, float& distanceOut) const {
+        if (!ready) return -1;
+        JPH::RRayCast ray(jrvec(origin), jvec(direction * maxDistance));
+        JPH::RayCastResult hit;
+        JPH::BodyFilter filter;
+        if (ignoreEntity >= 0) {
+            auto it = bodies.find(ignoreEntity);
+            if (it != bodies.end()) filter = JPH::IgnoreSingleBodyFilter(it->second);
         }
-        tOut = bt; return best;
+        if (!system->GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter)) return -1;
+        const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID);
+        if (data == 0) return -1;
+        distanceOut = hit.mFraction * maxDistance;
+        return static_cast<int>(static_cast<uint32_t>(data - 1));
+    }
+};
+
+// Compatibility wrapper retained while Sim and editor migrate to PhysicsWorld.
+struct Physics {
+    Scene& s;
+    PhysicsWorld world;
+    explicit Physics(Scene& scene) : s(scene), world(scene) {}
+    void step(float dt) { world.step(dt); }
+    void removeEntity(int id) { world.removeEntity(id); }
+    void sync(bool force = false) { world.syncBodies(force); }
+    bool overlapsBox(glm::vec3 c, glm::vec3 h, glm::vec3 r, int ignore, int target) const {
+        return world.overlapsBox(c, h, r, ignore, target);
+    }
+    int raycast(glm::vec3 o, glm::vec3 d, float maxd, int ignore, float& t) {
+        return world.raycast(o, d, maxd, ignore, t);
     }
 };
