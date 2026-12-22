@@ -172,6 +172,7 @@ void main(){
     }
 
     void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos) {
+        resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(prog);
@@ -332,5 +333,25 @@ void main(){
             }
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
+        resources.collectUnused();
+    }
+
+    // Call while the OpenGL context is still current.
+    void shutdown() {
+        resources.clear();
+        for (auto& [key, gpu] : roomGL) {
+            if (gpu.vbo) glDeleteBuffers(1, &gpu.vbo);
+            if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
+        }
+        roomGL.clear();
+        if (sunTex) glDeleteTextures(1, &sunTex);
+        if (pCube[0] || pCube[1] || pCube[2] || pCube[3]) glDeleteTextures(4, pCube);
+        if (sunFbo) glDeleteFramebuffers(1, &sunFbo);
+        if (pFbo) glDeleteFramebuffers(1, &pFbo);
+        if (prog) glDeleteProgram(prog);
+        if (depthProg) glDeleteProgram(depthProg);
+        sunTex = sunFbo = pFbo = prog = depthProg = 0;
+        pCube[0] = pCube[1] = pCube[2] = pCube[3] = 0;
+        sunRes = 0; roomGLVer = 0; uniformCache.clear();
     }
 };
