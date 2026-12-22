@@ -10,6 +10,7 @@
 #include <cmath>
 #include "Vfs.hpp"
 #include <array>
+#include <memory>
 
 // Слой материала на грани: текстура (пусто = сплошной цвет tint), тайлинг, смещение, прозрачность, режим смешивания.
 // mode: 0 = mix (обычное наложение), 1 = multiply (умножение), 2 = add (сложение). world = тайлинг "на метр" вместо "на грань".
@@ -31,8 +32,12 @@ struct Entity {
     //   cone : sides = число боковых граней (4 = пирамида, больше = конус)
     //   sphere: sides = сегменты, rings = кольца
     //   torus: sides = сегменты кольца, rings = сегменты трубки, inner = толщина трубки
-    int sides = 4, rings = 8; float inner = 0.3f; bool smooth = false;   // smooth = сглаженные нормали
-    Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf)
+    int sides = 4, rings = 8; float inner = 0.3f; bool smooth = false;
+    float ringR = -1.f;                              // служебное: радиус кольца тора для полости комнаты (не сохраняется)
+    // Комната: примитив становится полым (толщина стены wall). Перекрывающиеся комнаты со stitch=true сшиваются проходами.
+    bool room = false, stitch = true; float wall = 0.3f; glm::vec3 innerColor{0.85f, 0.85f, 0.8f};   // smooth = сглаженные нормали
+    Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf); у комнаты — наружная поверхность
+    Faces innerFaces;                                // материалы внутренней поверхности комнаты
     bool grounded = false;                           // не сохраняется
 };
 
@@ -45,17 +50,22 @@ inline void defaultShape(Entity& e, const std::string& mesh) {
     if (mesh == "torus")  { e.sides = 28; e.rings = 14; e.inner = 0.3f; e.smooth = true; }
 }
 
+struct RoomData;   // см. Rooms.hpp — собранная геометрия комнат
+
 struct Scene {
     std::unordered_map<int, Entity> ents;
     int next = 1;
     std::string gameScript = "scripts/game.lua", nextScene;   // nextScene: куда ведёт "конец уровня" без явной цели
     glm::vec3 ambient{0.3f}; float sun = 0.8f;
     float sunYaw = 53.f, sunPitch = 63.f;           // направление солнца: азимут и высота над горизонтом (градусы)
+    bool lightIsolation = true; float roomAmbient = 0.25f;   // комнаты герметичны для света; фоновый свет внутри комнат = ambient * roomAmbient
+    std::shared_ptr<RoomData> rooms; uint64_t roomSig = 0;     // кэш геометрии комнат (пересобирается при изменении, см. ensureRooms)
     bool shadows = true; int shadowRes = 2048; float shadowDist = 40.f;   // динамические тени: вкл, разрешение, дальность от камеры
     glm::vec3 sunDir() const {                       // направление ОТ поверхности К солнцу
         float y = glm::radians(sunYaw), p = glm::radians(glm::clamp(sunPitch, 5.f, 89.f));
         return glm::vec3(std::sin(y) * std::cos(p), std::sin(p), std::cos(y) * std::cos(p));
     }
+    std::unordered_map<int, Faces> imats;            // то же для внутренних поверхностей комнат
     std::unordered_map<int, Faces> mats;             // клиент: материалы, полученные от сервера (id сущности -> слои)
 
     Entity& add(const std::string& n) { Entity e; e.id = next++; e.name = n; return ents[e.id] = e; }
@@ -126,14 +136,15 @@ struct Scene {
 
     void save(const std::string& path) {
         std::ofstream f(path);
-        f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\n";
+        f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\n";
         for (auto& [k, e] : ents) {
             f << "e id=" << e.id << " parent=" << e.parent << " owner=" << e.owner << " name=" << tok(e.name) << " type=" << tok(e.type)
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
-              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow
+              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
               << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
+            for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
         }
     }
@@ -148,6 +159,7 @@ struct Scene {
             else if (t == "ambient") { std::string v; s >> v; ambient = v3(v); }
             else if (t == "sun") s >> sun;
             else if (t == "sundir") s >> sunYaw >> sunPitch;
+            else if (t == "roomlight") { int on = 1; s >> on >> roomAmbient; lightIsolation = on != 0; }
             else if (t == "shadows") { int on = 1; s >> on >> shadowRes >> shadowDist; shadows = on != 0; }
             else if (t == "e") {
                 Entity e; std::string w;
@@ -158,10 +170,12 @@ struct Scene {
                     else if (k == "name") e.name = untok(v); else if (k == "type") e.type = untok(v); else if (k == "mesh") e.mesh = untok(v);
                     else if (k == "script") e.script = untok(v); else if (k == "action") e.action = untok(v); else if (k == "target") e.target = untok(v);
                     else if (k == "pos") e.pos = v3(v); else if (k == "rot") e.rot = v3(v); else if (k == "scale") e.scale = v3(v); else if (k == "color") e.color = v3(v);
-                    else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1"; else if (k == "lockrot") e.lockrot = v == "1";
+                    else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1";
+                    else if (k == "room") e.room = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
                     else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
                     else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d", &e.sides, &e.rings, &e.inner, &sm); e.smooth = sm != 0; }
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
+                    else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
             }

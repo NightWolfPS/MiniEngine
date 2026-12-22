@@ -24,6 +24,8 @@
 #include "Sim.hpp"
 #include "Net.hpp"
 #include "Renderer.hpp"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
 #include "Project.hpp"
 #include "UI.hpp"
 
@@ -96,6 +98,34 @@ static Scene demoScene2() {
     }
     auto& ex = addType(s, "trigger", "Exit", {13, 5.5f, -14}); ex.target = "scenes/main.scene";
     auto& kz = addType(s, "trigger", "KillZone", {0, -15, 0}); kz.scale = {300, 2, 300}; kz.action = "respawn";
+    return s;
+}
+
+// Демо комнат: зал, круглая и шестигранная комнаты, коридор и пирамида сшиты проходами; шар — отдельная герметичная комната; свет не выходит наружу и не входит внутрь
+static Entity& addRoom(Scene& s, const char* name, const char* mesh, glm::vec3 pos, glm::vec3 scale, int sides = -1) {
+    auto& e = addShape(s, name, mesh, pos, sides); e.scale = scale; e.room = true; e.body = true; e.wall = 0.3f; e.color = {0.7f, 0.45f, 0.35f};
+    for (int f = 0; f < 6; f++) { e.faces[f].push_back(mkLayer("textures/bricks.png", 0.4f, 0.4f, true)); e.innerFaces[f].push_back(mkLayer("textures/noise.png", 2.f, 2.f, true, 0.35f, 1)); }
+    return e;
+}
+static Scene demoRooms() {
+    Scene s; s.sunYaw = 210.f; s.sunPitch = 40.f; s.roomAmbient = 0.2f;
+    auto& f = s.add("Ground"); f.pos = {0, -0.5f, 0}; f.scale = {80, 1, 80}; f.color = {0.35f, 0.55f, 0.35f}; f.body = true;
+    f.faces[2].push_back(mkLayer("textures/checker.png", 0.5f, 0.5f, true, 1.f, 0, glm::vec3(0.55f, 0.85f, 0.55f)));
+    addRoom(s, "Hall", "cube", {0, 2, -6}, {10, 4, 8});
+    addRoom(s, "RoundRoom", "cube", {8, 2, -6}, {8, 4, 8}, 24);                        // цилиндр: проход в стене зала повторяет его сечение
+    { auto& h = addRoom(s, "HexRoom", "cube", {-8, 2, -6}, {8, 4, 8}, 6); h.smooth = false; }   // шестигранная комната
+    addRoom(s, "Orb", "sphere", {0, 4, 16}, {8, 8, 8});                                // отдельный герметичный шар (третья точка спавна — внутри)
+    addRoom(s, "Corridor", "cube", {0, 1.5f, -13}, {2.6f, 3, 8});                       // коридор на север
+    { auto& p = addRoom(s, "PyramidRoom", "cone", {0, 3.5f, -18.5f}, {8, 7, 8}, 4); p.smooth = false; }
+    auto lamp = [&](const char* n, glm::vec3 pos, glm::vec3 col, float inten, float range) { auto& l = addType(s, "light", n, pos); l.color = col; l.intensity = inten; l.range = range; };
+    lamp("HallLamp", {0, 3.2f, -6}, {1.f, 0.85f, 0.6f}, 1.6f, 14); lamp("RoundLamp", {8, 3.2f, -6}, {1.f, 0.6f, 0.3f}, 1.4f, 12);
+    lamp("HexLamp", {-8, 3.2f, -6}, {0.5f, 0.7f, 1.f}, 1.4f, 12); lamp("OrbLamp", {0, 4, 16}, {1.f, 0.4f, 0.8f}, 1.4f, 10); lamp("CorridorLamp", {0, 2.6f, -13}, {1.f, 1.f, 1.f}, 0.8f, 8);
+    lamp("PyramidLamp", {0, 2.5f, -18.5f}, {0.5f, 1.f, 0.5f}, 1.2f, 10);
+    lamp("OutsideLamp", {0, 3, 2}, {1.f, 1.f, 1.f}, 3.f, 25);                          // лампа снаружи: освещает наружную стену, но не заходит внутрь
+    { auto& pl = addShape(s, "Pillar", "cube", {-2, 2, -6}, 24); pl.scale = {0.8f, 3.4f, 0.8f}; pl.color = {0.8f, 0.8f, 0.75f}; pl.body = true; }
+    for (int i = 0; i < 4; i++) { auto& b = s.add("Crate"); b.pos = {2.5f + i * 0.3f, 0.8f + i * 1.05f, -4.5f}; b.color = {0.8f, 0.55f, 0.2f}; b.body = b.dynamic = true; b.faces[0].push_back(mkLayer("textures/stripes.png", 1, 1, false)); }
+    { auto& ball = addShape(s, "Ball", "sphere", {-3.5f, 2.5f, -7.f}); ball.scale = {1.2f, 1.2f, 1.2f}; ball.color = {0.9f, 0.3f, 0.3f}; ball.body = ball.dynamic = true; }
+    addType(s, "spawn", "Spawn", {-1.f, 1.2f, -5.f}); addType(s, "spawn", "Spawn2", {1.f, 1.2f, -8.f}); addType(s, "spawn", "Spawn3", {0.f, 1.6f, 16.f});
     return s;
 }
 
@@ -290,18 +320,23 @@ int main(int argc, char** argv) {
     vfs::mount(vfs::selfPath());                       // если в конце exe лежит архив игры — работаем из него
     const bool packedGame = vfs::packed();
     Project proj; proj.load();
-    std::string mode = packedGame ? "game" : "editor", scenePath, hostName = "127.0.0.1", outDir = "build_out";
+    std::string mode = packedGame ? "game" : "editor", scenePath, hostName = "127.0.0.1", outDir = "build_out", shotPath;
+    float cam[5] = {0, 2, 8, 0, 0}; int shotW = 960, shotH = 540;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--play" || a == "--editor" || a == "--server" || a == "--client" || a == "--game" || a == "--build") mode = a.substr(2);
         else if (a == "--scene" && i + 1 < argc) scenePath = argv[++i];
         else if (a == "--host" && i + 1 < argc) hostName = argv[++i];
         else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
+        else if (a == "--shot" && i + 1 < argc) { mode = "shot"; shotPath = argv[++i]; }            // снимок кадра в PNG без интерфейса (для автотестов)
+        else if (a == "--cam" && i + 1 < argc) std::sscanf(argv[++i], "%f,%f,%f,%f,%f", &cam[0], &cam[1], &cam[2], &cam[3], &cam[4]);   // x,y,z,yaw,pitch
+        else if (a == "--size" && i + 1 < argc) std::sscanf(argv[++i], "%dx%d", &shotW, &shotH);
     }
     if (scenePath.empty()) scenePath = proj.start;
     if (!packedGame) {   // режим разработки: создаём демо-ресурсы, если их ещё нет
         fs::create_directories("scenes");
         if (!fs::exists(scenePath)) { demoScene().save(scenePath); if (!fs::exists("scenes/level2.scene")) demoScene2().save("scenes/level2.scene"); }
+        if (!fs::exists("scenes/rooms.scene")) demoRooms().save("scenes/rooms.scene");
         if (vfs::list("ui", ".ui").empty()) { fs::create_directories("ui"); defaultMainMenu().save("ui/main_menu.ui"); defaultPauseMenu().save("ui/pause_menu.ui"); }
         if (!fs::exists("project.cfg")) proj.save();
     }
@@ -319,12 +354,27 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
     const bool editorMode = mode == "editor";
-    GLFWwindow* win = glfwCreateWindow(editorMode ? 1280 : proj.width, editorMode ? 720 : proj.height, editorMode ? "MiniEngine Editor" : proj.name.c_str(), nullptr, nullptr);
+    if (mode == "shot") glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    GLFWwindow* win = glfwCreateWindow(mode == "shot" ? shotW : editorMode ? 1280 : proj.width, mode == "shot" ? shotH : editorMode ? 720 : proj.height, editorMode ? "MiniEngine Editor" : proj.name.c_str(), nullptr, nullptr);
     if (!win) { std::fprintf(stderr, "Cannot create window / OpenGL 3.3\n"); return 1; }
     glfwMakeContextCurrent(win); glfwSwapInterval(1);
     glewExperimental = GL_TRUE; glewInit();
     Renderer R; R.init();
     glfwSetDropCallback(win, dropCb);
+    if (mode == "shot") {   // один кадр сцены с заданной камерой -> PNG
+        Scene sc; if (!sc.load(scenePath)) { std::fprintf(stderr, "Cannot load %s\n", scenePath.c_str()); return 1; }
+        ensureRooms(sc, false);
+        int W, H; glfwGetFramebufferSize(win, &W, &H); glViewport(0, 0, W, H);
+        float yw = glm::radians(cam[3]), pt = glm::radians(cam[4]); glm::vec3 eye(cam[0], cam[1], cam[2]);
+        glm::vec3 fw{-std::sin(yw) * std::cos(pt), std::sin(pt), -std::cos(yw) * std::cos(pt)};
+        glm::mat4 pr = glm::perspective(glm::radians(70.f), W / (float)H, 0.1f, 500.f);
+        for (int f = 0; f < 3; f++) { R.draw(sc, glm::lookAt(eye, eye + fw, {0, 1, 0}), pr, eye, -1, -1, false); glfwSwapBuffers(win); }
+        R.draw(sc, glm::lookAt(eye, eye + fw, {0, 1, 0}), pr, eye, -1, -1, false);
+        std::vector<unsigned char> px((size_t)W * H * 3), flip((size_t)W * H * 3); glReadBuffer(GL_BACK); glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+        for (int y = 0; y < H; y++) std::memcpy(&flip[(size_t)y * W * 3], &px[(size_t)(H - 1 - y) * W * 3], (size_t)W * 3);
+        stbi_write_png(shotPath.c_str(), W, H, 3, flip.data(), W * 3); std::printf("saved %s\n", shotPath.c_str()); return 0;
+    }
 
     // ImGui: нужен и в игре (меню), и в редакторе
     ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO();
@@ -555,7 +605,8 @@ int main(int argc, char** argv) {
                 ImGui::SameLine(); if (ImGui::Button("+ Cylinder")) { auto& e = addShape(edit, "Cylinder", "cube", spot, 24); sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Cone")) { auto& e = addShape(edit, "Cone", "cone", spot); sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Torus")) { auto& e = addShape(edit, "Torus", "torus", spot); sel = e.id; }
-                if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
+                if (ImGui::Button("+ Room")) { auto& e = addShape(edit, "Room", "cube", spot + glm::vec3(0, 1.5f, 0)); e.scale = {8, 4, 8}; e.room = true; e.body = true; e.color = {0.7f, 0.45f, 0.35f}; sel = e.id; }
+                ImGui::SameLine(); if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
                 ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
                 ImGui::SameLine(); if (ImGui::Button("+ Trigger")) sel = addType(edit, "trigger", "Trigger", spot).id;
                 if (ImGui::Button("Delete") && edit.get(sel)) { edit.remove(sel); sel = -1; }
@@ -563,7 +614,7 @@ int main(int argc, char** argv) {
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
                     auto& e = edit.ents[id];
-                    std::string l = std::to_string(id) + ": [" + e.type + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
+                    std::string l = std::to_string(id) + ": [" + (e.type == "mesh" && e.room ? "room" : e.type) + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
                     if (ImGui::Selectable(l.c_str(), sel == id)) sel = id;
                 }
                 ImGui::End();
@@ -574,7 +625,14 @@ int main(int argc, char** argv) {
                     textField("Name", e->name); strCombo("Type", e->type, {"mesh", "light", "spawn", "trigger"});
                     ImGui::DragFloat3("Position", &e->pos.x, 0.05f); ImGui::DragFloat3("Rotation", &e->rot.x, 0.5f);
                     if (e->type == "mesh") {
-                        shapeUI(*e); textField("Lua script", e->script);
+                        shapeUI(*e);
+                        if (ImGui::Checkbox("Room (hollow, light-tight)", &e->room) && e->room) e->body = true;
+                        if (e->room) {
+                            ImGui::DragFloat("Wall thickness", &e->wall, 0.02f, 0.05f, 5.f); ImGui::Checkbox("Stitch with overlapping rooms", &e->stitch);
+                            ImGui::ColorEdit3("Interior color", &e->innerColor.x);
+                            ImGui::TextDisabled("Overlapping rooms get passages automatically.\nNested room inside another: turn Stitch off.\nLight and sun never cross walls.");
+                        }
+                        textField("Lua script", e->script);
                         ImGui::DragFloat3("Scale", &e->scale.x, 0.05f); ImGui::ColorEdit3("Color", &e->color.x);
                         ImGui::Checkbox("Physics body", &e->body); ImGui::SameLine(); ImGui::Checkbox("Dynamic", &e->dynamic);
                         ImGui::Checkbox("Lock collider rotation", &e->lockrot); ImGui::Checkbox("Cast shadow", &e->shadow);
@@ -582,7 +640,10 @@ int main(int argc, char** argv) {
                         ImGui::Separator(); ImGui::TextUnformatted("Material: texture layers per face (last layer = on top)");
                         auto slots = slotsOf(*e); if (curFace >= (int)slots.size()) curFace = 0;
                         if (ImGui::BeginCombo("Face / surface", slots[curFace].second)) { for (int i = 0; i < (int)slots.size(); i++) if (ImGui::Selectable(slots[i].second, i == curFace)) curFace = i; ImGui::EndCombo(); }
-                        auto& L = e->faces[slots[curFace].first]; int rm = -1, mv = -1, mvd = 0;
+                        static int matSurf = 0;
+                        if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
+                        Faces& FS = (e->room && matSurf == 1) ? e->innerFaces : e->faces;
+                        auto& L = FS[slots[curFace].first]; int rm = -1, mv = -1, mvd = 0;
                         for (size_t i = 0; i < L.size(); i++) {
                             ImGui::PushID((int)i); auto& l = L[i]; ImGui::Separator(); ImGui::Text("Layer %d%s", (int)i + 1, i == 0 ? " (bottom)" : (i + 1 == L.size() ? " (top)" : ""));
                             if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
@@ -600,7 +661,7 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
-                        ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : e->faces) f = src; }
+                        ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : FS) f = src; }
                     } else if (e->type == "light") {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
                         ImGui::DragFloat("Range", &e->range, 0.2f, 0.5f, 200.f); ImGui::Checkbox("Cast shadows (2 nearest lamps)", &e->shadow);
@@ -628,6 +689,7 @@ int main(int argc, char** argv) {
                 ImGui::Separator(); ImGui::TextUnformatted("Scene settings");
                 ImGui::ColorEdit3("Ambient light", &edit.ambient.x); ImGui::DragFloat("Sun", &edit.sun, 0.01f, 0.f, 3.f);
                 ImGui::SliderFloat("Sun direction", &edit.sunYaw, 0.f, 360.f); ImGui::SliderFloat("Sun elevation", &edit.sunPitch, 5.f, 89.f);
+                ImGui::Checkbox("Rooms isolate light", &edit.lightIsolation); if (edit.lightIsolation) ImGui::SliderFloat("Interior ambient", &edit.roomAmbient, 0.f, 1.f);
                 ImGui::Checkbox("Dynamic shadows", &edit.shadows);
                 if (edit.shadows) {
                     int q = edit.shadowRes <= 1024 ? 0 : edit.shadowRes >= 4096 ? 2 : 1;

@@ -8,12 +8,14 @@
 #include <stb_image.h>
 #include "Scene.hpp"
 #include "Mesh.hpp"
+#include "Rooms.hpp"
 
 struct Renderer {
     GLuint prog = 0, depthProg = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
-    GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[2] = {0, 0}; int sunRes = 0; static constexpr int pRes = 512;
+    GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     struct GLMesh { GLuint vao = 0, vbo = 0; int verts = 0; };
+    std::unordered_map<size_t, GLMesh> roomGL; uint64_t roomGLVer = 0;     // GPU-буферы геометрии комнат (пересоздаются при смене версии)
     std::unordered_map<std::string, GLMesh> meshes;   // GPU-буферы процедурных мешей по ключу формы
     std::unordered_map<std::string, GLuint> cache;  // путь -> текстура OpenGL
 
@@ -56,13 +58,24 @@ struct Renderer {
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
         return meshes[md.key] = g;
     }
+    GLMesh& roomMesh(const RoomData& rd, size_t i) {
+        if (roomGLVer != rd.version) { for (auto& [k, g] : roomGL) { glDeleteBuffers(1, &g.vbo); glDeleteVertexArrays(1, &g.vao); } roomGL.clear(); roomGLVer = rd.version; }
+        auto it = roomGL.find(i); if (it != roomGL.end()) return it->second;
+        const RoomBucket& b = rd.buckets[i]; GLMesh g; g.verts = (int)b.v.size() / 8;
+        glGenVertexArrays(1, &g.vao); glGenBuffers(1, &g.vbo); glBindVertexArray(g.vao); glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+        glBufferData(GL_ARRAY_BUFFER, b.v.size() * sizeof(float), b.v.data(), GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0);  glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void*)12); glEnableVertexAttribArray(1);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
+        return roomGL[i] = g;
+    }
     void reload(const std::string& path) { auto it = cache.find(path); if (it != cache.end()) { glDeleteTextures(1, &it->second); cache.erase(it); } }
 
     // Создаёт/пересоздаёт карты теней нужного разрешения
     void ensureShadowMaps(int res) {
         if (!pFbo) {
-            glGenFramebuffers(1, &pFbo); glGenTextures(2, pCube);
-            for (int k = 0; k < 2; k++) {
+            glGenFramebuffers(1, &pFbo); glGenTextures(4, pCube);
+            for (int k = 0; k < 4; k++) {
                 glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[k]);
                 for (int f = 0; f < 6; f++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GL_DEPTH_COMPONENT24, pRes, pRes, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
                 glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -100,9 +113,10 @@ uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
 uniform vec3 uAmbient; uniform float uSun;
 uniform int uNL; uniform vec3 uLP[8]; uniform vec3 uLC[8]; uniform float uLR[8];
 // динамические тени
-uniform sampler2DShadow uSunShadow; uniform samplerCubeShadow uPCube0; uniform samplerCubeShadow uPCube1;
+uniform sampler2DShadow uSunShadow; uniform samplerCubeShadow uPCube0; uniform samplerCubeShadow uPCube1; uniform samplerCubeShadow uPCube2; uniform samplerCubeShadow uPCube3;
 uniform mat4 uSunVP; uniform vec3 uSunDir; uniform float uSunOn; uniform float uSunRes; uniform float uSunTexel;
-uniform float uLSh[8]; uniform float uLFar[2];
+uniform float uLSh[8]; uniform float uLFar[4];
+uniform int uZone; uniform int uLZone[8]; uniform float uRoomAmb;   // зоны света: комната = своя зона, снаружи 0
 float sunShadow(vec3 N){
   if(uSunOn<0.5) return 1.0;
   float ndl = max(dot(N,uSunDir),0.0);
@@ -124,7 +138,9 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
   vec3 t1 = normalize(cross(d, abs(d.y)>0.9*length(d) ? vec3(1.0,0.0,0.0) : vec3(0.0,1.0,0.0))); vec3 t2 = normalize(cross(d,t1)); float e = 0.012*m;
   float v = 0.0;
   if(k==0){ v += texture(uPCube0,vec4(d,ref)); v += texture(uPCube0,vec4(d+t1*e,ref)); v += texture(uPCube0,vec4(d-t1*e,ref)); v += texture(uPCube0,vec4(d+t2*e,ref)); v += texture(uPCube0,vec4(d-t2*e,ref)); }
-  else   { v += texture(uPCube1,vec4(d,ref)); v += texture(uPCube1,vec4(d+t1*e,ref)); v += texture(uPCube1,vec4(d-t1*e,ref)); v += texture(uPCube1,vec4(d+t2*e,ref)); v += texture(uPCube1,vec4(d-t2*e,ref)); }
+  else if(k==1){ v += texture(uPCube1,vec4(d,ref)); v += texture(uPCube1,vec4(d+t1*e,ref)); v += texture(uPCube1,vec4(d-t1*e,ref)); v += texture(uPCube1,vec4(d+t2*e,ref)); v += texture(uPCube1,vec4(d-t2*e,ref)); }
+  else if(k==2){ v += texture(uPCube2,vec4(d,ref)); v += texture(uPCube2,vec4(d+t1*e,ref)); v += texture(uPCube2,vec4(d-t1*e,ref)); v += texture(uPCube2,vec4(d+t2*e,ref)); v += texture(uPCube2,vec4(d-t2*e,ref)); }
+  else         { v += texture(uPCube3,vec4(d,ref)); v += texture(uPCube3,vec4(d+t1*e,ref)); v += texture(uPCube3,vec4(d-t1*e,ref)); v += texture(uPCube3,vec4(d+t2*e,ref)); v += texture(uPCube3,vec4(d-t2*e,ref)); }
   return v/5.0;
 }
 // слои материала грани (до 4)
@@ -145,10 +161,11 @@ void main(){
   }
   vec3 N = normalize(vN); vec3 V = normalize(uCam-vP);
   vec3 Ls = uSunDir;
-  float sv = sunShadow(N);
-  vec3 light = uAmbient + vec3(uSun*max(dot(N,Ls),0.0)*sv);
+  float sv = (uZone == 0) ? sunShadow(N) : 0.0;                 // солнце светит только снаружи: внутри комнат его нет
+  vec3 light = uAmbient*(uZone != 0 ? uRoomAmb : 1.0) + vec3(uSun*max(dot(N,Ls),0.0)*sv);
   vec3 spec = vec3(pow(max(dot(N,normalize(Ls+V)),0.0),32.0)*0.25*uSun*sv);
   for(int i=0;i<uNL;i++){
+    if(uLZone[i] != uZone) continue;                            // свет не проходит сквозь стены комнат ни внутрь, ни наружу
     vec3 Lv = uLP[i]-vP; float dist = length(Lv); vec3 Ld = Lv/max(dist,1e-4);
     float a = clamp(1.0-dist/uLR[i],0.0,1.0); a *= a;
     float vis = 1.0;
@@ -165,7 +182,7 @@ void main(){
         glAttachShader(prog, a); glAttachShader(prog, b); glLinkProgram(prog);
         glUseProgram(prog);
         for (int i = 0; i < 4; i++) glUniform1i(glGetUniformLocation(prog, ("uTex" + std::to_string(i)).c_str()), i);
-        glUniform1i(glGetUniformLocation(prog, "uSunShadow"), 4); glUniform1i(glGetUniformLocation(prog, "uPCube0"), 5); glUniform1i(glGetUniformLocation(prog, "uPCube1"), 6);
+        glUniform1i(glGetUniformLocation(prog, "uSunShadow"), 4); glUniform1i(glGetUniformLocation(prog, "uPCube0"), 5); glUniform1i(glGetUniformLocation(prog, "uPCube1"), 6); glUniform1i(glGetUniformLocation(prog, "uPCube2"), 7); glUniform1i(glGetUniformLocation(prog, "uPCube3"), 8);
         // шейдер прохода теней: только глубина
         const char* dvs = "#version 330 core\nlayout(location=0) in vec3 aPos; uniform mat4 uM; uniform mat4 uVP; void main(){ gl_Position = uVP*uM*vec4(aPos,1.0); }";
         const char* dfs = "#version 330 core\nvoid main(){}";
@@ -185,10 +202,12 @@ void main(){
         glUniform3fv(U("uCam"), 1, glm::value_ptr(cam));
         glUniform3fv(U("uAmbient"), 1, glm::value_ptr(s.ambient)); glUniform1f(U("uSun"), s.sun);
 
+        ensureRooms(s, true);
+        const bool iso = s.lightIsolation && s.rooms;   // изоляция света включена и комнаты есть
         // до 8 ближайших к камере источников света
-        struct Lt { glm::vec3 p, c; float r, d; bool sh; }; std::vector<Lt> ls;
+        struct Lt { glm::vec3 p, c; float r, d; bool sh; int zone; }; std::vector<Lt> ls;
         for (auto& [k, e] : s.ents) if (e.type == "light" && e.intensity > 0.001f) {
-            glm::vec3 p = glm::vec3(s.world(e)[3]); ls.push_back({p, e.color * e.intensity, e.range, glm::length(p - cam), e.shadow});
+            glm::vec3 p = glm::vec3(s.world(e)[3]); ls.push_back({p, e.color * e.intensity, e.range, glm::length(p - cam), e.shadow, iso ? s.rooms->zoneAt(p) : 0});
         }
         std::sort(ls.begin(), ls.end(), [](const Lt& a, const Lt& b) { return a.d < b.d; });
         if (ls.size() > 8) ls.resize(8);
@@ -198,7 +217,8 @@ void main(){
         if (!ls.empty()) { glUniform3fv(U("uLP"), (GLsizei)ls.size(), &lp[0].x); glUniform3fv(U("uLC"), (GLsizei)ls.size(), &lc[0].x); glUniform1fv(U("uLR"), (GLsizei)ls.size(), lr); }
 
         // ---------- динамические тени: карты глубины перерисовываются каждый кадр ----------
-        float lsh[8], lfar[2] = {1.f, 1.f}; for (int i = 0; i < 8; i++) lsh[i] = -1.f;
+        float lsh[8], lfar[4] = {1.f, 1.f, 1.f, 1.f}; int lzone[8] = {0, 0, 0, 0, 0, 0, 0, 0}; for (int i = 0; i < 8; i++) lsh[i] = -1.f;
+        for (size_t i = 0; i < ls.size(); i++) lzone[i] = ls[i].zone;
         glm::mat4 sunVP(1.f); float sunTexel = 0.1f; bool sunOn = false;
         GLint vpOld[4]; glGetIntegerv(GL_VIEWPORT, vpOld);
         if (s.shadows) {
@@ -208,7 +228,7 @@ void main(){
             auto drawCasters = [&](const glm::mat4& vpm, const glm::vec3* lightPos, float lightRange) {
                 glUniformMatrix4fv(glGetUniformLocation(depthProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vpm));
                 for (auto& [k, e] : s.ents) {
-                    if (e.type != "mesh" || e.mesh == "none" || !e.shadow) continue;
+                    if (e.type != "mesh" || e.mesh == "none" || !e.shadow || e.room) continue;
                     const MeshData& md = getMesh(e); glm::mat4 m = s.world(e) * glm::scale(glm::mat4(1), e.scale);
                     if (lightPos) {   // у лампы: пропускаем объекты вне её радиуса
                         float rad = md.bound * std::max(e.scale.x, std::max(e.scale.y, e.scale.z));
@@ -216,6 +236,12 @@ void main(){
                     }
                     GLMesh& g = gl(md); glBindVertexArray(g.vao);
                     glUniformMatrix4fv(glGetUniformLocation(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(m)); glDrawArrays(GL_TRIANGLES, 0, g.verts);
+                }
+                if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
+                    const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re || !re->shadow) continue;
+                    if (lightPos) { glm::vec3 c = (b.lo + b.hi) * 0.5f; if (glm::length(c - *lightPos) > lightRange + glm::length(b.hi - b.lo) * 0.5f) continue; }
+                    GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
+                    glUniformMatrix4fv(glGetUniformLocation(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(glm::mat4(1.f))); glDrawArrays(GL_TRIANGLES, 0, g.verts);
                 }
             };
             // солнце: ортографическая карта вокруг камеры, привязка к сетке текселей убирает мерцание краёв при движении
@@ -233,7 +259,7 @@ void main(){
             // до двух ближайших ламп с включёнными тенями: 6 граней кубической карты
             static const glm::vec3 dirs[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}, ups[6] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
             int k = 0;
-            for (size_t i = 0; i < ls.size() && k < 2; i++) {
+            for (size_t i = 0; i < ls.size() && k < 4; i++) {
                 if (!ls[i].sh) continue;
                 lsh[i] = (float)k; lfar[k] = ls[i].r;
                 glBindFramebuffer(GL_FRAMEBUFFER, pFbo); glViewport(0, 0, pRes, pRes);
@@ -249,11 +275,13 @@ void main(){
         }
         glUniformMatrix4fv(U("uSunVP"), 1, GL_FALSE, glm::value_ptr(sunVP)); glUniform3fv(U("uSunDir"), 1, glm::value_ptr(s.sunDir()));
         glUniform1f(U("uSunOn"), sunOn ? 1.f : 0.f); glUniform1f(U("uSunRes"), (float)std::max(sunRes, 1)); glUniform1f(U("uSunTexel"), sunTexel);
-        glUniform1fv(U("uLSh"), 8, lsh); glUniform1fv(U("uLFar"), 2, lfar);
+        glUniform1fv(U("uLSh"), 8, lsh); glUniform1fv(U("uLFar"), 4, lfar); glUniform1iv(U("uLZone"), 8, lzone); glUniform1f(U("uRoomAmb"), iso ? s.roomAmbient : 1.f);
         if (s.shadows) {
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, sunTex);
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[0]);
             glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[1]);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[2]);
+            glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[3]);
             glActiveTexture(GL_TEXTURE0);
         }
 
@@ -280,10 +308,11 @@ void main(){
         };
 
         for (auto& [k, e] : s.ents) {
-            if (e.type != "mesh" || e.mesh == "none" || k == skipId) continue;
+            if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
             glm::mat4 m = s.world(e) * glm::scale(glm::mat4(1), e.scale);
             float hl = k == selected ? 1.f : 0.f; bool any = false;
+            glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);   // в какой комнате стоит объект
             for (auto& f : e.faces) if (!f.empty()) any = true;
             if (!any) { glUniform1i(U("uNLay"), 0); drawRange(m, e.color, hl, 0.f, 0, g.verts); continue; }
             glm::vec3 a = glm::abs(e.scale);
@@ -294,6 +323,16 @@ void main(){
                 drawRange(m, e.color, hl, 0.f, md.first[f], md.count[f]);
             }
         }
+        if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // комнаты: сшитая геометрия, снаружи и изнутри свои материалы
+            const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re) continue;
+            GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
+            const Faces& FS = b.kind ? re->innerFaces : re->faces; glm::vec3 col = b.kind ? re->innerColor : re->color;
+            glUniform1i(U("uZone"), iso ? b.zone : 0);
+            if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
+            else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
+            drawRange(glm::mat4(1.f), col, b.ent == selected ? 1.f : 0.f, 0.f, 0, g.verts);
+        }
+        glUniform1i(U("uZone"), 0);
         glUniform1i(U("uNLay"), 0);
         if (gizmos) {   // каркасы для света / спавна / триггеров (только в редакторе)
             static Entity boxEnt; const MeshData& bm = getMesh(boxEnt); GLMesh& bg = gl(bm); glBindVertexArray(bg.vao);

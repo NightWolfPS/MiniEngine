@@ -1,0 +1,188 @@
+#pragma once
+// Комнаты: любой примитив (куб/призма, конус, шар, тор) становится полым одним параметром (Entity::room, толщина стены wall).
+//
+// Геометрия:   снаружи — оболочка примитива, внутри — полость (тот же примитив, уменьшенный на толщину стены).
+// Сшивка:      комнаты со stitch=true, чьи внешние объёмы пересекаются, образуют группу. Для группы считается
+//              тело = (объединение внешних объёмов) − (объединение полостей). Стена одной комнаты, пересекающая полость
+//              другой, вырезается — получается проход ровно по форме пересечения.
+// Зоны света:  полость комнаты (или группы сшитых комнат) — отдельная зона. Снаружи зона 0. Свет и солнце действуют
+//              только внутри своей зоны, поэтому свет не проходит сквозь стены ни внутрь, ни наружу (см. Renderer).
+// Коллизии:    стены — набор треугольников в мировых координатах + сетка для быстрого поиска (см. Physics).
+#include "Scene.hpp"
+#include "Mesh.hpp"
+#include "Csg.hpp"
+#include "Gjk.hpp"
+#include <chrono>
+#include <unordered_map>
+#include <map>
+
+struct RoomBucket {            // часть геометрии комнаты с одним материалом: (комната, снаружи/внутри, слот) в одной зоне
+    int ent = 0, kind = 0, slot = 0, zone = 0;   // kind: 0 = наружная поверхность, 1 = внутренняя
+    std::vector<float> v;                        // вершины в МИРОВЫХ координатах: pos(3) normal(3) uv(2)
+    glm::vec3 lo{1e30f}, hi{-1e30f};
+};
+struct RoomTri { glm::vec3 p[3]; glm::vec3 n; int ent; };
+struct RoomInfo {              // полость комнаты — для проверки «точка внутри»
+    int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
+};
+struct RoomData {
+    uint64_t version = 0;
+    std::vector<RoomBucket> buckets; std::vector<RoomTri> tris; std::vector<RoomInfo> rooms; int zones = 0;
+    float cell = 2.f; std::unordered_map<long long, std::vector<int>> grid;
+
+    static long long key(int x, int y, int z) { return ((long long)(x + 4096) << 40) ^ ((long long)(y + 4096) << 20) ^ (long long)(z + 4096); }
+    void query(glm::vec3 lo, glm::vec3 hi, std::vector<int>& out) const {   // треугольники, чьи ячейки сетки пересекают коробку
+        out.clear(); if (tris.empty()) return;
+        int x0 = (int)std::floor(lo.x / cell), x1 = (int)std::floor(hi.x / cell), y0 = (int)std::floor(lo.y / cell), y1 = (int)std::floor(hi.y / cell), z0 = (int)std::floor(lo.z / cell), z1 = (int)std::floor(hi.z / cell);
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) { auto it = grid.find(key(x, y, z)); if (it != grid.end()) out.insert(out.end(), it->second.begin(), it->second.end()); }
+        std::sort(out.begin(), out.end()); out.erase(std::unique(out.begin(), out.end()), out.end());
+    }
+    static bool inside(const RoomInfo& r, glm::vec3 p) {   // точка p внутри полости комнаты?
+        const Entity& e = r.cav; glm::vec3 sc = glm::max(glm::abs(e.scale), glm::vec3(1e-4f)); glm::vec3 u = (glm::transpose(r.R) * (p - r.center)) / sc;
+        if (e.mesh == "sphere") return glm::dot(u, u) <= 0.25f;
+        if (e.mesh == "torus") return std::hypot(std::hypot(u.x, u.z) - r.ringR, u.y) <= r.tubeR;
+        if (std::abs(u.y) > 0.5f) return false;
+        float a = e.mesh == "cone" ? 0.5f * (0.5f - u.y) : 0.5f;                  // конус: допустимый «апофем» уменьшается к вершине
+        for (auto& f : r.facets) if (u.x * f.x + u.z * f.y > a) return false;
+        return true;
+    }
+    int zoneAt(glm::vec3 p) const {                        // 0 = снаружи; иначе зона самой маленькой полости, содержащей точку
+        int z = 0; float best = 1e30f;
+        for (auto& r : rooms) if (r.volume < best && inside(r, p)) { best = r.volume; z = r.zone; }
+        return z;
+    }
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+inline Entity innerEntityOf(const Entity& e) {              // полость = тот же примитив, уменьшенный на толщину стены
+    Entity i = e; i.room = false; i.faces = Faces{}; i.innerFaces = Faces{}; float w = std::max(0.02f, e.wall);
+    if (e.mesh == "torus") {
+        float r = 0.5f * std::max(0.05f, std::min(0.95f, e.inner)), R = 0.5f - r, sav = (std::abs(e.scale.x) + std::abs(e.scale.y) + std::abs(e.scale.z)) / 3.f;
+        float r2 = std::max(0.025f, r - w / std::max(sav, 1e-3f)); i.ringR = R; i.inner = 2.f * r2;
+    } else i.scale = glm::max(glm::abs(e.scale) - glm::vec3(2.f * w), glm::vec3(0.02f));
+    return i;
+}
+
+namespace roomsdetail {
+inline Shape shapeFor(const Entity& e, const glm::mat4& W, float margin) {
+    Shape sh; sh.md = &getMesh(e); sh.c = glm::vec3(W[3]); sh.R = glm::mat3(W);
+    sh.s = glm::max(glm::abs(e.scale), glm::vec3(1e-4f)) + glm::vec3(2.f * margin); sh.bound = sh.md->bound * std::max(sh.s.x, std::max(sh.s.y, sh.s.z)); return sh;
+}
+inline bool overlap(const Shape& a, const Shape& b) {
+    if (glm::length(a.c - b.c) > a.bound + b.bound) return false;
+    gjk::Simplex sx; return gjk::run(a, b, sx) && sx.n == 4;
+}
+struct DSU { std::vector<int> p; explicit DSU(int n) : p(n) { for (int i = 0; i < n; i++) p[i] = i; } int f(int x) { return p[x] == x ? x : p[x] = f(p[x]); } void u(int a, int b) { p[f(a)] = f(b); } };
+
+// Поверхность примитива в мировых координатах как набор треугольников с тегами; обход выровнен по нормалям (наружу)
+inline csg::Solid surface(const Entity& src, const glm::mat4& W, int tag0) {
+    const MeshData& m = getMesh(src); csg::Solid out; glm::mat4 M = W * glm::scale(glm::mat4(1), glm::abs(src.scale)); glm::mat3 NM = glm::transpose(glm::inverse(glm::mat3(M)));
+    for (size_t i = 0; i + 23 < m.v.size(); i += 24) {
+        int vi = (int)(i / 8), slot = 0; for (int s = 0; s < 6; s++) if (vi >= m.first[s] && vi < m.first[s] + m.count[s]) slot = s;
+        csg::Poly p; p.tag = tag0 + slot; glm::dvec3 nsum(0);
+        for (int k = 0; k < 3; k++) {
+            const float* f = &m.v[i + k * 8]; csg::Vtx v; glm::vec4 w = M * glm::vec4(f[0], f[1], f[2], 1.f);
+            glm::vec3 n = glm::normalize(NM * glm::vec3(f[3], f[4], f[5])); v.p = csg::V3(w.x, w.y, w.z); v.n = csg::V3(n.x, n.y, n.z); v.uv = csg::V2(f[6], f[7]); nsum += v.n; p.v.push_back(v);
+        }
+        glm::dvec3 g = glm::cross(p.v[1].p - p.v[0].p, p.v[2].p - p.v[0].p); if (glm::length(g) < 1e-10) continue;   // вырожденный треугольник
+        if (glm::dot(g, nsum) < 0) std::swap(p.v[1], p.v[2]);                                                      // обход должен смотреть наружу
+        p.makePlane(); out.push_back(p);
+    }
+    return out;
+}
+}
+
+inline uint64_t roomSignature(Scene& s) {
+    uint64_t h = 1469598103934665603ull; auto mix = [&](const void* p, size_t n) { const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } };
+    std::vector<int> ids; for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
+    std::sort(ids.begin(), ids.end());
+    for (int id : ids) {
+        const Entity& e = s.ents[id]; glm::mat4 W = s.world(e);
+        mix(&id, sizeof id); mix(e.mesh.data(), e.mesh.size()); mix(&e.sides, sizeof e.sides); mix(&e.rings, sizeof e.rings); mix(&e.inner, sizeof e.inner);
+        mix(&e.smooth, sizeof e.smooth); mix(&e.wall, sizeof e.wall); mix(&e.stitch, sizeof e.stitch); mix(&e.body, sizeof e.body); mix(&e.scale, sizeof e.scale); mix(&W, sizeof W);
+    }
+    return h;
+}
+
+inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
+    using namespace roomsdetail;
+    auto rd = std::make_shared<RoomData>(); static uint64_t ver = 0; rd->version = ++ver;
+    std::vector<int> ids; for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
+    std::sort(ids.begin(), ids.end()); int n = (int)ids.size(); if (n == 0) return rd;
+    std::vector<glm::mat4> W(n); std::vector<Entity> cav(n);
+    for (int i = 0; i < n; i++) { W[i] = s.world(s.ents[ids[i]]); cav[i] = innerEntityOf(s.ents[ids[i]]); }
+
+    // группы сшивки (по пересечению внешних объёмов) и зоны света (по пересечению полостей)
+    DSU csgG(n), zoneG(n);
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+        const Entity &a = s.ents[ids[i]], &b = s.ents[ids[j]]; if (!a.stitch || !b.stitch) continue;
+        if (overlap(shapeFor(a, W[i], 0.f), shapeFor(b, W[j], 0.f))) csgG.u(i, j);
+        if (overlap(shapeFor(cav[i], W[i], 0.02f), shapeFor(cav[j], W[j], 0.02f))) zoneG.u(i, j);
+    }
+    std::map<int, int> zoneId; rd->zones = 0;
+    for (int i = 0; i < n; i++) { int r = zoneG.f(i); if (!zoneId.count(r)) zoneId[r] = ++rd->zones; }
+    for (int i = 0; i < n; i++) {
+        RoomInfo ri; ri.ent = ids[i]; ri.zone = zoneId[zoneG.f(i)]; ri.cav = cav[i]; ri.R = glm::mat3(W[i]); ri.center = glm::vec3(W[i][3]);
+        glm::vec3 sc = glm::abs(cav[i].scale); ri.volume = sc.x * sc.y * sc.z;
+        int N = std::max(3, std::min(64, cav[i].sides)); const float PI = 3.14159265358979f;
+        for (int k = 0; k < N; k++) { float ph = 2 * PI * k / N; ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph))); }
+        if (cav[i].mesh == "torus") { ri.tubeR = 0.5f * std::max(0.05f, std::min(0.95f, cav[i].inner)); ri.ringR = cav[i].ringR > 0 ? cav[i].ringR : 0.5f - ri.tubeR; }
+        rd->rooms.push_back(ri);
+    }
+
+    // геометрия каждой группы
+    std::map<int, std::vector<int>> groups; for (int i = 0; i < n; i++) groups[csgG.f(i)].push_back(i);
+    csg::Solid all;
+    for (auto& [root, mem] : groups) {
+        auto outerOf = [&](int i) { return surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
+        auto innerOf = [&](int i) { return surface(cav[i], W[i], ids[i] * 16 + 8); };
+        if (mem.size() == 1) {   // одна комната: наружная поверхность + перевёрнутая внутренняя
+            csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]); for (auto& p : in) p.flip();
+            all.insert(all.end(), o.begin(), o.end()); all.insert(all.end(), in.begin(), in.end());
+        } else {                 // сшивка: тело = (объединение внешних) − (объединение полостей)
+            csg::Solid A = outerOf(mem[0]), B = innerOf(mem[0]);
+            for (size_t k = 1; k < mem.size(); k++) { A = csg::unite(A, outerOf(mem[k])); B = csg::unite(B, innerOf(mem[k])); }
+            csg::Solid S = csg::subtract(A, B); all.insert(all.end(), S.begin(), S.end());
+        }
+    }
+
+    // треугольники -> корзины по (комната, поверхность, слот, зона) + коллизионные треугольники
+    std::map<std::tuple<int, int, int, int>, size_t> bidx;
+    for (auto& p : all) for (size_t i = 1; i + 1 < p.v.size(); i++) {
+        const csg::Vtx* tv[3] = {&p.v[0], &p.v[i], &p.v[i + 1]};
+        glm::dvec3 g = glm::cross(tv[1]->p - tv[0]->p, tv[2]->p - tv[0]->p); double area2 = glm::length(g); if (area2 < 1e-9) continue;
+        int ent = p.tag >> 4, kind = (p.tag >> 3) & 1, slot = p.tag & 7; glm::dvec3 gn = g / area2;
+        glm::vec3 cen = glm::vec3((tv[0]->p + tv[1]->p + tv[2]->p) / 3.0);
+        int zone = rd->zoneAt(cen + glm::vec3(gn) * 0.03f);                  // зона = воздух перед поверхностью
+        auto kk = std::make_tuple(ent, kind, slot, zone); auto it = bidx.find(kk);
+        if (it == bidx.end()) { it = bidx.emplace(kk, rd->buckets.size()).first; RoomBucket b; b.ent = ent; b.kind = kind; b.slot = slot; b.zone = zone; rd->buckets.push_back(b); }
+        RoomBucket& b = rd->buckets[it->second];
+        for (int k = 0; k < 3; k++) {
+            glm::vec3 pos = glm::vec3(tv[k]->p); glm::vec3 nn = glm::vec3(tv[k]->n);
+            if (glm::dot(nn, glm::vec3(gn)) < 0) nn = -nn;                       // нормали согласуем с обходом (после булевых операций)
+            b.v.insert(b.v.end(), {pos.x, pos.y, pos.z, nn.x, nn.y, nn.z, (float)tv[k]->uv.x, (float)tv[k]->uv.y});
+            b.lo = glm::min(b.lo, pos); b.hi = glm::max(b.hi, pos);
+        }
+        const Entity* ee = s.get(ent);
+        if (ee && ee->body) { RoomTri t; for (int k = 0; k < 3; k++) t.p[k] = glm::vec3(tv[k]->p); t.n = glm::vec3(gn); t.ent = ent; rd->tris.push_back(t); }
+    }
+    // сетка для поиска треугольников
+    for (int i = 0; i < (int)rd->tris.size(); i++) {
+        glm::vec3 lo = glm::min(rd->tris[i].p[0], glm::min(rd->tris[i].p[1], rd->tris[i].p[2])), hi = glm::max(rd->tris[i].p[0], glm::max(rd->tris[i].p[1], rd->tris[i].p[2]));
+        int x0 = (int)std::floor(lo.x / rd->cell), x1 = (int)std::floor(hi.x / rd->cell), y0 = (int)std::floor(lo.y / rd->cell), y1 = (int)std::floor(hi.y / rd->cell), z0 = (int)std::floor(lo.z / rd->cell), z1 = (int)std::floor(hi.z / rd->cell);
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) rd->grid[RoomData::key(x, y, z)].push_back(i);
+    }
+    return rd;
+}
+
+// Пересобирает комнаты, если они изменились (по хэшу). throttle: в редакторе при перетаскивании не чаще раза в 250 мс.
+inline void ensureRooms(Scene& s, bool throttle = false) {
+    uint64_t sig = roomSignature(s);
+    static const uint64_t emptySig = 1469598103934665603ull;
+    if (sig == s.roomSig && (s.rooms || sig == emptySig)) return;
+    if (sig == emptySig) { s.rooms.reset(); s.roomSig = sig; return; }
+    static std::chrono::steady_clock::time_point last{};
+    auto now = std::chrono::steady_clock::now();
+    if (throttle && s.rooms && now - last < std::chrono::milliseconds(250)) return;
+    s.rooms = buildRooms(s); s.roomSig = sig; last = std::chrono::steady_clock::now();
+}

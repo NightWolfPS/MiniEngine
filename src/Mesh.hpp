@@ -52,7 +52,9 @@ inline MeshData buildMesh(const Entity& e) {
 
     if (e.mesh == "sphere") {
         B.flat = !e.smooth;
-        auto P = [&](int i, int j) { float th = PI * i / M, ph = 2 * PI * j / N; return glm::vec3(0.5f * std::sin(th) * std::sin(ph), 0.5f * std::cos(th), 0.5f * std::sin(th) * std::cos(ph)); };
+        auto P = [&](int i, int j) {   // полюса и шов считаются точно (индексы по модулю): сетка замкнута без микро-щелей
+            if (i <= 0) return glm::vec3(0, 0.5f, 0); if (i >= M) return glm::vec3(0, -0.5f, 0);
+            float th = PI * i / M, ph = 2 * PI * (j % N) / N; return glm::vec3(0.5f * std::sin(th) * std::sin(ph), 0.5f * std::cos(th), 0.5f * std::sin(th) * std::cos(ph)); };
         auto V = [&](int i, int j, float uOff = 0) { glm::vec3 p = P(i, j); return Vtx{p, glm::normalize(p), {(j + uOff) / (float)N, i / (float)M}}; };
         for (int i = 0; i < M; i++) for (int j = 0; j < N; j++) {
             if (i == 0) B.tri(0, V(0, j, 0.5f), V(1, j), V(1, j + 1));
@@ -62,9 +64,9 @@ inline MeshData buildMesh(const Entity& e) {
         m.ellipsoid = true; m.wU[0] = glm::vec3(PI / 2, 0, PI / 2); m.wV[0] = glm::vec3(0, PI / 2, 0);
     }
     else if (e.mesh == "torus") {
-        float r = 0.5f * std::max(0.05f, std::min(0.95f, e.inner)), R = 0.5f - r;
+        float r = 0.5f * std::max(0.05f, std::min(0.95f, e.inner)), R = e.ringR > 0 ? e.ringR : 0.5f - r;
         auto P = [&](int i, int j, glm::vec3& n) {
-            float u = 2 * PI * i / N, v = 2 * PI * j / M;
+            float u = 2 * PI * (i % N) / N, v = 2 * PI * (j % M) / M;
             n = glm::vec3(std::cos(v) * std::sin(u), std::sin(v), std::cos(v) * std::cos(u));
             return glm::vec3((R + r * std::cos(v)) * std::sin(u), r * std::sin(v), (R + r * std::cos(v)) * std::cos(u));
         };
@@ -80,7 +82,7 @@ inline MeshData buildMesh(const Entity& e) {
         auto Pb = [&](float ph) { return glm::vec3(rc * std::sin(ph), -0.5f, rc * std::cos(ph)); };
         auto Nrm = [&](float ph) { return glm::normalize(glm::vec3(std::sin(ph), rc, std::cos(ph))); };
         for (int f = 0; f < N; f++) {
-            float pc = 2 * PI * f / N, a = pc - PI / N, b = pc + PI / N;
+            float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
             if (e.smooth) B.tri(0, Vtx{apex, Nrm(pc), {(f + 0.5f) / N, 0}}, Vtx{Pb(a), Nrm(a), {f / (float)N, 1}}, Vtx{Pb(b), Nrm(b), {(f + 1) / (float)N, 1}});
             else B.tri(0, Vtx{apex, {}, {0.5f, 0}}, Vtx{Pb(a), {}, {0, 1}}, Vtx{Pb(b), {}, {1, 1}});
             B.tri(3, Vtx{glm::vec3(0, -0.5f, 0), {0, -1, 0}, {0.5f, 0.5f}}, Vtx{Pb(a), {0, -1, 0}, {Pb(a).x + 0.5f, 0.5f - Pb(a).z}}, Vtx{Pb(b), {0, -1, 0}, {Pb(b).x + 0.5f, 0.5f - Pb(b).z}});
@@ -93,7 +95,7 @@ inline MeshData buildMesh(const Entity& e) {
         auto P = [&](float ph, float y) { return glm::vec3(rc * std::sin(ph), y, rc * std::cos(ph)); };
         auto Nrm = [&](float ph) { return glm::vec3(std::sin(ph), 0, std::cos(ph)); };
         for (int f = 0; f < N; f++) {
-            float pc = 2 * PI * f / N, a = pc - PI / N, b = pc + PI / N;
+            float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
             float ua = e.smooth ? f / (float)N : 0.f, ub = e.smooth ? (f + 1) / (float)N : 1.f;
             Vtx at{P(a, .5f), Nrm(a), {ua, 0}}, bt{P(b, .5f), Nrm(b), {ub, 0}}, bb{P(b, -.5f), Nrm(b), {ub, 1}}, ab{P(a, -.5f), Nrm(a), {ua, 1}};
             B.tri(0, at, bt, bb); B.tri(0, at, bb, ab);
@@ -136,7 +138,7 @@ inline MeshData buildMesh(const Entity& e) {
 inline const MeshData& getMesh(const Entity& e) {
     static std::map<std::string, MeshData> cache;
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
-    char key[128]; std::snprintf(key, sizeof key, "%s|%d|%d|%.3f|%d", e.mesh.c_str(), N, M, e.inner, (int)e.smooth);
+    char key[160]; std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f", e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
     auto it = cache.find(key);
     if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
     return it->second;

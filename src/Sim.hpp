@@ -63,6 +63,7 @@ LF(l_spawn_light) {   // x,y,z, r,g,b, intensity, range -> id
     e.intensity = (float)luaL_optnumber(L, 7, 1); e.range = (float)luaL_optnumber(L, 8, 12); e.shadow = false;   // лампы из Lua (вспышки) без теней
     lua_pushinteger(L, e.id); return 1;
 }
+LF(l_set_room) { if (auto* e = E_(L, 1)) { e->room = lua_toboolean(L, 2); e->wall = (float)luaL_optnumber(L, 3, e->wall); if (e->room) e->body = true; } return 0; }   // id, вкл/выкл, толщина стены
 LF(l_set_light) { if (auto* e = E_(L, 1)) { e->intensity = (float)luaL_checknumber(L, 2); if (lua_gettop(L) >= 3) e->range = (float)luaL_checknumber(L, 3); } return 0; }
 LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
 LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
@@ -111,7 +112,7 @@ inline void Sim::start() {
     envs.clear(); started.clear();
     S = this; L = luaL_newstate(); luaL_openlibs(L);
     static const luaL_Reg fns[] = {
-        {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
+        {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
         {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
         {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
