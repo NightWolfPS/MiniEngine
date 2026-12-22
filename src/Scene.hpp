@@ -228,10 +228,14 @@ struct Scene {
     static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%g,%g,%g", v.x, v.y, v.z); return b; }
     static glm::vec3 v3(const std::string& s) { glm::vec3 r(0); std::sscanf(s.c_str(), "%f,%f,%f", &r.x, &r.y, &r.z); return r; }
 
-    void save(const std::string& path) {
-        std::ofstream f(path);
+    std::string serialize() const {
+        std::ostringstream f;
         f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\n";
-        for (auto& [k, e] : ents) {
+        std::vector<int> ids; ids.reserve(ents.size());
+        for (const auto& item : ents) ids.push_back(item.first);
+        std::sort(ids.begin(), ids.end());
+        for (int k : ids) {
+            const Entity& e = ents.at(k);
             f << "e id=" << e.id << " parent=" << e.parent << " owner=" << e.owner << " name=" << tok(e.name) << " type=" << tok(e.type)
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
@@ -256,6 +260,11 @@ struct Scene {
                 }
             }
         }
+        return f.str();
+    }
+    void save(const std::string& path) const {
+        std::ofstream f(path);
+        f << serialize();
     }
     bool load(const std::string& path) {
         std::string data; if (!vfs::read(path, data)) return false;   // с диска или из архива внутри exe
