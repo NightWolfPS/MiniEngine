@@ -796,11 +796,11 @@ int main(int argc, char** argv) {
                 history.pending = true;
             }
             history.lastChange = nowTime;
-            history.baseline = edit;
             history.baselineState = currentState;
         } else if (history.pending && nowTime - history.lastChange >= 0.35) {
             pushUndo(history.pendingBefore);
             history.pending = false;
+            history.baseline = edit;
         }
         history.lastProbe = nowTime;
     };
