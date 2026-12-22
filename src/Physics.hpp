@@ -26,6 +26,9 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 
 #include <glm/gtc/quaternion.hpp>
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
 #include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
 #include <cmath>
