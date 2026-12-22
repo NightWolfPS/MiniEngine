@@ -24,7 +24,7 @@ struct RoomBucket {            // часть геометрии комнаты �
 };
 struct RoomTri { glm::vec3 p[3]; glm::vec3 n; int ent; };
 struct RoomInfo {              // полость комнаты — для проверки «точка внутри»
-    int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
+    int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0, bound = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
 };
 struct RoomData {
     uint64_t version = 0;
@@ -51,7 +51,12 @@ struct RoomData {
     }
     int zoneAt(glm::vec3 p) const {                        // 0 = снаружи; иначе зона самой маленькой полости, содержащей точку
         int z = 0; float best = 1e30f;
-        for (auto& r : rooms) if (r.volume < best && inside(r, p)) { best = r.volume; z = r.zone; }
+        for (const auto& r : rooms) {
+            if (r.volume >= best) continue;
+            const glm::vec3 delta = p - r.center;
+            if (glm::dot(delta, delta) > r.bound * r.bound) continue;
+            if (inside(r, p)) { best = r.volume; z = r.zone; }
+        }
         return z;
     }
 };
@@ -155,6 +160,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     for (int i = 0; i < n; i++) {
         RoomInfo ri; ri.ent = ids[i]; ri.zone = zoneId[zoneG.f(i)]; ri.cav = cav[i]; ri.R = glm::mat3(W[i]); ri.center = glm::vec3(W[i][3]);
         glm::vec3 sc = glm::abs(cav[i].scale); ri.volume = sc.x * sc.y * sc.z;
+        ri.bound = shapeFor(cav[i], W[i], 0.f).bound;
         int N = std::max(3, std::min(64, cav[i].sides)); const float PI = 3.14159265358979f;
         for (int k = 0; k < N; k++) { float ph = 2 * PI * k / N; ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph))); }
         if (cav[i].mesh == "torus") { ri.tubeR = 0.5f * std::max(0.05f, std::min(0.95f, cav[i].inner)); ri.ringR = cav[i].ringR > 0 ? cav[i].ringR : 0.5f - ri.tubeR; }
