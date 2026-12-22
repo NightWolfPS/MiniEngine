@@ -44,6 +44,7 @@ struct Entity {
     std::vector<std::vector<Layer>> surfaceFaces;     // индивидуальные материалы полигональных поверхностей меша
     // Geometry produced by Boolean operations; vertex layout: pos(3), normal(3), uv(2).
     std::vector<float> geometry;
+    std::vector<int> geometrySurface;                 // surface id per triangle for custom geometry
     std::array<int, 6> geometryFirst{0, 0, 0, 0, 0, 0};
     std::array<int, 6> geometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
@@ -254,6 +255,15 @@ struct Scene {
                 f << "g id=" << e.id << " slots=";
                 for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.geometryFirst[i] << "," << e.geometryCount[i]; }
                 f << "\n";
+                if (!e.geometrySurface.empty()) {
+                    constexpr size_t SURFACE_CHUNK = 192;
+                    for (size_t offset = 0; offset < e.geometrySurface.size(); offset += SURFACE_CHUNK) {
+                        const size_t end = std::min(e.geometrySurface.size(), offset + SURFACE_CHUNK);
+                        f << "gs id=" << e.id << " offset=" << offset << " data=";
+                        for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.geometrySurface[i]; }
+                        f << "\\n";
+                    }
+                }
                 constexpr size_t CHUNK = 192;
                 for (size_t offset = 0; offset < e.geometry.size(); offset += CHUNK) {
                     const size_t end = std::min(e.geometry.size(), offset + CHUNK);
@@ -316,6 +326,24 @@ struct Scene {
                 if (e && index < 1000000u && !layers.empty()) {
                     if (e->surfaceFaces.size() <= index) e->surfaceFaces.resize(index + 1);
                     e->surfaceFaces[index] = parseLayers(layers);
+                }
+            }
+            else if (t == "gs") {
+                int id = -1; size_t offset = 0; std::string values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id);
+                if (e && !values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() <= 10000000u) {
+                        if (e->geometrySurface.size() < offset + parts.size()) e->geometrySurface.resize(offset + parts.size());
+                        for (size_t i = 0; i < parts.size(); ++i) e->geometrySurface[offset + i] = std::stoi(parts[i]);
+                    }
                 }
             }
             else if (t == "g") {
