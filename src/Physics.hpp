@@ -91,7 +91,7 @@ class PhysicsWorld {
     std::unordered_map<int, glm::vec3> lastRotation;
     std::unordered_map<int, glm::vec3> lastScale;
     std::unordered_map<int, glm::vec3> lastVelocity;
-    JPH::BodyID roomBody;
+    std::unordered_map<int, JPH::BodyID> roomBodies;
     uint64_t roomVersion = 0;
     bool ready = false;
 
@@ -216,38 +216,43 @@ class PhysicsWorld {
     }
 
     void rebuildRooms() {
+        auto& bi = system->GetBodyInterface();
         if (!ready || !scene.rooms) {
-            if (roomBody.IsInvalid()) return;
-            auto& bi = system->GetBodyInterface();
-            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody); roomBody = JPH::BodyID();
+            for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
+            roomBodies.clear();
             roomVersion = 0;
             return;
         }
-        if (roomVersion == scene.rooms->version && !roomBody.IsInvalid()) return;
-        if (!roomBody.IsInvalid()) {
-            auto& bi = system->GetBodyInterface();
-            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody); roomBody = JPH::BodyID();
+        if (roomVersion == scene.rooms->version && !roomBodies.empty()) return;
+        for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
+        roomBodies.clear();
+
+        std::unordered_map<int, std::vector<const RoomTri*>> byEntity;
+        for (const RoomTri& tri : scene.rooms->tris) byEntity[tri.ent].push_back(&tri);
+        for (const auto& [entityId, roomTris] : byEntity) {
+            JPH::VertexList vertices;
+            JPH::IndexedTriangleList triangles;
+            vertices.reserve(roomTris.size() * 3);
+            triangles.reserve(roomTris.size());
+            for (const RoomTri* tri : roomTris) {
+                const JPH::uint base = static_cast<JPH::uint>(vertices.size());
+                for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri->p[k]));
+                triangles.emplace_back(base, base + 1, base + 2);
+            }
+            if (triangles.empty()) continue;
+            JPH::MeshShapeSettings shapeSettings(std::move(vertices), std::move(triangles));
+            auto shape = shapeSettings.Create();
+            if (shape.HasError()) continue;
+            JPH::BodyCreationSettings settings(shape.Get(), JPH::RVec3::sZero(),
+                JPH::Quat::sIdentity(), JPH::EMotionType::Static, LAYER_STATIC);
+            settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(entityId)) + 1;
+            settings.mFriction = 0.8f;
+            settings.mRestitution = 0.0f;
+            settings.mEnhancedInternalEdgeRemoval = true;
+            JPH::BodyID bodyId = bi.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+            if (!bodyId.IsInvalid()) roomBodies.emplace(entityId, bodyId);
         }
-        JPH::VertexList vertices;
-        JPH::IndexedTriangleList triangles;
-        vertices.reserve(scene.rooms->tris.size() * 3);
-        triangles.reserve(scene.rooms->tris.size());
-        for (const RoomTri& tri : scene.rooms->tris) {
-            const JPH::uint base = static_cast<JPH::uint>(vertices.size());
-            for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri.p[k]));
-            triangles.emplace_back(base, base + 1, base + 2);
-        }
-        if (triangles.empty()) { roomVersion = scene.rooms->version; return; }
-        JPH::MeshShapeSettings shapeSettings(std::move(vertices), std::move(triangles));
-        auto shape = shapeSettings.Create();
-        if (shape.HasError()) return;
-        JPH::BodyCreationSettings settings(shape.Get(), JPH::RVec3::sZero(),
-            JPH::Quat::sIdentity(), JPH::EMotionType::Static, LAYER_STATIC);
-        settings.mFriction = 0.8f;
-        settings.mRestitution = 0.0f;
-        settings.mEnhancedInternalEdgeRemoval = true;
-        roomBody = system->GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
-        if (!roomBody.IsInvalid()) roomVersion = scene.rooms->version;
+        roomVersion = scene.rooms->version;
     }
 
 public:
@@ -281,10 +286,10 @@ public:
             bi.DestroyBody(bodyId);
         }
         bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear();
-        if (!roomBody.IsInvalid()) {
-            bi.RemoveBody(roomBody); bi.DestroyBody(roomBody);
-            roomBody = JPH::BodyID();
+        for (auto& [entityId, bodyId] : roomBodies) {
+            bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
         }
+        roomBodies.clear();
         roomVersion = 0;
         jobs.reset(); tempAllocator.reset(); system.reset();
         ready = false;
@@ -392,11 +397,16 @@ public:
         if (!ready) return -1;
         JPH::RRayCast ray(jrvec(origin), jvec(direction * maxDistance));
         JPH::RayCastResult hit;
-        JPH::BodyFilter filter;
-        if (ignoreEntity >= 0) {
-            auto it = bodies.find(ignoreEntity);
-            if (it != bodies.end()) filter = JPH::IgnoreSingleBodyFilter(it->second);
-        }
+        class IgnoreFilter final : public JPH::BodyFilter {
+            const JPH::BodyID* ignored;
+        public:
+            explicit IgnoreFilter(const JPH::BodyID* id) : ignored(id) {}
+            bool ShouldCollide(const JPH::BodyID& id) const override { return !ignored || id != *ignored; }
+        };
+        const JPH::BodyID* ignored = nullptr;
+        auto ignoredIt = bodies.find(ignoreEntity);
+        if (ignoreEntity >= 0 && ignoredIt != bodies.end()) ignored = &ignoredIt->second;
+        IgnoreFilter filter(ignored);
         if (!system->GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter)) return -1;
         const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID);
         if (data == 0) return -1;
