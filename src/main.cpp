@@ -743,6 +743,87 @@ int main(int argc, char** argv) {
 
     if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
     else if (proj.fullscreen) setFullscreen(true);
+    struct SceneHistory {
+        std::vector<Scene> undo, redo;
+        Scene baseline, pendingBefore;
+        std::string baselineState;
+        bool pending = false;
+        double lastChange = 0.0, lastProbe = 0.0;
+    } history;
+    auto sceneState = [&]() {
+        return std::to_string(edit.next) + "\n" + edit.serialize();
+    };
+    auto resetHistory = [&]() {
+        history.undo.clear(); history.redo.clear(); history.pending = false;
+        history.baseline = edit; history.baselineState = sceneState();
+        history.lastChange = history.lastProbe = glfwGetTime();
+    };
+    auto pushUndo = [&](const Scene& snapshot) {
+        constexpr size_t HISTORY_LIMIT = 64;
+        if (history.undo.size() >= HISTORY_LIMIT) history.undo.erase(history.undo.begin());
+        history.undo.push_back(snapshot);
+        history.redo.clear();
+    };
+    auto captureHistory = [&]() {
+        const double nowTime = glfwGetTime();
+        const std::string currentState = sceneState();
+        if (currentState != history.baselineState) {
+            if (!history.pending) {
+                history.pendingBefore = history.baseline;
+                history.pending = true;
+            }
+            history.lastChange = nowTime;
+            history.baseline = edit;
+            history.baselineState = currentState;
+        } else if (history.pending && nowTime - history.lastChange >= 0.35) {
+            pushUndo(history.pendingBefore);
+            history.pending = false;
+        }
+        history.lastProbe = nowTime;
+    };
+    auto flushHistory = [&]() {
+        captureHistory();
+        if (history.pending) {
+            pushUndo(history.pendingBefore);
+            history.pending = false;
+        }
+    };
+    auto restoreHistorySelection = [&]() {
+        for (auto it = selectedEntities.begin(); it != selectedEntities.end();) {
+            if (!edit.get(*it)) it = selectedEntities.erase(it);
+            else ++it;
+        }
+        if (!edit.get(sel)) sel = selectedEntities.empty() ? -1 : *selectedEntities.begin();
+        if (sel >= 0) selectedEntities.insert(sel);
+        gizmoDragging = false;
+        gizmoDragAxis = -1;
+        gizmoSnapshot.clear();
+    };
+    auto undoScene = [&]() {
+        flushHistory();
+        if (history.undo.empty()) { setStatus("Nothing to undo."); return; }
+        history.redo.push_back(edit);
+        edit = std::move(history.undo.back());
+        history.undo.pop_back();
+        restoreHistorySelection();
+        history.baseline = edit; history.baselineState = sceneState();
+        history.pending = false; history.lastProbe = glfwGetTime();
+        setStatus("Undo");
+    };
+    auto redoScene = [&]() {
+        flushHistory();
+        if (history.redo.empty()) { setStatus("Nothing to redo."); return; }
+        if (history.undo.size() >= 64) history.undo.erase(history.undo.begin());
+        history.undo.push_back(edit);
+        edit = std::move(history.redo.back());
+        history.redo.pop_back();
+        restoreHistorySelection();
+        history.baseline = edit; history.baselineState = sceneState();
+        history.pending = false; history.lastProbe = glfwGetTime();
+        setStatus("Redo");
+    };
+    resetHistory();
+
     if (mode == "play") startSingle(scenePath);
     else if (mode == "client") startJoin(hostName);
     else if (mode == "game") { if (screens.count(proj.mainMenu)) menu = proj.mainMenu; else startSingle(scenePath); }
@@ -765,6 +846,7 @@ int main(int argc, char** argv) {
     };
     std::vector<GizmoSnapshot> gizmoSnapshot;
     auto last = std::chrono::steady_clock::now(); float acc = 0;
+    bool prevUndoKey = false, prevRedoKey = false;
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
@@ -782,6 +864,15 @@ int main(int argc, char** argv) {
             else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
         }
         const bool editing = editorMode && !playing && !preview;
+        const bool ctrlDown = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
+        const bool shiftDown = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
+        const bool undoDown = editing && ctrlDown && key(GLFW_KEY_Z) && !shiftDown;
+        const bool redoDown = editing && ctrlDown && (key(GLFW_KEY_Y) || (key(GLFW_KEY_Z) && shiftDown));
+        if (editing && !io.WantCaptureKeyboard) {
+            if (undoDown && !prevUndoKey) undoScene();
+            else if (redoDown && !prevRedoKey) redoScene();
+        }
+        prevUndoKey = undoDown; prevRedoKey = redoDown;
         const bool keyW = key(GLFW_KEY_W), keyE = key(GLFW_KEY_E), keyR = key(GLFW_KEY_R);
         if (editing && !io.WantCaptureKeyboard && !camDrag) {
             if (keyW && !prevW) { gizmoMode = GizmoMode::Move; gizmoDragging = false; }
@@ -866,7 +957,7 @@ int main(int argc, char** argv) {
             const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
             const bool leftPressed = leftDown && !leftMousePrev;
             leftMousePrev = leftDown;
-            if (!leftDown && gizmoDragging) { gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear(); }
+            if (!leftDown && gizmoDragging) { captureHistory(); gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear(); }
             if (gizmoDragging && leftDown && gizmoDragAxis >= 0) {
                 const glm::vec2 mouseNow((float)mx, (float)my);
                 const glm::vec2 mouseDelta = mouseNow - gizmoMouseStart;
@@ -1054,6 +1145,8 @@ int main(int argc, char** argv) {
 
                 ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Hierarchy");
+                if (ImGui::Button("Undo  (Ctrl+Z)")) undoScene();
+                ImGui::SameLine(); if (ImGui::Button("Redo  (Ctrl+Y)")) redoScene();
                 if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
@@ -1335,8 +1428,9 @@ int main(int argc, char** argv) {
             if (!fs::exists(path)) blankScene().save(path);
             toOpen = path;
         }
-        if (!toOpen.empty() && toOpen != curPath) openScene(toOpen);
+        if (!toOpen.empty() && toOpen != curPath) { openScene(toOpen); resetHistory(); }
         else if (!toOpen.empty()) refresh();
+        if (editing && glfwGetTime() - history.lastProbe >= 0.10) captureHistory();
         glfwSwapBuffers(win);
     }
     nhost.close(); ncl.close();
