@@ -208,7 +208,7 @@ struct Scene {
         std::string r;
         for (size_t i = 0; i < L.size(); i++) {
             auto& l = L[i]; char b[256];
-            std::snprintf(b, sizeof b, "|%g,%g,%g|%g,%g|%g,%g|%g|%d|%d", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world);
+            std::snprintf(b, sizeof b, "|%.9g,%.9g,%.9g|%.9g,%.9g|%.9g,%.9g|%.9g|%d|%d", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world);
             if (i) r += ';'; r += enc(l.tex) + b;
         }
         return r;
@@ -226,7 +226,7 @@ struct Scene {
 
     static std::string tok(std::string s) { if (s.empty()) return "-"; for (auto& c : s) if (c == ' ') c = '_'; return s; }
     static std::string untok(const std::string& s) { return s == "-" ? "" : s; }
-    static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%g,%g,%g", v.x, v.y, v.z); return b; }
+    static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%.9g,%.9g,%.9g", v.x, v.y, v.z); return b; }
     static glm::vec3 v3(const std::string& s) { glm::vec3 r(0); std::sscanf(s.c_str(), "%f,%f,%f", &r.x, &r.y, &r.z); return r; }
 
     std::string serialize() const {
