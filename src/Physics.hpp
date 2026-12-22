@@ -13,6 +13,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -87,6 +88,7 @@ class PhysicsWorld {
     std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
     std::unique_ptr<JPH::JobSystemThreadPool> jobs;
     std::unordered_map<int, JPH::BodyID> bodies;
+    std::unordered_map<int, std::unique_ptr<JPH::CharacterVirtual>> characters;
     std::unordered_map<int, glm::vec3> lastPosition;
     std::unordered_map<int, glm::vec3> lastRotation;
     std::unordered_map<int, glm::vec3> lastScale;
@@ -180,12 +182,20 @@ class PhysicsWorld {
     }
 
     void destroyBody(int id) {
+        // CharacterVirtual owns its optional inner body and removes/destroys it in its destructor.
+        auto characterIt = characters.find(id);
+        if (characterIt != characters.end()) {
+            characters.erase(characterIt);
+            bodies.erase(id);
+        }
+
         auto it = bodies.find(id);
-        if (it == bodies.end() || !system) return;
-        JPH::BodyInterface& bi = system->GetBodyInterface();
-        bi.RemoveBody(it->second);
-        bi.DestroyBody(it->second);
-        bodies.erase(it);
+        if (it != bodies.end() && system) {
+            JPH::BodyInterface& bi = system->GetBodyInterface();
+            bi.RemoveBody(it->second);
+            bi.DestroyBody(it->second);
+            bodies.erase(it);
+        }
         lastPosition.erase(id);
         lastRotation.erase(id);
         lastScale.erase(id);
@@ -202,6 +212,42 @@ class PhysicsWorld {
         const bool dynamic = e.dynamic;
         auto shape = makeShape(e, !dynamic);
         if (!shape) return false;
+
+        // Player-owned dynamic entities use Jolt's virtual character controller.
+        // It performs swept collision resolution/sliding and pushes dynamic bodies
+        // through contact impulses instead of behaving like a very heavy rigid body.
+        if (dynamic && e.owner >= 0) {
+            JPH::CharacterVirtualSettings characterSettings;
+            characterSettings.mShape = shape;
+            characterSettings.mInnerBodyShape = shape; // keeps raycasts and trigger queries aware of the player
+            characterSettings.mInnerBodyLayer = LAYER_MOVING;
+            characterSettings.mMass = std::clamp(e.mass, 1.f, 20.f);
+            characterSettings.mMaxStrength = 500.f;
+            characterSettings.mMaxSlopeAngle = JPH::DegreesToRadians(50.f);
+            characterSettings.mEnhancedInternalEdgeRemoval = true;
+            characterSettings.mPredictiveContactDistance = 0.12f;
+            characterSettings.mCharacterPadding = 0.02f;
+
+            const JPH::uint64 userData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
+            auto character = std::make_unique<JPH::CharacterVirtual>(
+                &characterSettings, jrvec(e.pos), rotation(e), userData, system.get());
+            const JPH::BodyID innerBody = character->GetInnerBodyID();
+            if (innerBody.IsInvalid()) return false;
+            // The proxy is query-visible (raycasts/triggers) but must not apply a second
+            // rigid-body push; CharacterVirtual handles dynamic-body impulses itself.
+            system->GetBodyInterface().SetIsSensor(innerBody, true);
+
+            bodies[e.id] = innerBody;
+            characters[e.id] = std::move(character);
+            lastPosition[e.id] = e.pos;
+            lastRotation[e.id] = e.rot;
+            lastScale[e.id] = e.scale;
+            lastVelocity[e.id] = e.vel;
+            lastMass[e.id] = e.mass;
+            lastLockRot[e.id] = e.lockrot;
+            lastShapeKey[e.id] = shapeKey(e);
+            return true;
+        }
 
         JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
             dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
@@ -304,9 +350,11 @@ public:
         if (!ready) return;
         auto& bi = system->GetBodyInterface();
         for (auto& [entityId, bodyId] : bodies) {
+            if (characters.count(entityId)) continue; // owned by CharacterVirtual
             bi.RemoveBody(bodyId);
             bi.DestroyBody(bodyId);
         }
+        characters.clear(); // destroys each virtual character's inner body
         bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear(); lastMass.clear(); lastLockRot.clear(); lastShapeKey.clear();
         for (auto& [entityId, bodyId] : roomBodies) {
             bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
@@ -336,9 +384,16 @@ public:
             lastRotation[e.id] != e.rot || lastScale[e.id] != e.scale;
         if (!changed) return;
         if (lastScale[e.id] != e.scale) { createBody(e); return; }
-        system->GetBodyInterface().SetPositionAndRotationWhenChanged(
-            it->second, jrvec(e.pos), rotation(e),
-            e.dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+
+        auto characterIt = characters.find(e.id);
+        if (characterIt != characters.end()) {
+            characterIt->second->SetPosition(jrvec(e.pos));
+            characterIt->second->SetRotation(rotation(e));
+        } else {
+            system->GetBodyInterface().SetPositionAndRotationWhenChanged(
+                it->second, jrvec(e.pos), rotation(e),
+                e.dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        }
         lastPosition[e.id] = e.pos;
         lastRotation[e.id] = e.rot;
     }
@@ -357,18 +412,29 @@ public:
             e.mass = std::clamp(std::isfinite(e.mass) ? e.mass : 1.f, 1e-4f, 1e6f);
             auto it = bodies.find(id);
             if (force || it == bodies.end()) { createBody(e); continue; }
-            const bool changedShape = lastScale[id] != e.scale ||
+            const bool wantsCharacter = e.dynamic && e.owner >= 0;
+            const bool isCharacter = characters.count(id) != 0;
+            bool changedShape = lastScale[id] != e.scale ||
                 lastMass[id] != e.mass || lastLockRot[id] != e.lockrot || lastShapeKey[id] != shapeKey(e) ||
-                (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
+                (wantsCharacter != isCharacter);
+            if (!isCharacter)
+                changedShape = changedShape ||
+                    (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
             if (changedShape) { createBody(e); continue; }
-            if (!e.dynamic) setTransform(e);
-            else {
+
+            if (!e.dynamic) {
+                setTransform(e);
+            } else {
                 if (lastPosition[id] != e.pos || lastRotation[id] != e.rot) {
                     // Script-authored transform wins when it differs from the last physics result.
                     setTransform(e);
                 }
                 if (lastVelocity[id] != e.vel) {
-                    system->GetBodyInterface().SetLinearVelocity(it->second, jvec(e.vel));
+                    auto characterIt = characters.find(id);
+                    if (characterIt != characters.end())
+                        characterIt->second->SetLinearVelocity(jvec(e.vel));
+                    else
+                        system->GetBodyInterface().SetLinearVelocity(it->second, jvec(e.vel));
                     lastVelocity[id] = e.vel;
                 }
             }
@@ -383,7 +449,48 @@ public:
         const float stepDt = std::clamp(dt, 1.f / 1000.f, 1.f / 15.f);
         system->Update(stepDt, 1, tempAllocator.get(), jobs.get());
         auto& bi = system->GetBodyInterface();
+
+        // Virtual characters are updated after rigid bodies so they can push dynamic
+        // objects using contact impulses while retaining deterministic character motion.
+        const JPH::Vec3 gravity(0.f, -20.f, 0.f);
+        const auto broadPhaseFilter = system->GetDefaultBroadPhaseLayerFilter(LAYER_MOVING);
+        const auto objectLayerFilter = system->GetDefaultLayerFilter(LAYER_MOVING);
+        const JPH::BodyFilter bodyFilter;
+        const JPH::ShapeFilter shapeFilter;
+        const JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        for (auto& [id, character] : characters) {
+            Entity* e = scene.get(id);
+            if (!e || !e->dynamic) continue;
+
+            glm::vec3 velocity = e->vel;
+            if (character->IsSupported() && velocity.y <= 0.f) {
+                const glm::vec3 groundVelocity = gvec(character->GetGroundVelocity());
+                velocity += groundVelocity;
+                velocity.y = groundVelocity.y;
+            } else {
+                velocity.y += gravity.GetY() * stepDt;
+            }
+
+            character->SetLinearVelocity(jvec(velocity));
+            character->ExtendedUpdate(stepDt, gravity, characterUpdateSettings,
+                broadPhaseFilter, objectLayerFilter, bodyFilter, shapeFilter, *tempAllocator);
+
+            const JPH::RVec3 p = character->GetPosition();
+            e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
+            e->vel = gvec(character->GetLinearVelocity());
+            e->grounded = character->IsSupported();
+
+            lastPosition[id] = e->pos;
+            lastRotation[id] = e->rot;
+            lastScale[id] = e->scale;
+            lastVelocity[id] = e->vel;
+            lastMass[id] = e->mass;
+            lastLockRot[id] = e->lockrot;
+            lastShapeKey[id] = shapeKey(*e);
+        }
+
         for (auto& [id, bodyId] : bodies) {
+            if (characters.count(id)) continue;
             Entity* e = scene.get(id);
             if (!e || !e->dynamic) continue;
             JPH::RVec3 p; JPH::Quat q;
