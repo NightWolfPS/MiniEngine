@@ -308,7 +308,7 @@ inline void Sim::triggers() {
     }
     for (int t : trig) for (int b : bodies) {
         Entity* T = scene.get(t); Entity* B = scene.get(b); if (!T || !B) continue;
-        glm::vec3 n; float dp; uint64_t key = triggerKey(t, b);
+        uint64_t key = triggerKey(t, b);
         const glm::vec3 triggerCenter = glm::vec3(scene.world(*T)[3]);
         bool in = phys.overlapsBox(triggerCenter, glm::abs(T->scale) * 0.5f,
                                    T->rot, t, b);
