@@ -28,6 +28,8 @@ struct RoomInfo {              // полость комнаты — для пр�
 struct RoomData {
     uint64_t version = 0;
     std::vector<RoomBucket> buckets; std::vector<RoomTri> tris; std::vector<RoomInfo> rooms; int zones = 0;
+    // Неизменившиеся группы CSG переживают пересборку RoomData без повторных boolean-операций.
+    std::unordered_map<uint64_t, std::shared_ptr<const csg::Solid>> csgGroups;
     float cell = 2.f; std::unordered_map<long long, std::vector<int>> grid;
 
     static long long key(int x, int y, int z) { return ((long long)(x + 4096) << 40) ^ ((long long)(y + 4096) << 20) ^ (long long)(z + 4096); }
@@ -153,25 +155,57 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         rd->rooms.push_back(ri);
     }
 
-    // геометрия каждой группы
+    // Геометрия каждой группы. Ключ зависит от состава группы и всех данных,
+    // влияющих на CSG. При движении одной комнаты пересчитывается только её группа.
     std::map<int, std::vector<int>> groups; for (int i = 0; i < n; i++) groups[csgG.f(i)].push_back(i);
-    csg::Solid all;
+    const auto previousRooms = s.rooms;
+    auto groupSignature = [&](const std::vector<int>& mem) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void* p, size_t bytes) {
+            const auto* b = static_cast<const unsigned char*>(p);
+            for (size_t k = 0; k < bytes; ++k) { h ^= b[k]; h *= 1099511628211ull; }
+        };
+        for (int i : mem) {
+            const Entity& e = s.ents[ids[i]];
+            mix(&ids[i], sizeof(ids[i]));
+            mix(e.mesh.data(), e.mesh.size());
+            mix(&e.sides, sizeof(e.sides)); mix(&e.rings, sizeof(e.rings));
+            mix(&e.inner, sizeof(e.inner)); mix(&e.smooth, sizeof(e.smooth));
+            mix(&e.wall, sizeof(e.wall)); mix(&e.scale, sizeof(e.scale));
+            mix(&W[i], sizeof(W[i]));
+        }
+        return h;
+    };
+    std::vector<std::shared_ptr<const csg::Solid>> allGroups;
+    allGroups.reserve(groups.size());
     for (auto& [root, mem] : groups) {
+        const uint64_t key = groupSignature(mem);
+        auto cached = previousRooms ? previousRooms->csgGroups.find(key) : decltype(previousRooms->csgGroups.find(key)){};
+        if (previousRooms && cached != previousRooms->csgGroups.end()) {
+            rd->csgGroups.emplace(key, cached->second);
+            allGroups.push_back(cached->second);
+            continue;
+        }
+
         auto outerOf = [&](int i) { return surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
         auto innerOf = [&](int i) { return surface(cav[i], W[i], ids[i] * 16 + 8); };
+        csg::Solid result;
         if (mem.size() == 1) {   // одна комната: наружная поверхность + перевёрнутая внутренняя
             csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]); for (auto& p : in) p.flip();
-            all.insert(all.end(), o.begin(), o.end()); all.insert(all.end(), in.begin(), in.end());
+            result.insert(result.end(), o.begin(), o.end()); result.insert(result.end(), in.begin(), in.end());
         } else {                 // сшивка: тело = (объединение внешних) − (объединение полостей)
             csg::Solid A = outerOf(mem[0]), B = innerOf(mem[0]);
             for (size_t k = 1; k < mem.size(); k++) { A = csg::unite(A, outerOf(mem[k])); B = csg::unite(B, innerOf(mem[k])); }
-            csg::Solid S = csg::subtract(A, B); all.insert(all.end(), S.begin(), S.end());
+            result = csg::subtract(A, B);
         }
+        auto shared = std::make_shared<const csg::Solid>(std::move(result));
+        rd->csgGroups.emplace(key, shared);
+        allGroups.push_back(std::move(shared));
     }
 
     // треугольники -> корзины по (комната, поверхность, слот, зона) + коллизионные треугольники
     std::map<std::tuple<int, int, int, int>, size_t> bidx;
-    for (auto& p : all) for (size_t i = 1; i + 1 < p.v.size(); i++) {
+    for (const auto& group : allGroups) for (const auto& p : *group) for (size_t i = 1; i + 1 < p.v.size(); i++) {
         const csg::Vtx* tv[3] = {&p.v[0], &p.v[i], &p.v[i + 1]};
         glm::dvec3 g = glm::cross(tv[1]->p - tv[0]->p, tv[2]->p - tv[0]->p); double area2 = glm::length(g); if (area2 < 1e-9) continue;
         int ent = p.tag >> 4, kind = (p.tag >> 3) & 1, slot = p.tag & 7; glm::dvec3 gn = g / area2;
