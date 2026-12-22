@@ -252,7 +252,7 @@ class PhysicsWorld {
             return true;
         }
 
-        JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
+        JPH::BodyCreationSettings settings(shape.GetPtr(), jrvec(e.pos), rotation(e),
             dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
             dynamic ? LAYER_MOVING : LAYER_STATIC);
         settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
