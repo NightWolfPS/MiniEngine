@@ -554,6 +554,14 @@ int main(int argc, char** argv) {
 
     glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
     double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false, leftMousePrev = false; int ignoreLook = 2;
+    // Манипулятор перемещения редактора (W): работает с верхним уровнем выбранной группы.
+    bool gizmoDragging = false;
+    int gizmoDragAxis = -1;
+    glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f}, gizmoAxisScreen{0.f};
+    glm::vec2 gizmoMouseStart{0.f};
+    float gizmoWorldPerPixel = 0.f;
+    struct GizmoSnapshot { int id; glm::vec3 localPos; glm::mat4 parentWorld; };
+    std::vector<GizmoSnapshot> gizmoSnapshot;
     auto last = std::chrono::steady_clock::now(); float acc = 0;
 
     while (!glfwWindowShouldClose(win)) {
@@ -572,6 +580,12 @@ int main(int argc, char** argv) {
             else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
         }
         const bool editing = editorMode && !playing && !preview;
+        if (editing && !io.WantCaptureKeyboard && !camDrag) {
+            // W зарезервирован под Move только когда камера не захвачена ПКМ.
+            if (key(GLFW_KEY_W) && !key(GLFW_KEY_LEFT_CONTROL) && !key(GLFW_KEY_RIGHT_CONTROL)) {
+                // Режим перемещения уже активен; клавиша оставлена как явный shortcut.
+            }
+        }
 
         bool wantCapture = false;
         if (editing) {
@@ -649,8 +663,81 @@ int main(int argc, char** argv) {
             const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
             const bool leftPressed = leftDown && !leftMousePrev;
             leftMousePrev = leftDown;
+            if (!leftDown && gizmoDragging) { gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear(); }
+            if (gizmoDragging && leftDown && gizmoDragAxis >= 0) {
+                const glm::vec2 mouseNow((float)mx, (float)my);
+                const float along = glm::dot(mouseNow - gizmoMouseStart, glm::vec2(gizmoAxisScreen));
+                const glm::vec3 worldDelta = gizmoAxis * (along * gizmoWorldPerPixel);
+                for (const auto& snap : gizmoSnapshot) {
+                    Entity* entity = edit.get(snap.id);
+                    if (!entity) continue;
+                    const glm::vec3 localDelta = glm::vec3(glm::inverse(snap.parentWorld) * glm::vec4(worldDelta, 0.f));
+                    entity->pos = snap.localPos + localDelta;
+                }
+            }
             if (leftPressed && !io.WantCaptureMouse && !camDrag && W > 0 && H > 0) {
-                const float sx = (float)W / std::max(io.DisplaySize.x, 1.f);
+                // Проверяем попадание по осям Move до обычного ray-picking.
+                std::vector<int> roots;
+                for (int id : selectedEntities) {
+                    const Entity* e = edit.get(id); if (!e) continue;
+                    bool hasSelectedAncestor = false;
+                    int parent = e->parent;
+                    while (parent >= 0) {
+                        if (selectedEntities.count(parent)) { hasSelectedAncestor = true; break; }
+                        const Entity* p = edit.get(parent); if (!p) break; parent = p->parent;
+                    }
+                    if (!hasSelectedAncestor) roots.push_back(id);
+                }
+                if (!roots.empty()) {
+                    gizmoPivot = glm::vec3(0.f);
+                    for (int id : roots) gizmoPivot += glm::vec3(edit.worldNoAlloc(*edit.get(id))[3]);
+                    gizmoPivot /= (float)roots.size();
+                    auto projectPoint = [&](const glm::vec3& p, glm::vec2& out) {
+                        glm::vec4 clip = proj3 * view3 * glm::vec4(p, 1.f);
+                        if (clip.w <= 1e-5f) return false;
+                        glm::vec3 ndc = glm::vec3(clip) / clip.w;
+                        if (ndc.z < -1.f || ndc.z > 1.f) return false;
+                        out = glm::vec2((ndc.x * 0.5f + 0.5f) * io.DisplaySize.x,
+                                        (1.f - (ndc.y * 0.5f + 0.5f)) * io.DisplaySize.y);
+                        return true;
+                    };
+                    glm::vec2 center;
+                    if (projectPoint(gizmoPivot, center)) {
+                        const float depth = glm::length(gizmoPivot - eye);
+                        gizmoWorldPerPixel = (2.f * depth * std::tan(glm::radians(35.f))) /
+                                             (float)std::max(H, 1);
+                        const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
+                        float best = 11.f; int bestAxis = -1; glm::vec2 bestDir(0.f);
+                        for (int a = 0; a < 3; ++a) {
+                            glm::vec2 end;
+                            if (!projectPoint(gizmoPivot + axes[a] * gizmoWorldPerPixel * 86.f, end)) continue;
+                            glm::vec2 d = end - center; float len2 = glm::dot(d,d);
+                            if (len2 < 1.f) continue;
+                            float t = glm::clamp(glm::dot(glm::vec2((float)mx,(float)my)-center,d)/len2,0.f,1.f);
+                            float dist = glm::length(glm::vec2((float)mx,(float)my)-(center+d*t));
+                            if (dist < best) { best = dist; bestAxis = a; bestDir = glm::normalize(d); }
+                        }
+                        if (bestAxis >= 0) {
+                            gizmoDragging = true; gizmoDragAxis = bestAxis;
+                            gizmoAxis = axes[bestAxis]; gizmoAxisScreen = glm::vec3(bestDir, 0.f);
+                            gizmoMouseStart = glm::vec2((float)mx,(float)my);
+                            gizmoSnapshot.clear();
+                            for (int id : roots) {
+                                Entity* e = edit.get(id); if (!e) continue;
+                                glm::mat4 parentWorld(1.f);
+                                if (e->parent >= 0) {
+                                    const Entity* parent = edit.get(e->parent);
+                                    if (parent) parentWorld = edit.worldNoAlloc(*parent);
+                                }
+                                gizmoSnapshot.push_back({id, e->pos, parentWorld});
+                            }
+                        }
+                    }
+                }
+                if (gizmoDragging) {
+                    leftMousePrev = leftDown;
+                } else {
+                    const float sx = (float)W / std::max(io.DisplaySize.x, 1.f);
                 const float sy = (float)H / std::max(io.DisplaySize.y, 1.f);
                 const float nx = (float)(mx * sx) / (float)W * 2.f - 1.f;
                 const float ny = 1.f - (float)(my * sy) / (float)H * 2.f;
@@ -676,6 +763,7 @@ int main(int argc, char** argv) {
                 } else if (!ctrl) {
                     selectedEntities.clear();
                     sel = -1;
+                }
                 }
             }
             for (auto it = selectedEntities.begin(); it != selectedEntities.end();) {
@@ -741,6 +829,7 @@ int main(int argc, char** argv) {
                 ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
                 ImGui::Separator();
                 ImGui::Text("Selection: %d object(s)", (int)selectedEntities.size());
+                ImGui::TextDisabled("Move gizmo: drag X / Y / Z axis in viewport");
                 if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
                 ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
@@ -927,6 +1016,45 @@ int main(int argc, char** argv) {
                     ImGui::SameLine(); if (ImGui::Button("Delete screen")) { std::error_code ec; fs::remove("ui/" + curUI + ".ui", ec); screens.erase(curUI); curUI.clear(); selEl = -1; }
                 }
                 ImGui::End();
+            }
+            if (editing && !selectedEntities.empty()) {
+                std::vector<int> roots;
+                for (int id : selectedEntities) {
+                    const Entity* e = edit.get(id); if (!e) continue;
+                    bool nested = false; int parent = e->parent;
+                    while (parent >= 0) {
+                        if (selectedEntities.count(parent)) { nested = true; break; }
+                        const Entity* p = edit.get(parent); if (!p) break; parent = p->parent;
+                    }
+                    if (!nested) roots.push_back(id);
+                }
+                if (!roots.empty()) {
+                    glm::vec3 pivot(0.f);
+                    for (int id : roots) pivot += glm::vec3(edit.worldNoAlloc(*edit.get(id))[3]);
+                    pivot /= (float)roots.size();
+                    glm::vec4 clip = proj3 * view3 * glm::vec4(pivot, 1.f);
+                    if (clip.w > 1e-5f) {
+                        glm::vec3 ndc = glm::vec3(clip) / clip.w;
+                        if (ndc.z >= -1.f && ndc.z <= 1.f) {
+                            ImVec2 center((ndc.x * 0.5f + 0.5f) * io.DisplaySize.x,
+                                          (1.f - (ndc.y * 0.5f + 0.5f)) * io.DisplaySize.y);
+                            float depth = glm::length(pivot - eye);
+                            float worldLen = (2.f * depth * std::tan(glm::radians(35.f)) / (float)std::max(H,1)) * 86.f;
+                            const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
+                            const ImU32 colors[3] = {IM_COL32(235,75,65,255), IM_COL32(80,220,105,255), IM_COL32(75,145,255,255)};
+                            ImDrawList* fg = ImGui::GetForegroundDrawList();
+                            for (int a=0;a<3;a++) {
+                                glm::vec4 ep = proj3 * view3 * glm::vec4(pivot + axes[a]*worldLen, 1.f);
+                                if (ep.w <= 1e-5f) continue;
+                                glm::vec3 en = glm::vec3(ep) / ep.w;
+                                ImVec2 end((en.x*0.5f+0.5f)*io.DisplaySize.x, (1.f-(en.y*0.5f+0.5f))*io.DisplaySize.y);
+                                fg->AddLine(center, end, colors[a], gizmoDragging && gizmoDragAxis==a ? 5.f : 3.f);
+                                fg->AddCircleFilled(end, 5.f, colors[a]);
+                            }
+                            fg->AddCircleFilled(center, 4.f, IM_COL32(255,255,255,230));
+                        }
+                    }
+                }
             }
             ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         } else { ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData()); }
