@@ -340,8 +340,27 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         rd->groupTriangles.emplace(group.key, shared);
     }
 
-    // треугольники -> корзины по (комната, поверхность, слот, зона) + коллизионные треугольники
-    std::map<std::tuple<int, int, int, int>, size_t> bidx;
+    // треугольники -> корзины по (комната, поверхность, слот, зона) + коллизионные треугольники.
+    // Для поиска корзины используем hash map вместо дерева std::map: на больших мешах
+    // это убирает логарифмический поиск для каждого треугольника.
+    struct BucketKey {
+        int ent, kind, slot, zone;
+        bool operator==(const BucketKey& other) const noexcept {
+            return ent == other.ent && kind == other.kind &&
+                   slot == other.slot && zone == other.zone;
+        }
+    };
+    struct BucketKeyHash {
+        size_t operator()(const BucketKey& key) const noexcept {
+            size_t h = std::hash<int>{}(key.ent);
+            auto combine = [&](int value) {
+                h ^= std::hash<int>{}(value) + (size_t)0x9e3779b9 + (h << 6) + (h >> 2);
+            };
+            combine(key.kind); combine(key.slot); combine(key.zone);
+            return h;
+        }
+    };
+    std::unordered_map<BucketKey, size_t, BucketKeyHash> bidx;
     for (const CachedGroup& group : allGroups) {
         const auto found = rd->groupTriangles.find(group.key);
         if (found == rd->groupTriangles.end()) continue;
@@ -350,7 +369,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             const glm::dvec3& gn = tri.geometricNormal;
             const glm::vec3 cen = glm::vec3((tri.p[0] + tri.p[1] + tri.p[2]) / 3.0);
             const int zone = rd->zoneAt(cen + glm::vec3(gn) * 0.03f);       // зона = воздух перед поверхностью
-            const auto kk = std::make_tuple(ent, kind, slot, zone);
+            const BucketKey kk{ent, kind, slot, zone};
             auto it = bidx.find(kk);
             if (it == bidx.end()) {
                 it = bidx.emplace(kk, rd->buckets.size()).first;
