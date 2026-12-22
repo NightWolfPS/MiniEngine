@@ -307,7 +307,10 @@ class PhysicsWorld {
             triangles.reserve(roomTris.size());
             for (const RoomTri* tri : roomTris) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
-                for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri->p[k]));
+                for (int k = 0; k < 3; ++k) {
+                    const glm::vec3& p = tri->p[k];
+                    vertices.emplace_back(p.x, p.y, p.z);
+                }
                 triangles.emplace_back(base, base + 1, base + 2);
             }
             if (triangles.empty()) continue;
