@@ -62,7 +62,14 @@ static int loadLuaFile(lua_State* L, const std::string& path) {
 
 #define LF(n) static int n(lua_State* L)
 static Entity* E_(lua_State* L, int i) { return S->scene.get((int)luaL_checkinteger(L, i)); }
-static glm::vec3 V_(lua_State* L, int i) { return {(float)luaL_checknumber(L, i), (float)luaL_checknumber(L, i + 1), (float)luaL_checknumber(L, i + 2)}; }
+static glm::vec3 V_(lua_State* L, int i) {
+    glm::vec3 value{(float)luaL_checknumber(L, i),
+                    (float)luaL_checknumber(L, i + 1),
+                    (float)luaL_checknumber(L, i + 2)};
+    if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
+        luaL_error(L, "vector components must be finite numbers");
+    return value;
+}
 static int pushV(lua_State* L, glm::vec3 v) { lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z); return 3; }
 
 LF(l_spawn)   { auto& e = S->scene.add(luaL_checkstring(L, 1)); defaultShape(e, luaL_checkstring(L, 2)); e.pos = V_(L, 3); lua_pushinteger(L, e.id); return 1; }   // mesh: cube | sphere | cone | torus | none
@@ -72,11 +79,27 @@ LF(l_set_shape) {   // id, sides, rings, inner, smooth — параметры ф
 }
 LF(l_spawn_light) {   // x,y,z, r,g,b, intensity, range -> id
     auto& e = S->scene.add("Light"); e.type = "light"; e.mesh = "none"; e.pos = V_(L, 1); e.color = V_(L, 4);
-    e.intensity = (float)luaL_optnumber(L, 7, 1); e.range = (float)luaL_optnumber(L, 8, 12); e.shadow = false;   // лампы из Lua (вспышки) без теней
+    float intensity = (float)luaL_optnumber(L, 7, 1);
+    float range = (float)luaL_optnumber(L, 8, 12);
+    e.intensity = std::isfinite(intensity) ? std::clamp(intensity, 0.f, 100.f) : 1.f;
+    e.range = std::isfinite(range) ? std::clamp(range, 0.1f, 10000.f) : 12.f;
+    e.shadow = false;   // лампы из Lua (вспышки) без теней
     lua_pushinteger(L, e.id); return 1;
 }
 LF(l_set_room) { if (auto* e = E_(L, 1)) { e->room = lua_toboolean(L, 2); e->wall = (float)luaL_optnumber(L, 3, e->wall); if (e->room) e->body = true; } return 0; }   // id, вкл/выкл, толщина стены
-LF(l_set_light) { if (auto* e = E_(L, 1)) { e->intensity = (float)luaL_checknumber(L, 2); if (lua_gettop(L) >= 3) e->range = (float)luaL_checknumber(L, 3); } return 0; }
+LF(l_set_light) {
+    if (auto* e = E_(L, 1)) {
+        float intensity = (float)luaL_checknumber(L, 2);
+        if (!std::isfinite(intensity)) return luaL_error(L, "light intensity must be finite");
+        e->intensity = std::clamp(intensity, 0.f, 100.f);
+        if (lua_gettop(L) >= 3) {
+            float range = (float)luaL_checknumber(L, 3);
+            if (!std::isfinite(range)) return luaL_error(L, "light range must be finite");
+            e->range = std::clamp(range, 0.1f, 10000.f);
+        }
+    }
+    return 0;
+}
 LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
 LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
 LF(l_get_name) { auto* e = E_(L, 1); lua_pushstring(L, e ? e->name.c_str() : ""); return 1; }
@@ -96,7 +119,7 @@ LF(l_set_body) {
         e->body = lua_toboolean(L, 2);
         e->dynamic = lua_toboolean(L, 3);
         float mass = (float)luaL_optnumber(L, 4, 1);
-        e->mass = (std::isfinite(mass) && mass > 1e-4f) ? mass : 1.f;
+        e->mass = std::isfinite(mass) ? std::clamp(mass, 1e-4f, 1e6f) : 1.f;
         if (lua_gettop(L) >= 5) e->lockrot = lua_toboolean(L, 5);
     }
     return 0;
@@ -134,10 +157,20 @@ LF(l_input) {
     return 1;
 }
 LF(l_raycast) {  // ox,oy,oz, dx,dy,dz, maxdist, ignoreId -> id, hx,hy,hz
-    glm::vec3 o = V_(L, 1), d = V_(L, 4); float t;
-    int id = S->phys.raycast(o, glm::normalize(d), (float)luaL_checknumber(L, 7), (int)luaL_optinteger(L, 8, -1), t);
+    glm::vec3 origin = V_(L, 1), direction = V_(L, 4);
+    float maxDistance = (float)luaL_checknumber(L, 7);
+    const float length2 = glm::dot(direction, direction);
+    if (!std::isfinite(maxDistance) || maxDistance <= 0.f ||
+        !std::isfinite(length2) || length2 <= 1e-12f)
+        return 0;
+    direction /= std::sqrt(length2);
+    float hitDistance = 0.f;
+    int id = S->phys.raycast(origin, direction, maxDistance,
+                             (int)luaL_optinteger(L, 8, -1), hitDistance);
     if (id < 0) return 0;
-    lua_pushinteger(L, id); pushV(L, o + glm::normalize(d) * t); return 4;
+    lua_pushinteger(L, id);
+    pushV(L, origin + direction * hitDistance);
+    return 4;
 }
 
 inline void Sim::start() {

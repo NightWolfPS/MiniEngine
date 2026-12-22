@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
+#include <type_traits>
+#include <utility>
 #include <unordered_set>
 #include "Scene.hpp"
 
@@ -96,7 +98,11 @@ inline bool readSnapshot(Scene& scene, Buf& b) {
     const uint8_t isolation = b.get<uint8_t>();
     next.roomAmbient = b.get<float>();
     const uint16_t count = b.get<uint16_t>();
-    if (!b.ok || count > 4096 || shadows > 1 || isolation > 1) return false;
+    if (!b.ok || shadows > 1 || isolation > 1 ||
+        !finiteVec3(next.ambient) || !std::isfinite(next.sun) ||
+        !std::isfinite(next.sunYaw) || !std::isfinite(next.sunPitch) ||
+        !std::isfinite(next.shadowDist) || !std::isfinite(next.roomAmbient))
+        return false;
     next.shadows = shadows != 0;
     next.lightIsolation = isolation != 0;
 
@@ -138,9 +144,7 @@ inline bool readSnapshot(Scene& scene, Buf& b) {
             !finiteVec3(e.color) || !finiteVec3(e.innerColor) ||
             !std::isfinite(e.inner) || !std::isfinite(e.intensity) ||
             !std::isfinite(e.range) || !std::isfinite(e.wall) ||
-            !std::isfinite(next.sun) || !std::isfinite(next.sunYaw) ||
-            !std::isfinite(next.sunPitch) || !std::isfinite(next.shadowDist) ||
-            !std::isfinite(next.roomAmbient) || !finiteVec3(next.ambient))
+            e.sides < 3 || e.rings < 2)
             return false;
 
         e.smooth = smooth != 0;

@@ -354,7 +354,10 @@ int main(int argc, char** argv) {
         std::string msg; bool ok = packer::buildGame(proj, vfs::selfPath(), outDir, msg);
         std::printf("%s%s\n", ok ? "" : "ERROR: ", msg.c_str()); return ok ? 0 : 1;
     }
-    enet_initialize();
+    if (enet_initialize() != 0) {
+        std::fprintf(stderr, "Cannot initialize ENet\n");
+        return 1;
+    }
     if (mode == "server") return runServer(scenePath);
 
     glfwInit();

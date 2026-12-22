@@ -87,8 +87,8 @@ struct Physics {
         for (int id : ids) {
             Entity& e = s.ents[id];
             e.grounded = false;
-            if (e.dynamic && (!std::isfinite(e.mass) || e.mass <= 1e-4f))
-                e.mass = 1.f;
+            if (e.dynamic)
+                e.mass = std::isfinite(e.mass) ? std::clamp(e.mass, 1e-4f, 1e6f) : 1.f;
             if (!e.dynamic) continue;
             e.vel += gravity * dt;
             e.pos += e.vel * dt;
