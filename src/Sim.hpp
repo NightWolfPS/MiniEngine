@@ -127,6 +127,11 @@ LF(l_subtract) {
     if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
         return luaL_error(L, "engine.subtract: target has a zero or invalid scale");
     const glm::mat4 toTarget = glm::inverse(targetTransform);
+    const glm::mat4 cutterInTarget = toTarget * S->scene.world(*cutter) *
+        glm::scale(glm::mat4(1.f), cutter->scale);
+    const float cutterDeterminant = glm::determinant(cutterInTarget);
+    if (!std::isfinite(cutterDeterminant) || cutterDeterminant < 1e-8f)
+        return luaL_error(L, "engine.subtract: cutter has a zero, invalid, or mirrored transform");
 
     csg::Solid a, b;
     if (!makeEntitySolid(S->scene, *target, toTarget, a) ||
