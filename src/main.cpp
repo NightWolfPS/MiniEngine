@@ -557,7 +557,8 @@ int main(int argc, char** argv) {
     // Манипулятор перемещения редактора (W): работает с верхним уровнем выбранной группы.
     bool gizmoDragging = false;
     int gizmoDragAxis = -1;
-    glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f}, gizmoAxisScreen{0.f};
+    glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f};
+    glm::vec2 gizmoAxisScreen{0.f};
     glm::vec2 gizmoMouseStart{0.f};
     float gizmoWorldPerPixel = 0.f;
     struct GizmoSnapshot { int id; glm::vec3 localPos; glm::mat4 parentWorld; };
@@ -580,12 +581,6 @@ int main(int argc, char** argv) {
             else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
         }
         const bool editing = editorMode && !playing && !preview;
-        if (editing && !io.WantCaptureKeyboard && !camDrag) {
-            // W зарезервирован под Move только когда камера не захвачена ПКМ.
-            if (key(GLFW_KEY_W) && !key(GLFW_KEY_LEFT_CONTROL) && !key(GLFW_KEY_RIGHT_CONTROL)) {
-                // Режим перемещения уже активен; клавиша оставлена как явный shortcut.
-            }
-        }
 
         bool wantCapture = false;
         if (editing) {
@@ -705,7 +700,7 @@ int main(int argc, char** argv) {
                     if (projectPoint(gizmoPivot, center)) {
                         const float depth = glm::length(gizmoPivot - eye);
                         gizmoWorldPerPixel = (2.f * depth * std::tan(glm::radians(35.f))) /
-                                             (float)std::max(H, 1);
+                                             std::max(io.DisplaySize.y, 1.f);
                         const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
                         float best = 11.f; int bestAxis = -1; glm::vec2 bestDir(0.f);
                         for (int a = 0; a < 3; ++a) {
@@ -719,7 +714,7 @@ int main(int argc, char** argv) {
                         }
                         if (bestAxis >= 0) {
                             gizmoDragging = true; gizmoDragAxis = bestAxis;
-                            gizmoAxis = axes[bestAxis]; gizmoAxisScreen = glm::vec3(bestDir, 0.f);
+                            gizmoAxis = axes[bestAxis]; gizmoAxisScreen = bestDir;
                             gizmoMouseStart = glm::vec2((float)mx,(float)my);
                             gizmoSnapshot.clear();
                             for (int id : roots) {
@@ -1039,7 +1034,7 @@ int main(int argc, char** argv) {
                             ImVec2 center((ndc.x * 0.5f + 0.5f) * io.DisplaySize.x,
                                           (1.f - (ndc.y * 0.5f + 0.5f)) * io.DisplaySize.y);
                             float depth = glm::length(pivot - eye);
-                            float worldLen = (2.f * depth * std::tan(glm::radians(35.f)) / (float)std::max(H,1)) * 86.f;
+                            float worldLen = (2.f * depth * std::tan(glm::radians(35.f)) / std::max(io.DisplaySize.y,1.f)) * 86.f;
                             const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
                             const ImU32 colors[3] = {IM_COL32(235,75,65,255), IM_COL32(80,220,105,255), IM_COL32(75,145,255,255)};
                             ImDrawList* fg = ImGui::GetForegroundDrawList();
