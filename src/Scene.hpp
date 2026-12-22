@@ -39,6 +39,10 @@ struct Entity {
     bool room = false, stitch = true; float wall = 0.3f; glm::vec3 innerColor{0.85f, 0.85f, 0.8f};   // smooth = сглаженные нормали
     Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf); у комнаты — наружная поверхность
     Faces innerFaces;                                // материалы внутренней поверхности комнаты
+    // Geometry produced by Boolean operations; vertex layout: pos(3), normal(3), uv(2).
+    std::vector<float> geometry;
+    std::array<int, 6> geometryFirst{0, 0, 0, 0, 0, 0};
+    std::array<int, 6> geometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
 };
 
@@ -235,6 +239,21 @@ struct Scene {
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
+            if (!e.geometry.empty()) {
+                f << "g id=" << e.id << " slots=";
+                for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.geometryFirst[i] << "," << e.geometryCount[i]; }
+                f << "\n";
+                constexpr size_t CHUNK = 192;
+                for (size_t offset = 0; offset < e.geometry.size(); offset += CHUNK) {
+                    const size_t end = std::min(e.geometry.size(), offset + CHUNK);
+                    f << "g id=" << e.id << " offset=" << offset << " data=";
+                    for (size_t i = offset; i < end; ++i) {
+                        if (i != offset) f << ",";
+                        char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.geometry[i]); f << number;
+                    }
+                    f << "\n";
+                }
+            }
         }
     }
     bool load(const std::string& path) {
@@ -267,6 +286,31 @@ struct Scene {
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+            else if (t == "g") {
+                int id = -1; size_t offset = 0; std::string slots, values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = (size_t)std::stoull(v);
+                    else if (k == "slots") slots = v;
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id); if (!e) continue;
+                if (!slots.empty()) {
+                    auto parts = split(slots, ',');
+                    if (parts.size() == 12) for (int i = 0; i < 6; ++i) {
+                        e->geometryFirst[i] = std::stoi(parts[i * 2]);
+                        e->geometryCount[i] = std::stoi(parts[i * 2 + 1]);
+                    }
+                }
+                if (!values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() > 10000000u) continue;
+                    if (e->geometry.size() < offset + parts.size()) e->geometry.resize(offset + parts.size());
+                    for (size_t i = 0; i < parts.size(); ++i) e->geometry[offset + i] = std::stof(parts[i]);
+                }
             }
             else if (t == "entity") {   // старый формат (v1) — чтобы не потерять прежние сцены
                 Entity e; std::string n, m, sc;
