@@ -21,6 +21,8 @@
 #include <cmath>
 #include <initializer_list>
 #include <cctype>
+#include <limits>
+#include <unordered_set>
 #include "Sim.hpp"
 #include "Net.hpp"
 #include "Renderer.hpp"
@@ -35,6 +37,77 @@ static const float STEP = 1.f / 60.f;
 
 static Layer mkLayer(const char* tex, float sx, float sy, bool world, float op = 1.f, int mode = 0, glm::vec3 tint = glm::vec3(1.f)) {
     Layer l; l.tex = tex; l.scale = {sx, sy}; l.world = world; l.opacity = op; l.mode = mode; l.tint = tint; return l;
+}
+
+
+// ---------------- Выбор объектов в 3D-вьюпорте ----------------
+static bool rayTriangle(const glm::vec3& origin, const glm::vec3& dir,
+                        const glm::vec3& a, const glm::vec3& b, const glm::vec3& c,
+                        float& t) {
+    const glm::vec3 e1 = b - a, e2 = c - a;
+    const glm::vec3 p = glm::cross(dir, e2);
+    const float det = glm::dot(e1, p);
+    if (std::abs(det) < 1e-7f) return false;
+    const float invDet = 1.f / det;
+    const glm::vec3 s = origin - a;
+    const float u = glm::dot(s, p) * invDet;
+    if (u < 0.f || u > 1.f) return false;
+    const glm::vec3 q = glm::cross(s, e1);
+    const float v = glm::dot(dir, q) * invDet;
+    if (v < 0.f || u + v > 1.f) return false;
+    const float hit = glm::dot(e2, q) * invDet;
+    if (hit <= 1e-5f) return false;
+    t = hit;
+    return true;
+}
+
+static int pickSceneEntity(Scene& scene, Renderer& renderer,
+                           const glm::vec3& rayOrigin, const glm::vec3& rayDirection) {
+    int bestId = -1;
+    float bestDistance = std::numeric_limits<float>::max();
+    static Entity proxyBox;
+    const MeshData& proxyMesh = getMesh(proxyBox);
+
+    for (auto& [id, entity] : scene.ents) {
+        if (entity.type == "light" || entity.type == "spawn" || entity.type == "trigger") {
+            const glm::vec3 size = entity.type == "trigger" ? entity.scale :
+                (entity.type == "spawn" ? glm::vec3(0.8f, 1.8f, 0.8f) : glm::vec3(0.4f));
+            glm::mat4 model = scene.worldNoAlloc(entity) * glm::scale(glm::mat4(1.f), size);
+            glm::mat4 inv = glm::inverse(model);
+            glm::vec3 o = glm::vec3(inv * glm::vec4(rayOrigin, 1.f));
+            glm::vec3 d = glm::normalize(glm::vec3(inv * glm::vec4(rayDirection, 0.f)));
+            for (size_t i = 0; i + 23 < proxyMesh.v.size(); i += 24) {
+                glm::vec3 a(proxyMesh.v[i], proxyMesh.v[i+1], proxyMesh.v[i+2]);
+                glm::vec3 b(proxyMesh.v[i+8], proxyMesh.v[i+9], proxyMesh.v[i+10]);
+                glm::vec3 c(proxyMesh.v[i+16], proxyMesh.v[i+17], proxyMesh.v[i+18]);
+                float t = 0.f;
+                if (rayTriangle(o, d, a, b, c, t)) {
+                    glm::vec3 wp = glm::vec3(model * glm::vec4(o + d*t, 1.f));
+                    float distance = glm::length(wp - rayOrigin);
+                    if (distance < bestDistance) { bestDistance = distance; bestId = id; }
+                }
+            }
+            continue;
+        }
+        if (entity.type != "mesh" || entity.mesh == "none") continue;
+        const MeshData& mesh = getMesh(entity);
+        if (mesh.v.empty()) continue;
+        glm::mat4 model = scene.worldNoAlloc(entity) * glm::scale(glm::mat4(1.f), entity.scale);
+        glm::mat4 inv = glm::inverse(model);
+        glm::vec3 o = glm::vec3(inv * glm::vec4(rayOrigin, 1.f));
+        glm::vec3 d = glm::normalize(glm::vec3(inv * glm::vec4(rayDirection, 0.f)));
+        for (size_t i = 0; i + 23 < mesh.v.size(); i += 24) {
+            glm::vec3 a(mesh.v[i], mesh.v[i+1], mesh.v[i+2]);
+            glm::vec3 b(mesh.v[i+8], mesh.v[i+9], mesh.v[i+10]);
+            glm::vec3 c(mesh.v[i+16], mesh.v[i+17], mesh.v[i+18]);
+            float t = 0.f;
+            if (!rayTriangle(o, d, a, b, c, t)) continue;
+            glm::vec3 wp = glm::vec3(model * glm::vec4(o + d*t, 1.f));
+            float distance = glm::length(wp - rayOrigin);
+            if (distance < bestDistance) { bestDistance = distance; bestId = id; }
+        }
+    }
+    return bestId;
 }
 
 // ---------------- Шаблоны сцен ----------------
@@ -410,6 +483,7 @@ int main(int argc, char** argv) {
     bool preview = false;                   // редактор: тест меню без мира
     bool connectedOnce = false;
     int myEnt = -1, sel = -1;
+    std::unordered_set<int> selectedEntities;
     std::string menu, curGameScene, status; double statusUntil = 0;
     std::unordered_map<std::string, UIScreen> screens; std::unordered_map<std::string, std::string> uiVars;
     auto loadScreens = [&]() {
@@ -469,7 +543,7 @@ int main(int argc, char** argv) {
     auto openScene = [&](const std::string& p) {   // текущая сцена автоматически сохраняется
         edit.save(curPath);
         if (!edit.load(p)) edit = blankScene();
-        curPath = p; sel = -1; refresh();
+        curPath = p; sel = -1; selectedEntities.clear(); refresh();
     };
 
     if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
@@ -479,7 +553,7 @@ int main(int argc, char** argv) {
     else if (mode == "game") { if (screens.count(proj.mainMenu)) menu = proj.mainMenu; else startSingle(scenePath); }
 
     glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
-    double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false; int ignoreLook = 2;
+    double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false, leftMousePrev = false; int ignoreLook = 2;
     auto last = std::chrono::steady_clock::now(); float acc = 0;
 
     while (!glfwWindowShouldClose(win)) {
@@ -570,7 +644,46 @@ int main(int argc, char** argv) {
         float cy = glm::radians(editing ? eyaw : yaw), cp = glm::radians(editing ? epitch : pitch);
         glm::vec3 fwd{-std::sin(cy) * std::cos(cp), std::sin(cp), -std::cos(cy) * std::cos(cp)}, eye = ecam;
         if (!editing) { if (auto* pe = view.get(myEnt)) eye = glm::vec3(view.world(*pe)[3]) + glm::vec3(0, 0.7f, 0); else eye = {0, 5, 12}; }
-        if (editing || playing) R.draw(view, glm::lookAt(eye, eye + fwd, {0, 1, 0}), proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing);
+        const glm::mat4 view3 = glm::lookAt(eye, eye + fwd, {0, 1, 0});
+        if (editing) {
+            const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+            const bool leftPressed = leftDown && !leftMousePrev;
+            leftMousePrev = leftDown;
+            if (leftPressed && !io.WantCaptureMouse && !camDrag && W > 0 && H > 0) {
+                const float sx = (float)W / std::max(io.DisplaySize.x, 1.f);
+                const float sy = (float)H / std::max(io.DisplaySize.y, 1.f);
+                const float nx = (float)(mx * sx) / (float)W * 2.f - 1.f;
+                const float ny = 1.f - (float)(my * sy) / (float)H * 2.f;
+                const glm::mat4 invVP = glm::inverse(proj3 * view3);
+                glm::vec4 nearP = invVP * glm::vec4(nx, ny, -1.f, 1.f);
+                glm::vec4 farP  = invVP * glm::vec4(nx, ny,  1.f, 1.f);
+                nearP /= nearP.w; farP /= farP.w;
+                glm::vec3 rayOrigin(nearP), rayDir = glm::normalize(glm::vec3(farP - nearP));
+                const int hit = pickSceneEntity(edit, R, rayOrigin, rayDir);
+                const bool ctrl = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
+                if (hit >= 0) {
+                    if (ctrl) {
+                        auto it = selectedEntities.find(hit);
+                        if (it == selectedEntities.end()) selectedEntities.insert(hit);
+                        else selectedEntities.erase(it);
+                        if (selectedEntities.count(hit)) sel = hit;
+                        else if (sel == hit) sel = selectedEntities.empty() ? -1 : *selectedEntities.begin();
+                    } else {
+                        selectedEntities.clear();
+                        selectedEntities.insert(hit);
+                        sel = hit;
+                    }
+                } else if (!ctrl) {
+                    selectedEntities.clear();
+                    sel = -1;
+                }
+            }
+            for (auto it = selectedEntities.begin(); it != selectedEntities.end();) {
+                if (!edit.get(*it)) it = selectedEntities.erase(it); else ++it;
+            }
+            if (sel >= 0 && !selectedEntities.count(sel)) selectedEntities.insert(sel);
+        }
+        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
@@ -624,13 +737,17 @@ int main(int argc, char** argv) {
                 ImGui::SameLine(); if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
                 ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
                 ImGui::SameLine(); if (ImGui::Button("+ Trigger")) sel = addType(edit, "trigger", "Trigger", spot).id;
-                if (ImGui::Button("Delete") && edit.get(sel)) { edit.remove(sel); sel = -1; }
-                ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; }
+                if (ImGui::Button("Delete") && edit.get(sel)) { edit.remove(sel); selectedEntities.erase(sel); sel = selectedEntities.empty() ? -1 : *selectedEntities.begin(); }
+                ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
+                ImGui::Separator();
+                ImGui::Text("Selection: %d object(s)", (int)selectedEntities.size());
+                if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
+                ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
                     auto& e = edit.ents[id];
                     std::string l = std::to_string(id) + ": [" + (e.type == "mesh" && e.room ? "room" : e.type) + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
-                    if (ImGui::Selectable(l.c_str(), sel == id)) sel = id;
+                    if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
                 }
                 ImGui::End();
 
