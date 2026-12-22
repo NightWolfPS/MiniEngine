@@ -3,6 +3,8 @@
 #include <map>
 #include <tuple>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 // Процедурные меши: cube(призма/цилиндр) / cone(пирамида/конус) / sphere / torus.
 // Геометрия строится в «единичном» пространстве (габарит ~ [-0.5, 0.5]) и масштабируется Scale объекта.
@@ -47,6 +49,24 @@ inline MeshData buildMesh(const Entity& e) {
     using namespace meshgen;
     MeshData m; Builder B; B.flat = !e.smooth;
     const float PI = 3.14159265358979f;
+    if (e.mesh == "custom" && !e.geometry.empty()) {
+        m.v = e.geometry;
+        for (int i = 0; i < 6; ++i) {
+            m.first[i] = e.geometryFirst[i];
+            m.count[i] = e.geometryCount[i];
+        }
+        std::map<std::tuple<int, int, int>, int> seen;
+        m.bound = 0.f;
+        for (size_t i = 0; i + 7 < m.v.size(); i += 8) {
+            glm::vec3 p(m.v[i], m.v[i + 1], m.v[i + 2]);
+            m.bound = std::max(m.bound, glm::length(p));
+            auto key = std::make_tuple((int)std::lround(p.x * 100000),
+                                       (int)std::lround(p.y * 100000),
+                                       (int)std::lround(p.z * 100000));
+            if (seen.emplace(key, 1).second) m.hull.push_back(p);
+        }
+        return m;
+    }
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
     for (int i = 0; i < 6; i++) { m.wU[i] = glm::vec3(1, 0, 0); m.wV[i] = glm::vec3(0, 1, 0); }
 
@@ -138,7 +158,18 @@ inline MeshData buildMesh(const Entity& e) {
 inline const MeshData& getMesh(const Entity& e) {
     static std::map<std::string, MeshData> cache;
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
-    char key[160]; std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f", e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+    char key[160];
+    if (e.mesh == "custom" && !e.geometry.empty()) {
+        uint64_t hash = 1469598103934665603ull;
+        for (float value : e.geometry) {
+            uint32_t bits = 0; std::memcpy(&bits, &value, sizeof(bits));
+            hash ^= bits; hash *= 1099511628211ull;
+        }
+        std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
+    } else {
+        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f",
+                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+    }
     auto it = cache.find(key);
     if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
     return it->second;
