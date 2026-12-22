@@ -117,6 +117,7 @@ class PhysicsWorld {
         mix(static_cast<uint64_t>(e.rings));
         mix(std::hash<float>{}(e.inner));
         mix(static_cast<uint64_t>(e.smooth));
+        for (float value : e.geometry) mix(std::hash<float>{}(value));
         return h;
     }
 
