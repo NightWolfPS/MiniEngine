@@ -113,11 +113,15 @@ struct Physics {
         // только тела, чьи ограничивающие сферы попадают в общие ячейки.
         constexpr float GRID_CELL = 4.f;
         constexpr size_t MAX_BODY_CELLS = 4096;
-        auto bodyRadius = [](const Entity& e) {
+        std::unordered_map<int, float> bodyRadii;
+        bodyRadii.reserve(ids.size());
+        for (int id : ids) {
+            const Entity& e = s.ents[id];
             const MeshData& md = getMesh(e);
             glm::vec3 sc = glm::abs(e.scale);
-            return md.bound * std::max(sc.x, std::max(sc.y, sc.z));
-        };
+            bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
+        }
+        auto bodyRadius = [&](int id) { return bodyRadii[id]; };
         auto cellRange = [](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(radius)) return false;
             x0 = (int)std::floor((p.x - radius) / GRID_CELL);
@@ -134,7 +138,7 @@ struct Physics {
             grid.reserve(ids.size() * 2);
             for (int id : ids) {
                 const Entity& e = s.ents[id];
-                float radius = bodyRadius(e) + 0.05f;
+                float radius = bodyRadius(id) + 0.05f;
                 int x0, y0, z0, x1, y1, z1;
                 if (!cellRange(e.pos, radius, x0, y0, z0, x1, y1, z1)) { oversized.push_back(id); continue; }
                 size_t nx = (size_t)(x1 - x0 + 1), ny = (size_t)(y1 - y0 + 1), nz = (size_t)(z1 - z0 + 1);
@@ -149,7 +153,7 @@ struct Physics {
 
             for (int a : ids) {
                 Entity& A = s.ents[a]; if (!A.dynamic) continue;
-                float radiusA = bodyRadius(A) + 0.05f;
+                float radiusA = bodyRadius(a) + 0.05f;
                 int x0, y0, z0, x1, y1, z1;
                 std::unordered_set<int> candidates;
                 if (!cellRange(A.pos, radiusA, x0, y0, z0, x1, y1, z1)) {
@@ -173,7 +177,7 @@ struct Physics {
                     if (a == b) continue;
                     Entity& B = s.ents[b];
                     if (B.dynamic && b < a) continue;                  // пару двух динамических обрабатываем один раз
-                    float radiusB = bodyRadius(B) + 0.05f;
+                    float radiusB = bodyRadius(b) + 0.05f;
                     glm::vec3 delta = A.pos - B.pos;
                     float broadRadius = radiusA + radiusB;
                     if (glm::dot(delta, delta) > broadRadius * broadRadius) continue;
