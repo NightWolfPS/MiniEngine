@@ -224,8 +224,8 @@ class PhysicsWorld {
             characterSettings.mShape = shape;
             characterSettings.mInnerBodyShape = shape; // keeps raycasts and trigger queries aware of the player
             characterSettings.mInnerBodyLayer = LAYER_MOVING;
-            characterSettings.mMass = std::clamp(e.mass, 1.f, 20.f);
-            characterSettings.mMaxStrength = 500.f;
+            characterSettings.mMass = std::clamp(e.mass, 1.f, 5.f);
+            characterSettings.mMaxStrength = 100.f;
             characterSettings.mMaxSlopeAngle = JPH::DegreesToRadians(50.f);
             characterSettings.mEnhancedInternalEdgeRemoval = true;
             characterSettings.mPredictiveContactDistance = 0.12f;
@@ -463,7 +463,10 @@ public:
         const auto objectLayerFilter = system->GetDefaultLayerFilter(LAYER_MOVING);
         const JPH::BodyFilter bodyFilter;
         const JPH::ShapeFilter shapeFilter;
-        const JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        // This is an FPS-style controller, not a stair-climbing character.
+        // The default 0.4 m step-up can make a player climb vertical walls.
+        characterUpdateSettings.mWalkStairsStepUp = JPH::Vec3::sZero();
         for (auto& [id, character] : characters) {
             Entity* e = scene.get(id);
             if (!e || !e->dynamic) continue;
@@ -477,6 +480,9 @@ public:
                 velocity.y += gravity.GetY() * stepDt;
             }
 
+            // Remove the part of the desired velocity that pushes into steep walls.
+            // This preserves gravity and tangential movement while preventing wall adhesion.
+            velocity = gvec(character->CancelVelocityTowardsSteepSlopes(jvec(velocity)));
             character->SetLinearVelocity(jvec(velocity));
             character->ExtendedUpdate(stepDt, gravity, characterUpdateSettings,
                 broadPhaseFilter, objectLayerFilter, bodyFilter, shapeFilter, *tempAllocator);
