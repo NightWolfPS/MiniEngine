@@ -225,6 +225,26 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         const Entity* ee = s.get(ent);
         if (ee && ee->body) { RoomTri t; for (int k = 0; k < 3; k++) t.p[k] = glm::vec3(tv[k]->p); t.n = glm::vec3(gn); t.ent = ent; rd->tris.push_back(t); }
     }
+    // Стабильная идентичность корзины отделена от её содержимого:
+    // при следующей сборке можно переиспользовать неизменившийся GPU-буфер.
+    for (RoomBucket& b : rd->buckets) {
+        uint64_t identity = 1469598103934665603ull;
+        auto mixIdentity = [&](const void* data, size_t size) {
+            const auto* bytes = static_cast<const unsigned char*>(data);
+            for (size_t k = 0; k < size; ++k) { identity ^= bytes[k]; identity *= 1099511628211ull; }
+        };
+        mixIdentity(&b.ent, sizeof(b.ent)); mixIdentity(&b.kind, sizeof(b.kind));
+        mixIdentity(&b.slot, sizeof(b.slot)); mixIdentity(&b.zone, sizeof(b.zone));
+        b.cacheKey = identity;
+
+        uint64_t geometry = 1469598103934665603ull;
+        for (float value : b.v) {
+            const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+            for (size_t k = 0; k < sizeof(value); ++k) { geometry ^= bytes[k]; geometry *= 1099511628211ull; }
+        }
+        b.geometryHash = geometry;
+    }
+
     // сетка для поиска треугольников
     for (int i = 0; i < (int)rd->tris.size(); i++) {
         glm::vec3 lo = glm::min(rd->tris[i].p[0], glm::min(rd->tris[i].p[1], rd->tris[i].p[2])), hi = glm::max(rd->tris[i].p[0], glm::max(rd->tris[i].p[1], rd->tris[i].p[2]));
