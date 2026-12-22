@@ -6,9 +6,25 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <cstdint>
+#include <unordered_map>
+#include <unordered_set>
 
 // Ориентированная коробка: центр, три оси (повороты объекта) и половины размеров (масштаб объекта).
 struct Obb { glm::vec3 c, u[3], h; };
+
+struct PhysicsCell {
+    int x = 0, y = 0, z = 0;
+    bool operator==(const PhysicsCell& o) const { return x == o.x && y == o.y && z == o.z; }
+};
+struct PhysicsCellHash {
+    size_t operator()(const PhysicsCell& c) const {
+        size_t h = std::hash<int>{}(c.x);
+        h ^= std::hash<int>{}(c.y) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}(c.z) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        return h;
+    }
+};
 
 // Физика: гравитация + коллизии выпуклых форм (коробки — SAT, остальное — GJK/EPA), импульсы, отскок, трение, рейкаст.
 // Ограничения: нет вращательной динамики (тела скользят, а не катятся/кувыркаются); тор сталкивается как выпуклая оболочка.
@@ -93,13 +109,78 @@ struct Physics {
             e.vel += gravity * dt;
             e.pos += e.vel * dt;
         }
-        for (int it = 0; it < 3; it++)
+        // Пространственная сетка тел: вместо полного перебора всех пар проверяем
+        // только тела, чьи ограничивающие сферы попадают в общие ячейки.
+        constexpr float GRID_CELL = 4.f;
+        constexpr size_t MAX_BODY_CELLS = 4096;
+        std::unordered_map<int, float> bodyRadii;
+        bodyRadii.reserve(ids.size());
+        for (int id : ids) {
+            const Entity& e = s.ents[id];
+            const MeshData& md = getMesh(e);
+            glm::vec3 sc = glm::abs(e.scale);
+            bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
+        }
+        auto bodyRadius = [&](int id) { return bodyRadii[id]; };
+        auto cellRange = [](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(radius)) return false;
+            x0 = (int)std::floor((p.x - radius) / GRID_CELL);
+            y0 = (int)std::floor((p.y - radius) / GRID_CELL);
+            z0 = (int)std::floor((p.z - radius) / GRID_CELL);
+            x1 = (int)std::floor((p.x + radius) / GRID_CELL);
+            y1 = (int)std::floor((p.y + radius) / GRID_CELL);
+            z1 = (int)std::floor((p.z + radius) / GRID_CELL);
+            return true;
+        };
+        for (int it = 0; it < 3; it++) {
+            std::unordered_map<PhysicsCell, std::vector<int>, PhysicsCellHash> grid;
+            std::vector<int> oversized;
+            grid.reserve(ids.size() * 2);
+            for (int id : ids) {
+                const Entity& e = s.ents[id];
+                float radius = bodyRadius(id) + 0.05f;
+                int x0, y0, z0, x1, y1, z1;
+                if (!cellRange(e.pos, radius, x0, y0, z0, x1, y1, z1)) { oversized.push_back(id); continue; }
+                size_t nx = (size_t)(x1 - x0 + 1), ny = (size_t)(y1 - y0 + 1), nz = (size_t)(z1 - z0 + 1);
+                if (nx > MAX_BODY_CELLS || ny > MAX_BODY_CELLS || nz > MAX_BODY_CELLS ||
+                    nx * ny > MAX_BODY_CELLS || nx * ny * nz > MAX_BODY_CELLS) {
+                    oversized.push_back(id);
+                    continue;
+                }
+                for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++)
+                    grid[PhysicsCell{x, y, z}].push_back(id);
+            }
+
             for (int a : ids) {
                 Entity& A = s.ents[a]; if (!A.dynamic) continue;
-                for (int b : ids) {
+                float radiusA = bodyRadius(a) + 0.05f;
+                int x0, y0, z0, x1, y1, z1;
+                std::unordered_set<int> candidates;
+                if (!cellRange(A.pos, radiusA, x0, y0, z0, x1, y1, z1)) {
+                    candidates.insert(ids.begin(), ids.end());
+                } else {
+                    size_t nx = (size_t)(x1 - x0 + 1), ny = (size_t)(y1 - y0 + 1), nz = (size_t)(z1 - z0 + 1);
+                    if (nx > MAX_BODY_CELLS || ny > MAX_BODY_CELLS || nz > MAX_BODY_CELLS ||
+                        nx * ny > MAX_BODY_CELLS || nx * ny * nz > MAX_BODY_CELLS) {
+                        candidates.insert(ids.begin(), ids.end());
+                    } else {
+                        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+                            auto itCell = grid.find(PhysicsCell{x, y, z});
+                            if (itCell != grid.end()) candidates.insert(itCell->second.begin(), itCell->second.end());
+                        }
+                        candidates.insert(oversized.begin(), oversized.end());
+                    }
+                }
+                std::vector<int> orderedCandidates(candidates.begin(), candidates.end());
+                std::sort(orderedCandidates.begin(), orderedCandidates.end());
+                for (int b : orderedCandidates) {
                     if (a == b) continue;
                     Entity& B = s.ents[b];
                     if (B.dynamic && b < a) continue;                  // пару двух динамических обрабатываем один раз
+                    float radiusB = bodyRadius(b) + 0.05f;
+                    glm::vec3 delta = A.pos - B.pos;
+                    float broadRadius = radiusA + radiusB;
+                    if (glm::dot(delta, delta) > broadRadius * broadRadius) continue;
                     glm::vec3 n; float depth;
                     if (!collide(A, B, n, depth)) continue;
                     float wa = B.dynamic ? B.mass / (A.mass + B.mass) : 1.f;
@@ -119,6 +200,7 @@ struct Physics {
                 }
                 collideRooms(A);
             }
+        }
     }
 
     // Луч: коробки — по слабам, остальные формы — по треугольникам их меша. Возвращает id попавшей сущности или -1.
@@ -150,13 +232,21 @@ struct Physics {
                 float t = glm::dot(e2, qv) * inv; if (t > 0 && t < bt) { bt = t; best = k; }
             }
         }
-        if (s.rooms) for (auto& t : s.rooms->tris) {   // стены комнат
-            if (t.ent == ignore) continue;
-            glm::vec3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], pv = glm::cross(d, e2); float det = glm::dot(e1, pv);
-            if (std::abs(det) < 1e-12f) continue;
-            float inv = 1.f / det; glm::vec3 tv = o - t.p[0]; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
-            glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(d, qv) * inv; if (v < 0 || u + v > 1) continue;
-            float tt = glm::dot(e2, qv) * inv; if (tt > 0 && tt < bt) { bt = tt; best = t.ent; }
+        if (s.rooms && !s.rooms->tris.empty()) {
+            // RoomData уже содержит сетку треугольников для физики; используем её и для raycast.
+            glm::vec3 end = o + d * maxd;
+            glm::vec3 lo = glm::min(o, end), hi = glm::max(o, end);
+            static thread_local std::vector<int> roomCandidates;
+            s.rooms->query(lo, hi, roomCandidates);
+            for (int id : roomCandidates) {
+                const RoomTri& t = s.rooms->tris[id];
+                if (t.ent == ignore) continue;
+                glm::vec3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], pv = glm::cross(d, e2); float det = glm::dot(e1, pv);
+                if (std::abs(det) < 1e-12f) continue;
+                float inv = 1.f / det; glm::vec3 tv = o - t.p[0]; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
+                glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(d, qv) * inv; if (v < 0 || u + v > 1) continue;
+                float tt = glm::dot(e2, qv) * inv; if (tt > 0 && tt < bt) { bt = tt; best = t.ent; }
+            }
         }
         tOut = bt; return best;
     }
