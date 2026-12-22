@@ -102,6 +102,7 @@ class PhysicsWorld {
     std::unordered_map<int, JPH::BodyID> roomBodies;
     std::unordered_map<int, uint64_t> roomBodyHashes;
     uint64_t roomVersion = 0;
+    std::chrono::steady_clock::time_point lastRoomRebuild{};
     bool ready = false;
 
     static JPH::Vec3 jvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
@@ -287,7 +288,7 @@ class PhysicsWorld {
         return true;
     }
 
-    void rebuildRooms() {
+    void rebuildRooms(bool force = false) {
         auto& bi = system->GetBodyInterface();
         auto clearRoomBodies = [&]() {
             for (auto& [entityId, bodyId] : roomBodies) {
@@ -303,6 +304,12 @@ class PhysicsWorld {
             return;
         }
         if (roomVersion == scene.rooms->version) return;
+        const auto now = std::chrono::steady_clock::now();
+        // Визуальная геометрия обновляется каждый кадр, но статические Jolt mesh
+        // коллайдеры не нужно пересоздавать с той же частотой во время drag/resize.
+        if (!force && lastRoomRebuild.time_since_epoch().count() &&
+            now - lastRoomRebuild < std::chrono::milliseconds(100))
+            return;
 
         std::unordered_map<int, std::vector<const RoomTri*>> byEntity;
         for (const RoomTri& tri : scene.rooms->tris)
@@ -376,6 +383,7 @@ class PhysicsWorld {
             }
         }
         roomVersion = scene.rooms->version;
+        lastRoomRebuild = now;
     }
 
 public:
@@ -397,7 +405,7 @@ public:
         ready = true;
         ensureRooms(scene);
         syncBodies(true);
-        rebuildRooms();
+        rebuildRooms(true);
         return true;
     }
 
@@ -417,6 +425,7 @@ public:
         roomBodies.clear();
         roomBodyHashes.clear();
         roomVersion = 0;
+        lastRoomRebuild = {};
         jobs.reset(); tempAllocator.reset(); system.reset();
         ready = false;
     }
