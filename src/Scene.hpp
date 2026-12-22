@@ -150,6 +150,39 @@ struct Scene {
         return result;
     }
 
+    // Быстрый путь для типичных неглубоких иерархий: цепочка хранится
+    // в стеке, поэтому вычисление мировой матрицы не выделяет память.
+    // Для глубокой иерархии используется исходный безопасный алгоритм.
+    glm::mat4 worldNoAlloc(const Entity& e) {
+        std::array<const Entity*, 64> chain{};
+        size_t count = 0;
+        const Entity* current = &e;
+        bool overflow = false;
+        while (current) {
+            bool seen = false;
+            for (size_t i = 0; i < count; ++i) {
+                if (chain[i]->id == current->id) { seen = true; break; }
+            }
+            if (seen) break;
+            if (count == chain.size()) { overflow = true; break; }
+            chain[count++] = current;
+            if (current->parent < 0) break;
+            current = get(current->parent);
+        }
+        if (overflow) return world(e);
+
+        glm::mat4 result(1.f);
+        while (count) {
+            const Entity& part = *chain[--count];
+            glm::mat4 local = glm::translate(glm::mat4(1.f), part.pos);
+            local = glm::rotate(local, glm::radians(part.rot.y), {0, 1, 0});
+            local = glm::rotate(local, glm::radians(part.rot.x), {1, 0, 0});
+            local = glm::rotate(local, glm::radians(part.rot.z), {0, 0, 1});
+            result *= local;
+        }
+        return result;
+    }
+
     static std::string enc(const std::string& s) {      // безопасная запись путей (пробелы и спецсимволы -> %XX)
         if (s.empty()) return "-";
         std::string r; char b[8];
