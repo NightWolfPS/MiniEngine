@@ -743,6 +743,29 @@ int main(int argc, char** argv) {
 
     if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
     else if (proj.fullscreen) setFullscreen(true);
+
+
+    if (mode == "play") startSingle(scenePath);
+    else if (mode == "client") startJoin(hostName);
+    else if (mode == "game") { if (screens.count(proj.mainMenu)) menu = proj.mainMenu; else startSingle(scenePath); }
+
+    glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
+    double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false, leftMousePrev = false; int ignoreLook = 2;
+    // Режимы трансформации редактора: W = Move, E = Rotate, R = Scale.
+    enum class GizmoMode { Move, Rotate, Scale };
+    GizmoMode gizmoMode = GizmoMode::Move;
+    bool prevW = false, prevE = false, prevR = false;
+    bool gizmoDragging = false;
+    int gizmoDragAxis = -1;
+    glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f};
+    glm::vec2 gizmoAxisScreen{0.f}, gizmoMouseStart{0.f}, gizmoCenterScreen{0.f};
+    float gizmoWorldPerPixel = 0.f;
+    struct GizmoSnapshot {
+        int id;
+        glm::vec3 localPos, localRot, localScale, worldPos;
+        glm::mat4 parentWorld;
+    };
+    std::vector<GizmoSnapshot> gizmoSnapshot;
     struct SceneHistory {
         std::vector<Scene> undo, redo;
         Scene baseline, pendingBefore;
@@ -823,28 +846,6 @@ int main(int argc, char** argv) {
         setStatus("Redo");
     };
     resetHistory();
-
-    if (mode == "play") startSingle(scenePath);
-    else if (mode == "client") startJoin(hostName);
-    else if (mode == "game") { if (screens.count(proj.mainMenu)) menu = proj.mainMenu; else startSingle(scenePath); }
-
-    glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
-    double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false, leftMousePrev = false; int ignoreLook = 2;
-    // Режимы трансформации редактора: W = Move, E = Rotate, R = Scale.
-    enum class GizmoMode { Move, Rotate, Scale };
-    GizmoMode gizmoMode = GizmoMode::Move;
-    bool prevW = false, prevE = false, prevR = false;
-    bool gizmoDragging = false;
-    int gizmoDragAxis = -1;
-    glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f};
-    glm::vec2 gizmoAxisScreen{0.f}, gizmoMouseStart{0.f}, gizmoCenterScreen{0.f};
-    float gizmoWorldPerPixel = 0.f;
-    struct GizmoSnapshot {
-        int id;
-        glm::vec3 localPos, localRot, localScale, worldPos;
-        glm::mat4 parentWorld;
-    };
-    std::vector<GizmoSnapshot> gizmoSnapshot;
     auto last = std::chrono::steady_clock::now(); float acc = 0;
     bool prevUndoKey = false, prevRedoKey = false;
 
