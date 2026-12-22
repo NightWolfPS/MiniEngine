@@ -8,6 +8,9 @@
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
@@ -21,6 +24,8 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +33,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <thread>
 
 // MiniEngine <-> Jolt adapter. Entity positions are body-center positions in world units.
 class PhysicsWorld {
@@ -84,6 +90,7 @@ class PhysicsWorld {
     std::unordered_map<int, glm::vec3> lastPosition;
     std::unordered_map<int, glm::vec3> lastRotation;
     std::unordered_map<int, glm::vec3> lastScale;
+    std::unordered_map<int, glm::vec3> lastVelocity;
     JPH::BodyID roomBody;
     uint64_t roomVersion = 0;
     bool ready = false;
@@ -167,6 +174,7 @@ class PhysicsWorld {
         lastPosition.erase(id);
         lastRotation.erase(id);
         lastScale.erase(id);
+        lastVelocity.erase(id);
     }
 
     bool createBody(Entity& e) {
@@ -202,6 +210,7 @@ class PhysicsWorld {
         lastPosition[e.id] = e.pos;
         lastRotation[e.id] = e.rot;
         lastScale[e.id] = e.scale;
+        lastVelocity[e.id] = e.vel;
         if (dynamic) system->GetBodyInterface().SetLinearVelocity(id, jvec(e.vel));
         return true;
     }
@@ -271,7 +280,7 @@ public:
             bi.RemoveBody(bodyId);
             bi.DestroyBody(bodyId);
         }
-        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear();
+        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear();
         if (!roomBody.IsInvalid()) {
             bi.RemoveBody(roomBody); bi.DestroyBody(roomBody);
             roomBody = JPH::BodyID();
@@ -314,9 +323,15 @@ public:
                 (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
             if (changedShape) { createBody(e); continue; }
             if (!e.dynamic) setTransform(e);
-            else if (lastPosition[id] != e.pos || lastRotation[id] != e.rot) {
-                // Script-authored transform wins when it differs from the last physics result.
-                setTransform(e);
+            else {
+                if (lastPosition[id] != e.pos || lastRotation[id] != e.rot) {
+                    // Script-authored transform wins when it differs from the last physics result.
+                    setTransform(e);
+                }
+                if (lastVelocity[id] != e.vel) {
+                    system->GetBodyInterface().SetLinearVelocity(it->second, jvec(e.vel));
+                    lastVelocity[id] = e.vel;
+                }
             }
         }
     }
@@ -337,10 +352,13 @@ public:
             e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
             if (!e->lockrot) e->rot = euler(q);
             e->vel = gvec(bi.GetLinearVelocity(bodyId));
-            e->grounded = false;
+            float groundDistance = 0.f;
+            e->grounded = raycast(e->pos, glm::vec3(0.f, -1.f, 0.f),
+                std::max(0.2f, e->scale.y * 0.5f + 0.12f), id, groundDistance) >= 0;
             lastPosition[id] = e->pos;
             lastRotation[id] = e->rot;
             lastScale[id] = e->scale;
+            lastVelocity[id] = e->vel;
         }
     }
 
