@@ -254,6 +254,7 @@ inline void Sim::removeEntity(int id) {
         if (visited.count(triggerId) || visited.count(bodyId)) it = inside.erase(it);
         else ++it;
     }
+    for (int entityId : removed) phys.removeEntity(entityId);
     scene.remove(id);
 }
 
@@ -308,7 +309,9 @@ inline void Sim::triggers() {
     for (int t : trig) for (int b : bodies) {
         Entity* T = scene.get(t); Entity* B = scene.get(b); if (!T || !B) continue;
         glm::vec3 n; float dp; uint64_t key = triggerKey(t, b);
-        bool in = Physics::sat(Physics::obbOf(*T, glm::vec3(scene.world(*T)[3])), Physics::obbOf(*B), n, dp);   // зона тоже учитывает поворот
+        const glm::vec3 triggerCenter = glm::vec3(scene.world(*T)[3]);
+        bool in = phys.overlapsBox(triggerCenter, glm::abs(T->scale) * 0.5f,
+                                   T->rot, t, b);
         if (!in) { inside.erase(key); continue; }
         if (!inside.insert(key).second) continue;
         fire(t, b);
@@ -320,6 +323,8 @@ inline void Sim::switchScene(const std::string& path) {
     Scene n; if (!n.load(path)) { std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str()); return; }
     std::vector<int> pids; for (auto& [p, i] : inputs) pids.push_back(p);
     scene = n; inside.clear(); spawnIdx = 0; rejoined.clear();
+    ensureRooms(scene);
+    phys.sync(true);
     start();                                                  // перезапуск Lua под новую сцену
     for (int p : pids) rejoined[p] = join(p);
     sceneChanged = true;
