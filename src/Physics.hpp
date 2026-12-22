@@ -100,6 +100,7 @@ class PhysicsWorld {
     std::unordered_map<int, bool> lastLockRot;
     std::unordered_map<int, uint64_t> lastShapeKey;
     std::unordered_map<int, JPH::BodyID> roomBodies;
+    std::unordered_map<int, uint64_t> roomBodyHashes;
     uint64_t roomVersion = 0;
     bool ready = false;
 
@@ -288,19 +289,63 @@ class PhysicsWorld {
 
     void rebuildRooms() {
         auto& bi = system->GetBodyInterface();
-        if (!ready || !scene.rooms) {
-            for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
+        auto clearRoomBodies = [&]() {
+            for (auto& [entityId, bodyId] : roomBodies) {
+                bi.RemoveBody(bodyId);
+                bi.DestroyBody(bodyId);
+            }
             roomBodies.clear();
+            roomBodyHashes.clear();
+        };
+        if (!ready || !scene.rooms) {
+            clearRoomBodies();
             roomVersion = 0;
             return;
         }
         if (roomVersion == scene.rooms->version) return;
-        for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
-        roomBodies.clear();
 
         std::unordered_map<int, std::vector<const RoomTri*>> byEntity;
-        for (const RoomTri& tri : scene.rooms->tris) byEntity[tri.ent].push_back(&tri);
+        for (const RoomTri& tri : scene.rooms->tris)
+            byEntity[tri.ent].push_back(&tri);
+
+        for (auto it = roomBodies.begin(); it != roomBodies.end();) {
+            if (byEntity.find(it->first) == byEntity.end()) {
+                bi.RemoveBody(it->second);
+                bi.DestroyBody(it->second);
+                roomBodyHashes.erase(it->first);
+                it = roomBodies.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
         for (const auto& [entityId, roomTris] : byEntity) {
+            uint64_t hash = 1469598103934665603ull;
+            auto mix = [&](const void* data, size_t size) {
+                const auto* bytes = static_cast<const unsigned char*>(data);
+                for (size_t i = 0; i < size; ++i) {
+                    hash ^= bytes[i];
+                    hash *= 1099511628211ull;
+                }
+            };
+            for (const RoomTri* tri : roomTris)
+                for (int k = 0; k < 3; ++k)
+                    mix(&tri->p[k], sizeof(tri->p[k]));
+
+            auto existing = roomBodies.find(entityId);
+            auto oldHash = roomBodyHashes.find(entityId);
+            if (existing != roomBodies.end() &&
+                oldHash != roomBodyHashes.end() &&
+                oldHash->second == hash)
+                continue;
+
+            if (existing != roomBodies.end()) {
+                bi.RemoveBody(existing->second);
+                bi.DestroyBody(existing->second);
+                roomBodies.erase(existing);
+                roomBodyHashes.erase(entityId);
+            }
+
             JPH::VertexList vertices;
             JPH::IndexedTriangleList triangles;
             vertices.reserve(roomTris.size() * 3);
@@ -314,6 +359,7 @@ class PhysicsWorld {
                 triangles.emplace_back(base, base + 1, base + 2);
             }
             if (triangles.empty()) continue;
+
             JPH::MeshShapeSettings shapeSettings(std::move(vertices), std::move(triangles));
             auto shape = shapeSettings.Create();
             if (shape.HasError()) continue;
@@ -324,7 +370,10 @@ class PhysicsWorld {
             settings.mRestitution = 0.0f;
             settings.mEnhancedInternalEdgeRemoval = true;
             JPH::BodyID bodyId = bi.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
-            if (!bodyId.IsInvalid()) roomBodies.emplace(entityId, bodyId);
+            if (!bodyId.IsInvalid()) {
+                roomBodies.emplace(entityId, bodyId);
+                roomBodyHashes.emplace(entityId, hash);
+            }
         }
         roomVersion = scene.rooms->version;
     }
@@ -366,6 +415,7 @@ public:
             bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
         }
         roomBodies.clear();
+        roomBodyHashes.clear();
         roomVersion = 0;
         jobs.reset(); tempAllocator.reset(); system.reset();
         ready = false;
@@ -379,6 +429,7 @@ public:
             bi.RemoveBody(roomIt->second);
             bi.DestroyBody(roomIt->second);
             roomBodies.erase(roomIt);
+            roomBodyHashes.erase(id);
             roomVersion = 0;
         }
     }
