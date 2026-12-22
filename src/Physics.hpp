@@ -449,7 +449,7 @@ public:
 
     void step(float dt) {
         if (!ready || !std::isfinite(dt) || dt <= 0.f) return;
-        ensureRooms(scene);
+        ensureRooms(scene, true);
         syncBodies();
         rebuildRooms();
         const float stepDt = std::clamp(dt, 1.f / 1000.f, 1.f / 15.f);
