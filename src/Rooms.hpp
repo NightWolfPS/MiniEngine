@@ -112,12 +112,35 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     std::vector<glm::mat4> W(n); std::vector<Entity> cav(n);
     for (int i = 0; i < n; i++) { W[i] = s.world(s.ents[ids[i]]); cav[i] = innerEntityOf(s.ents[ids[i]]); }
 
-    // группы сшивки (по пересечению внешних объёмов) и зоны света (по пересечению полостей)
+    // Группы сшивки и зоны света. Сначала sweep-and-prune по X:
+    // пары с непересекающимися интервалами ограничивающих сфер заведомо
+    // не могут пройти исходную проверку overlap() и не требуют запуска GJK.
     DSU csgG(n), zoneG(n);
-    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
-        const Entity &a = s.ents[ids[i]], &b = s.ents[ids[j]]; if (!a.stitch || !b.stitch) continue;
-        if (overlap(shapeFor(a, W[i], 0.f), shapeFor(b, W[j], 0.f))) csgG.u(i, j);
-        if (overlap(shapeFor(cav[i], W[i], 0.02f), shapeFor(cav[j], W[j], 0.02f))) zoneG.u(i, j);
+    std::vector<Shape> outerShapes(n), innerShapes(n);
+    std::vector<int> sweep(n);
+    for (int i = 0; i < n; ++i) {
+        const Entity& e = s.ents[ids[i]];
+        outerShapes[i] = shapeFor(e, W[i], 0.f);
+        innerShapes[i] = shapeFor(cav[i], W[i], 0.02f);
+        sweep[i] = i;
+    }
+    std::sort(sweep.begin(), sweep.end(), [&](int a, int b) {
+        return outerShapes[a].c.x - outerShapes[a].bound <
+               outerShapes[b].c.x - outerShapes[b].bound;
+    });
+    for (int oi = 0; oi < n; ++oi) {
+        const int i = sweep[oi];
+        const float maxX = outerShapes[i].c.x + outerShapes[i].bound;
+        const Entity& a = s.ents[ids[i]];
+        if (!a.stitch) continue;
+        for (int oj = oi + 1; oj < n; ++oj) {
+            const int j = sweep[oj];
+            if (outerShapes[j].c.x - outerShapes[j].bound > maxX) break;
+            const Entity& b = s.ents[ids[j]];
+            if (!b.stitch) continue;
+            if (overlap(outerShapes[i], outerShapes[j])) csgG.u(i, j);
+            if (overlap(innerShapes[i], innerShapes[j])) zoneG.u(i, j);
+        }
     }
     std::map<int, int> zoneId; rd->zones = 0;
     for (int i = 0; i < n; i++) { int r = zoneG.f(i); if (!zoneId.count(r)) zoneId[r] = ++rd->zones; }
