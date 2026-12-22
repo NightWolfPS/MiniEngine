@@ -33,7 +33,21 @@ struct RoomData {
     std::unordered_map<uint64_t, std::shared_ptr<const csg::Solid>> csgGroups;
     float cell = 2.f; std::unordered_map<long long, std::vector<int>> grid;
 
+    // Отдельный более крупный индекс для поиска комнат, содержащих точку.
+    // Индексы за пределами упаковываемого диапазона и чрезмерно большие комнаты
+    // проверяются через zoneLargeRooms, чтобы не терять корректность.
+    static constexpr float zoneCell = 8.f;
+    std::unordered_map<uint64_t, std::vector<int>> zoneGrid;
+    std::vector<int> zoneLargeRooms;
+
     static long long key(int x, int y, int z) { return ((long long)(x + 4096) << 40) ^ ((long long)(y + 4096) << 20) ^ (long long)(z + 4096); }
+    static bool zoneKey(int x, int y, int z, uint64_t& out) {
+        constexpr int bias = 1 << 20;
+        constexpr int limit = 1 << 20;
+        if (x < -limit || x >= limit || y < -limit || y >= limit || z < -limit || z >= limit) return false;
+        out = (uint64_t)(x + bias) | ((uint64_t)(y + bias) << 21) | ((uint64_t)(z + bias) << 42);
+        return true;
+    }
     void query(glm::vec3 lo, glm::vec3 hi, std::vector<int>& out) const {   // треугольники, чьи ячейки сетки пересекают коробку
         out.clear(); if (tris.empty()) return;
         int x0 = (int)std::floor(lo.x / cell), x1 = (int)std::floor(hi.x / cell), y0 = (int)std::floor(lo.y / cell), y1 = (int)std::floor(hi.y / cell), z0 = (int)std::floor(lo.z / cell), z1 = (int)std::floor(hi.z / cell);
@@ -51,12 +65,28 @@ struct RoomData {
     }
     int zoneAt(glm::vec3 p) const {                        // 0 = снаружи; иначе зона самой маленькой полости, содержащей точку
         int z = 0; float best = 1e30f;
-        for (const auto& r : rooms) {
-            if (r.volume >= best) continue;
+        auto testRoom = [&](int index) {
+            const RoomInfo& r = rooms[index];
+            if (r.volume >= best) return;
             const glm::vec3 delta = p - r.center;
-            if (glm::dot(delta, delta) > r.bound * r.bound) continue;
+            if (glm::dot(delta, delta) > r.bound * r.bound) return;
             if (inside(r, p)) { best = r.volume; z = r.zone; }
+        };
+
+        if (zoneGrid.empty()) {
+            for (int i = 0; i < (int)rooms.size(); ++i) testRoom(i);
+            return z;
         }
+
+        const int x = (int)std::floor(p.x / zoneCell);
+        const int y = (int)std::floor(p.y / zoneCell);
+        const int zz = (int)std::floor(p.z / zoneCell);
+        uint64_t k = 0;
+        if (zoneKey(x, y, zz, k)) {
+            auto it = zoneGrid.find(k);
+            if (it != zoneGrid.end()) for (int index : it->second) testRoom(index);
+        }
+        for (int index : zoneLargeRooms) testRoom(index);
         return z;
     }
 };
@@ -165,6 +195,53 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         for (int k = 0; k < N; k++) { float ph = 2 * PI * k / N; ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph))); }
         if (cav[i].mesh == "torus") { ri.tubeR = 0.5f * std::max(0.05f, std::min(0.95f, cav[i].inner)); ri.ringR = cav[i].ringR > 0 ? cav[i].ringR : 0.5f - ri.tubeR; }
         rd->rooms.push_back(ri);
+    }
+
+    // Индексируем консервативные AABB ограничивающих сфер полостей.
+    // Точка внутри комнаты обязательно попадает в одну из этих ячеек.
+    // Ограничение числа ячеек защищает от гигантских комнат и плохих сцен.
+    constexpr uint64_t MAX_ZONE_CELLS_PER_ROOM = 4096;
+    for (int i = 0; i < (int)rd->rooms.size(); ++i) {
+        const RoomInfo& room = rd->rooms[i];
+        const glm::vec3 radius(room.bound);
+        const glm::vec3 lo = room.center - radius;
+        const glm::vec3 hi = room.center + radius;
+        const int x0 = (int)std::floor(lo.x / RoomData::zoneCell);
+        const int x1 = (int)std::floor(hi.x / RoomData::zoneCell);
+        const int y0 = (int)std::floor(lo.y / RoomData::zoneCell);
+        const int y1 = (int)std::floor(hi.y / RoomData::zoneCell);
+        const int z0 = (int)std::floor(lo.z / RoomData::zoneCell);
+        const int z1 = (int)std::floor(hi.z / RoomData::zoneCell);
+        const uint64_t nx = (uint64_t)(x1 - (int64_t)x0 + 1);
+        const uint64_t ny = (uint64_t)(y1 - (int64_t)y0 + 1);
+        const uint64_t nz = (uint64_t)(z1 - (int64_t)z0 + 1);
+        if (nx == 0 || ny == 0 || nz == 0 ||
+            nx > MAX_ZONE_CELLS_PER_ROOM ||
+            ny > MAX_ZONE_CELLS_PER_ROOM / nx ||
+            nz > MAX_ZONE_CELLS_PER_ROOM / (nx * ny)) {
+            rd->zoneLargeRooms.push_back(i);
+            continue;
+        }
+
+        bool valid = true;
+        for (int x = x0; x <= x1 && valid; ++x)
+            for (int y = y0; y <= y1 && valid; ++y)
+                for (int z = z0; z <= z1; ++z) {
+                    uint64_t key = 0;
+                    if (!RoomData::zoneKey(x, y, z, key)) { valid = false; break; }
+                    rd->zoneGrid[key].push_back(i);
+                }
+        if (!valid) {
+            // При выходе за диапазон удаляем частичные записи и проверяем комнату
+            // через отдельный список, не допуская пропуска зоны.
+            for (auto it = rd->zoneGrid.begin(); it != rd->zoneGrid.end();) {
+                auto& entries = it->second;
+                entries.erase(std::remove(entries.begin(), entries.end(), i), entries.end());
+                if (entries.empty()) it = rd->zoneGrid.erase(it);
+                else ++it;
+            }
+            rd->zoneLargeRooms.push_back(i);
+        }
     }
 
     // Геометрия каждой группы. Ключ зависит от состава группы и всех данных,
