@@ -167,7 +167,9 @@ struct Physics {
                         candidates.insert(oversized.begin(), oversized.end());
                     }
                 }
-                for (int b : candidates) {
+                std::vector<int> orderedCandidates(candidates.begin(), candidates.end());
+                std::sort(orderedCandidates.begin(), orderedCandidates.end());
+                for (int b : orderedCandidates) {
                     if (a == b) continue;
                     Entity& B = s.ents[b];
                     if (B.dynamic && b < a) continue;                  // пару двух динамических обрабатываем один раз
@@ -226,13 +228,21 @@ struct Physics {
                 float t = glm::dot(e2, qv) * inv; if (t > 0 && t < bt) { bt = t; best = k; }
             }
         }
-        if (s.rooms) for (auto& t : s.rooms->tris) {   // стены комнат
-            if (t.ent == ignore) continue;
-            glm::vec3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], pv = glm::cross(d, e2); float det = glm::dot(e1, pv);
-            if (std::abs(det) < 1e-12f) continue;
-            float inv = 1.f / det; glm::vec3 tv = o - t.p[0]; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
-            glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(d, qv) * inv; if (v < 0 || u + v > 1) continue;
-            float tt = glm::dot(e2, qv) * inv; if (tt > 0 && tt < bt) { bt = tt; best = t.ent; }
+        if (s.rooms && !s.rooms->tris.empty()) {
+            // RoomData уже содержит сетку треугольников для физики; используем её и для raycast.
+            glm::vec3 end = o + d * maxd;
+            glm::vec3 lo = glm::min(o, end), hi = glm::max(o, end);
+            static thread_local std::vector<int> roomCandidates;
+            s.rooms->query(lo, hi, roomCandidates);
+            for (int id : roomCandidates) {
+                const RoomTri& t = s.rooms->tris[id];
+                if (t.ent == ignore) continue;
+                glm::vec3 e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0], pv = glm::cross(d, e2); float det = glm::dot(e1, pv);
+                if (std::abs(det) < 1e-12f) continue;
+                float inv = 1.f / det; glm::vec3 tv = o - t.p[0]; float u = glm::dot(tv, pv) * inv; if (u < 0 || u > 1) continue;
+                glm::vec3 qv = glm::cross(tv, e1); float v = glm::dot(d, qv) * inv; if (v < 0 || u + v > 1) continue;
+                float tt = glm::dot(e2, qv) * inv; if (tt > 0 && tt < bt) { bt = tt; best = t.ent; }
+            }
         }
         tOut = bt; return best;
     }
