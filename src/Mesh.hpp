@@ -1,9 +1,14 @@
 #pragma once
 #include "Scene.hpp"
-#include <map>
-#include <tuple>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 // Процедурные меши: cube(призма/цилиндр) / cone(пирамида/конус) / sphere / torus.
 // Геометрия строится в «единичном» пространстве (габарит ~ [-0.5, 0.5]) и масштабируется Scale объекта.
