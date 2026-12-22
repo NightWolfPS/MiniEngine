@@ -93,6 +93,7 @@ class PhysicsWorld {
     std::unordered_map<int, glm::vec3> lastVelocity;
     std::unordered_map<int, float> lastMass;
     std::unordered_map<int, bool> lastLockRot;
+    std::unordered_map<int, uint64_t> lastShapeKey;
     std::unordered_map<int, JPH::BodyID> roomBodies;
     uint64_t roomVersion = 0;
     bool ready = false;
@@ -100,6 +101,16 @@ class PhysicsWorld {
     static JPH::Vec3 jvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
     static glm::vec3 gvec(JPH::Vec3 v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
     static JPH::RVec3 jrvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
+
+    static uint64_t shapeKey(const Entity& e) {
+        uint64_t h = std::hash<std::string>{}(e.mesh);
+        auto mix = [&h](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+        mix(static_cast<uint64_t>(e.sides));
+        mix(static_cast<uint64_t>(e.rings));
+        mix(std::hash<float>{}(e.inner));
+        mix(static_cast<uint64_t>(e.smooth));
+        return h;
+    }
 
     static JPH::Quat rotation(const Entity& e) {
         if (e.lockrot) return JPH::Quat::sIdentity();
@@ -179,6 +190,7 @@ class PhysicsWorld {
         lastVelocity.erase(id);
         lastMass.erase(id);
         lastLockRot.erase(id);
+        lastShapeKey.erase(id);
     }
 
     bool createBody(Entity& e) {
@@ -217,6 +229,7 @@ class PhysicsWorld {
         lastVelocity[e.id] = e.vel;
         lastMass[e.id] = e.mass;
         lastLockRot[e.id] = e.lockrot;
+        lastShapeKey[e.id] = shapeKey(e);
         if (dynamic) system->GetBodyInterface().SetLinearVelocity(id, jvec(e.vel));
         return true;
     }
@@ -229,7 +242,7 @@ class PhysicsWorld {
             roomVersion = 0;
             return;
         }
-        if (roomVersion == scene.rooms->version && !roomBodies.empty()) return;
+        if (roomVersion == scene.rooms->version) return;
         for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
         roomBodies.clear();
 
@@ -291,7 +304,7 @@ public:
             bi.RemoveBody(bodyId);
             bi.DestroyBody(bodyId);
         }
-        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear(); lastMass.clear(); lastLockRot.clear();
+        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear(); lastMass.clear(); lastLockRot.clear(); lastShapeKey.clear();
         for (auto& [entityId, bodyId] : roomBodies) {
             bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
         }
@@ -328,10 +341,11 @@ public:
 
         for (auto& [id, e] : scene.ents) {
             if (!e.body || e.parent >= 0 || e.room || e.type == "light") continue;
+            e.mass = std::clamp(std::isfinite(e.mass) ? e.mass : 1.f, 1e-4f, 1e6f);
             auto it = bodies.find(id);
             if (force || it == bodies.end()) { createBody(e); continue; }
             const bool changedShape = lastScale[id] != e.scale ||
-                lastMass[id] != e.mass || lastLockRot[id] != e.lockrot ||
+                lastMass[id] != e.mass || lastLockRot[id] != e.lockrot || lastShapeKey[id] != shapeKey(e) ||
                 (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
             if (changedShape) { createBody(e); continue; }
             if (!e.dynamic) setTransform(e);
@@ -373,6 +387,7 @@ public:
             lastVelocity[id] = e->vel;
             lastMass[id] = e->mass;
             lastLockRot[id] = e->lockrot;
+            lastShapeKey[id] = shapeKey(*e);
         }
     }
 
