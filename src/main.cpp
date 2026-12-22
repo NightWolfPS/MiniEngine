@@ -562,7 +562,7 @@ int main(int argc, char** argv) {
     int gizmoDragAxis = -1;
     glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f};
     glm::vec2 gizmoAxisScreen{0.f}, gizmoMouseStart{0.f}, gizmoCenterScreen{0.f};
-    float gizmoWorldPerPixel = 0.f, gizmoStartAngle = 0.f;
+    float gizmoWorldPerPixel = 0.f;
     struct GizmoSnapshot {
         int id;
         glm::vec3 localPos, localRot, localScale, worldPos;
@@ -687,7 +687,9 @@ int main(int argc, char** argv) {
                 } else if (gizmoMode == GizmoMode::Rotate) {
                     const glm::vec2 from = gizmoMouseStart - gizmoCenterScreen;
                     const glm::vec2 to = mouseNow - gizmoCenterScreen;
-                    const float angle = std::atan2(to.y, to.x) - std::atan2(from.y, from.x);
+                    float angle = std::atan2(to.y, to.x) - std::atan2(from.y, from.x);
+                    while (angle > glm::pi<float>()) angle -= glm::two_pi<float>();
+                    while (angle < -glm::pi<float>()) angle += glm::two_pi<float>();
                     const float degrees = glm::degrees(angle);
                     const glm::mat4 rotation = glm::rotate(glm::mat4(1.f), angle, axis);
                     for (const auto& snap : gizmoSnapshot) {
@@ -764,7 +766,6 @@ int main(int argc, char** argv) {
                             gizmoAxis = axes[bestAxis]; gizmoAxisScreen = bestDir;
                             gizmoMouseStart = glm::vec2((float)mx,(float)my);
                             gizmoCenterScreen = center;
-                            gizmoStartAngle = std::atan2((float)my-center.y, (float)mx-center.x);
                             gizmoSnapshot.clear();
                             for (int id : roots) {
                                 Entity* e = edit.get(id); if (!e) continue;
