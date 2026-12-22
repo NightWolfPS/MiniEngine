@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include "Scene.hpp"
 #include "Mesh.hpp"
 #include "Rooms.hpp"
@@ -184,7 +185,7 @@ void main(){
         glEnable(GL_DEPTH_TEST);
     }
 
-    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos) {
+    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr) {
         resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -314,7 +315,7 @@ void main(){
             if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
             glm::mat4 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
-            float hl = k == selected ? 1.f : 0.f; bool any = false;
+            float hl = (k == selected || (selectedMany && selectedMany->count(k))) ? 1.f : 0.f; bool any = false;
             glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);   // в какой комнате стоит объект
             for (auto& f : e.faces) if (!f.empty()) any = true;
             if (!any) { glUniform1i(U("uNLay"), 0); drawRange(m, e.color, hl, 0.f, 0, g.verts); continue; }
@@ -333,7 +334,7 @@ void main(){
             glUniform1i(U("uZone"), iso ? b.zone : 0);
             if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
             else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
-            drawRange(glm::mat4(1.f), col, b.ent == selected ? 1.f : 0.f, 0.f, 0, g.verts);
+            drawRange(glm::mat4(1.f), col, (b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f, 0.f, 0, g.verts);
         }
         glUniform1i(U("uZone"), 0);
         glUniform1i(U("uNLay"), 0);
@@ -344,7 +345,7 @@ void main(){
                 if (e.type == "mesh") continue;
                 glm::vec3 size = e.type == "trigger" ? e.scale : (e.type == "spawn" ? glm::vec3(0.8f, 1.8f, 0.8f) : glm::vec3(0.4f));
                 glm::vec3 col = e.type == "light" ? e.color : (e.type == "spawn" ? glm::vec3(0.2f, 1, 0.3f) : glm::vec3(1, 0.45f, 0.1f));
-                drawRange(worldOf(e) * glm::scale(glm::mat4(1), size), col, k == selected ? 1.f : 0.f, 1.f, 0, bg.verts);
+                drawRange(worldOf(e) * glm::scale(glm::mat4(1), size), col, (k == selected || (selectedMany && selectedMany->count(k))) ? 1.f : 0.f, 1.f, 0, bg.verts);
             }
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
