@@ -134,7 +134,8 @@ class PhysicsWorld {
             return result.Get();
         }
         if (e.mesh == "cube" || e.mesh == "none") {
-            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), 0.02f);
+            const float convexRadius = std::min(0.02f, 0.49f * std::min(scale.x, std::min(scale.y, scale.z)));
+            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), convexRadius);
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
@@ -166,7 +167,8 @@ class PhysicsWorld {
         for (size_t i = 0; i + 7 < mesh.v.size(); i += 8)
             points.emplace_back(mesh.v[i] * scale.x, mesh.v[i + 1] * scale.y, mesh.v[i + 2] * scale.z);
         if (points.size() < 4) {
-            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), 0.02f);
+            const float convexRadius = std::min(0.02f, 0.49f * std::min(scale.x, std::min(scale.y, scale.z)));
+            JPH::BoxShapeSettings settings(jvec(scale * 0.5f), convexRadius);
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
@@ -379,8 +381,11 @@ public:
             if (!e->lockrot) e->rot = euler(q);
             e->vel = gvec(bi.GetLinearVelocity(bodyId));
             float groundDistance = 0.f;
+            const float supportHalfHeight = e->mesh == "sphere"
+                ? 0.5f * std::max(std::abs(e->scale.x), std::max(std::abs(e->scale.y), std::abs(e->scale.z)))
+                : 0.5f * std::abs(e->scale.y);
             e->grounded = raycast(e->pos, glm::vec3(0.f, -1.f, 0.f),
-                std::max(0.2f, e->scale.y * 0.5f + 0.12f), id, groundDistance) >= 0;
+                std::max(0.2f, supportHalfHeight + 0.12f), id, groundDistance) >= 0;
             lastPosition[id] = e->pos;
             lastRotation[id] = e->rot;
             lastScale[id] = e->scale;
