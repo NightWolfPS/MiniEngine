@@ -554,14 +554,20 @@ int main(int argc, char** argv) {
 
     glm::vec3 ecam{0, 6, 12}; float eyaw = 0, epitch = -20;     // камера редактора
     double lx = 0, ly = 0; bool camDrag = false, captured = false, escPrev = false, leftMousePrev = false; int ignoreLook = 2;
-    // Манипулятор перемещения редактора (W): работает с верхним уровнем выбранной группы.
+    // Режимы трансформации редактора: W = Move, E = Rotate, R = Scale.
+    enum class GizmoMode { Move, Rotate, Scale };
+    GizmoMode gizmoMode = GizmoMode::Move;
+    bool prevW = false, prevE = false, prevR = false;
     bool gizmoDragging = false;
     int gizmoDragAxis = -1;
     glm::vec3 gizmoPivot{0.f}, gizmoAxis{0.f};
-    glm::vec2 gizmoAxisScreen{0.f};
-    glm::vec2 gizmoMouseStart{0.f};
-    float gizmoWorldPerPixel = 0.f;
-    struct GizmoSnapshot { int id; glm::vec3 localPos; glm::mat4 parentWorld; };
+    glm::vec2 gizmoAxisScreen{0.f}, gizmoMouseStart{0.f}, gizmoCenterScreen{0.f};
+    float gizmoWorldPerPixel = 0.f, gizmoStartAngle = 0.f;
+    struct GizmoSnapshot {
+        int id;
+        glm::vec3 localPos, localRot, localScale, worldPos;
+        glm::mat4 parentWorld;
+    };
     std::vector<GizmoSnapshot> gizmoSnapshot;
     auto last = std::chrono::steady_clock::now(); float acc = 0;
 
@@ -581,6 +587,13 @@ int main(int argc, char** argv) {
             else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
         }
         const bool editing = editorMode && !playing && !preview;
+        const bool keyW = key(GLFW_KEY_W), keyE = key(GLFW_KEY_E), keyR = key(GLFW_KEY_R);
+        if (editing && !io.WantCaptureKeyboard && !camDrag) {
+            if (keyW && !prevW) { gizmoMode = GizmoMode::Move; gizmoDragging = false; }
+            if (keyE && !prevE) { gizmoMode = GizmoMode::Rotate; gizmoDragging = false; }
+            if (keyR && !prevR) { gizmoMode = GizmoMode::Scale; gizmoDragging = false; }
+        }
+        prevW = keyW; prevE = keyE; prevR = keyR;
 
         bool wantCapture = false;
         if (editing) {
@@ -661,13 +674,37 @@ int main(int argc, char** argv) {
             if (!leftDown && gizmoDragging) { gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear(); }
             if (gizmoDragging && leftDown && gizmoDragAxis >= 0) {
                 const glm::vec2 mouseNow((float)mx, (float)my);
-                const float along = glm::dot(mouseNow - gizmoMouseStart, glm::vec2(gizmoAxisScreen));
-                const glm::vec3 worldDelta = gizmoAxis * (along * gizmoWorldPerPixel);
-                for (const auto& snap : gizmoSnapshot) {
-                    Entity* entity = edit.get(snap.id);
-                    if (!entity) continue;
-                    const glm::vec3 localDelta = glm::vec3(glm::inverse(snap.parentWorld) * glm::vec4(worldDelta, 0.f));
-                    entity->pos = snap.localPos + localDelta;
+                const glm::vec2 mouseDelta = mouseNow - gizmoMouseStart;
+                const float along = glm::dot(mouseDelta, gizmoAxisScreen);
+                const glm::vec3 axis = gizmoAxis;
+                if (gizmoMode == GizmoMode::Move) {
+                    const glm::vec3 worldDelta = axis * (along * gizmoWorldPerPixel);
+                    for (const auto& snap : gizmoSnapshot) {
+                        Entity* entity = edit.get(snap.id); if (!entity) continue;
+                        const glm::vec3 localDelta = glm::vec3(glm::inverse(snap.parentWorld) * glm::vec4(worldDelta, 0.f));
+                        entity->pos = snap.localPos + localDelta;
+                    }
+                } else if (gizmoMode == GizmoMode::Rotate) {
+                    const glm::vec2 from = gizmoMouseStart - gizmoCenterScreen;
+                    const glm::vec2 to = mouseNow - gizmoCenterScreen;
+                    const float angle = std::atan2(to.y, to.x) - std::atan2(from.y, from.x);
+                    const float degrees = glm::degrees(angle);
+                    const glm::mat4 rotation = glm::rotate(glm::mat4(1.f), angle, axis);
+                    for (const auto& snap : gizmoSnapshot) {
+                        Entity* entity = edit.get(snap.id); if (!entity) continue;
+                        const glm::vec3 worldPos = gizmoPivot + glm::vec3(rotation * glm::vec4(snap.worldPos - gizmoPivot, 0.f));
+                        entity->pos = glm::vec3(glm::inverse(snap.parentWorld) * glm::vec4(worldPos, 1.f));
+                        entity->rot[gizmoDragAxis] = snap.localRot[gizmoDragAxis] + degrees;
+                    }
+                } else if (gizmoMode == GizmoMode::Scale) {
+                    const float factor = glm::clamp(std::exp(along * 0.012f), 0.01f, 100.f);
+                    for (const auto& snap : gizmoSnapshot) {
+                        Entity* entity = edit.get(snap.id); if (!entity) continue;
+                        const float component = glm::dot(snap.worldPos - gizmoPivot, axis);
+                        const glm::vec3 worldPos = snap.worldPos + axis * (component * (factor - 1.f));
+                        entity->pos = glm::vec3(glm::inverse(snap.parentWorld) * glm::vec4(worldPos, 1.f));
+                        entity->scale[gizmoDragAxis] = std::max(0.001f, snap.localScale[gizmoDragAxis] * factor);
+                    }
                 }
             }
             if (leftPressed && !io.WantCaptureMouse && !camDrag && W > 0 && H > 0) {
@@ -702,20 +739,32 @@ int main(int argc, char** argv) {
                         gizmoWorldPerPixel = (2.f * depth * std::tan(glm::radians(35.f))) /
                                              std::max(io.DisplaySize.y, 1.f);
                         const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
-                        float best = 11.f; int bestAxis = -1; glm::vec2 bestDir(0.f);
-                        for (int a = 0; a < 3; ++a) {
-                            glm::vec2 end;
-                            if (!projectPoint(gizmoPivot + axes[a] * gizmoWorldPerPixel * 86.f, end)) continue;
-                            glm::vec2 d = end - center; float len2 = glm::dot(d,d);
-                            if (len2 < 1.f) continue;
-                            float t = glm::clamp(glm::dot(glm::vec2((float)mx,(float)my)-center,d)/len2,0.f,1.f);
-                            float dist = glm::length(glm::vec2((float)mx,(float)my)-(center+d*t));
-                            if (dist < best) { best = dist; bestAxis = a; bestDir = glm::normalize(d); }
+                        const glm::vec2 mouse((float)mx,(float)my);
+                        float best = 12.f; int bestAxis = -1; glm::vec2 bestDir(0.f);
+                        if (gizmoMode == GizmoMode::Rotate) {
+                            const float radius = glm::length(mouse - center);
+                            for (int a = 0; a < 3; ++a) {
+                                const float ringRadius = 38.f + 13.f * a;
+                                const float dist = std::abs(radius - ringRadius);
+                                if (dist < best) { best = dist; bestAxis = a; }
+                            }
+                        } else {
+                            for (int a = 0; a < 3; ++a) {
+                                glm::vec2 end;
+                                if (!projectPoint(gizmoPivot + axes[a] * gizmoWorldPerPixel * 86.f, end)) continue;
+                                glm::vec2 d = end - center; float len2 = glm::dot(d,d);
+                                if (len2 < 1.f) continue;
+                                float t = glm::clamp(glm::dot(mouse-center,d)/len2,0.f,1.f);
+                                float dist = glm::length(mouse-(center+d*t));
+                                if (dist < best) { best = dist; bestAxis = a; bestDir = glm::normalize(d); }
+                            }
                         }
                         if (bestAxis >= 0) {
                             gizmoDragging = true; gizmoDragAxis = bestAxis;
                             gizmoAxis = axes[bestAxis]; gizmoAxisScreen = bestDir;
                             gizmoMouseStart = glm::vec2((float)mx,(float)my);
+                            gizmoCenterScreen = center;
+                            gizmoStartAngle = std::atan2((float)my-center.y, (float)mx-center.x);
                             gizmoSnapshot.clear();
                             for (int id : roots) {
                                 Entity* e = edit.get(id); if (!e) continue;
@@ -724,7 +773,8 @@ int main(int argc, char** argv) {
                                     const Entity* parent = edit.get(e->parent);
                                     if (parent) parentWorld = edit.worldNoAlloc(*parent);
                                 }
-                                gizmoSnapshot.push_back({id, e->pos, parentWorld});
+                                gizmoSnapshot.push_back({id, e->pos, e->rot, e->scale,
+                                    glm::vec3(edit.worldNoAlloc(*e)[3]), parentWorld});
                             }
                         }
                     }
@@ -824,7 +874,12 @@ int main(int argc, char** argv) {
                 ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
                 ImGui::Separator();
                 ImGui::Text("Selection: %d object(s)", (int)selectedEntities.size());
-                ImGui::TextDisabled("Move gizmo: drag X / Y / Z axis in viewport");
+                if (ImGui::Button("W  Move")) gizmoMode = GizmoMode::Move;
+                ImGui::SameLine(); if (ImGui::Button("E  Rotate")) gizmoMode = GizmoMode::Rotate;
+                ImGui::SameLine(); if (ImGui::Button("R  Scale")) gizmoMode = GizmoMode::Scale;
+                const char* modeName = gizmoMode == GizmoMode::Move ? "Move" :
+                    (gizmoMode == GizmoMode::Rotate ? "Rotate" : "Scale");
+                ImGui::TextDisabled("Tool: %s | Drag colored handles", modeName);
                 if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
                 ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
@@ -1038,13 +1093,23 @@ int main(int argc, char** argv) {
                             const glm::vec3 axes[3] = {{1,0,0},{0,1,0},{0,0,1}};
                             const ImU32 colors[3] = {IM_COL32(235,75,65,255), IM_COL32(80,220,105,255), IM_COL32(75,145,255,255)};
                             ImDrawList* fg = ImGui::GetForegroundDrawList();
-                            for (int a=0;a<3;a++) {
-                                glm::vec4 ep = proj3 * view3 * glm::vec4(pivot + axes[a]*worldLen, 1.f);
-                                if (ep.w <= 1e-5f) continue;
-                                glm::vec3 en = glm::vec3(ep) / ep.w;
-                                ImVec2 end((en.x*0.5f+0.5f)*io.DisplaySize.x, (1.f-(en.y*0.5f+0.5f))*io.DisplaySize.y);
-                                fg->AddLine(center, end, colors[a], gizmoDragging && gizmoDragAxis==a ? 5.f : 3.f);
-                                fg->AddCircleFilled(end, 5.f, colors[a]);
+                            if (gizmoMode == GizmoMode::Rotate) {
+                                for (int a=0;a<3;a++) {
+                                    const float radius = 38.f + 13.f*a;
+                                    fg->AddCircle(center, radius, colors[a],
+                                        64, gizmoDragging && gizmoDragAxis==a ? 4.f : 2.f);
+                                }
+                            } else {
+                                for (int a=0;a<3;a++) {
+                                    glm::vec4 ep = proj3 * view3 * glm::vec4(pivot + axes[a]*worldLen, 1.f);
+                                    if (ep.w <= 1e-5f) continue;
+                                    glm::vec3 en = glm::vec3(ep) / ep.w;
+                                    ImVec2 end((en.x*0.5f+0.5f)*io.DisplaySize.x, (1.f-(en.y*0.5f+0.5f))*io.DisplaySize.y);
+                                    fg->AddLine(center, end, colors[a], gizmoDragging && gizmoDragAxis==a ? 5.f : 3.f);
+                                    if (gizmoMode == GizmoMode::Scale)
+                                        fg->AddRectFilled(ImVec2(end.x-5,end.y-5), ImVec2(end.x+5,end.y+5), colors[a]);
+                                    else fg->AddCircleFilled(end, 5.f, colors[a]);
+                                }
                             }
                             fg->AddCircleFilled(center, 4.f, IM_COL32(255,255,255,230));
                         }
