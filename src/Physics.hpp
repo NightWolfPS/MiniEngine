@@ -69,7 +69,7 @@ struct Physics {
     // Swept SAT for a translating OBB against a fixed OBB.
     static bool sweepObb(const Obb& moving, const Obb& fixed, glm::vec3 velocity, float maxTime, float& timeOut, glm::vec3& normalOut) {
         const glm::vec3 delta = moving.c - fixed.c;
-        float enter = 0.f, leave = maxTime; glm::vec3 enterNormal(0.f);
+        float enter = -FLT_MAX, leave = maxTime; glm::vec3 enterNormal(0.f);
         auto testAxis = [&](glm::vec3 axis) -> bool {
             const float len2 = glm::dot(axis, axis); if (len2 < 1e-10f) return true;
             axis /= std::sqrt(len2); float ra = 0.f, rb = 0.f;
@@ -77,15 +77,15 @@ struct Physics {
             const float radius = ra + rb, distance = glm::dot(delta, axis), speed = glm::dot(velocity, axis);
             if (std::abs(speed) < 1e-8f) return std::abs(distance) <= radius;
             float t0 = (-radius - distance) / speed, t1 = (radius - distance) / speed;
-            glm::vec3 n0 = distance + speed * t0 < 0.f ? -axis : axis;
             if (t0 > t1) std::swap(t0, t1);
+            glm::vec3 n0 = distance + speed * t0 < 0.f ? -axis : axis;
             if (t0 > enter) { enter = t0; enterNormal = n0; }
             leave = std::min(leave, t1); return enter <= leave;
         };
         for (int i = 0; i < 3; ++i) if (!testAxis(moving.u[i])) return false;
         for (int i = 0; i < 3; ++i) if (!testAxis(fixed.u[i])) return false;
         for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) if (!testAxis(glm::cross(moving.u[i], fixed.u[j]))) return false;
-        if (leave < 0.f || enter > maxTime || enterNormal == glm::vec3(0.f)) return false;
+        if (leave < 0.f || enter < 0.f || enter > maxTime || glm::dot(enterNormal, enterNormal) < 1e-10f) return false;
         if (enter < 1e-6f && glm::dot(velocity, enterNormal) >= 0.f) return false;
         timeOut = std::max(0.f, enter); normalOut = enterNormal; return true;
     }
@@ -134,13 +134,15 @@ struct Physics {
         }
         constexpr float MAX_TRAVEL_PER_SUBSTEP = 0.10f;
         constexpr int MAX_PHYSICS_SUBSTEPS = 256;
-        const int substeps = std::clamp((int)std::ceil(maxTravel / MAX_TRAVEL_PER_SUBSTEP), 1, MAX_PHYSICS_SUBSTEPS);
+        const float requestedSubsteps = maxTravel / MAX_TRAVEL_PER_SUBSTEP;
+        const int substeps = requestedSubsteps >= (float)MAX_PHYSICS_SUBSTEPS
+            ? MAX_PHYSICS_SUBSTEPS : std::max(1, (int)std::ceil(requestedSubsteps));
         const float subDt = dt / (float)substeps;
         for (int substep = 0; substep < substeps; ++substep) {
             for (int id : ids) {
                 Entity& e = s.ents[id]; if (!e.dynamic) continue;
                 e.vel += gravity * subDt; float remaining = subDt;
-                for (int sweep = 0; sweep < 3 && remaining > 1e-6f; ++sweep) {
+                for (int sweep = 0; isBoxShape(e) && sweep < 3 && remaining > 1e-6f; ++sweep) {
                     float earliest = remaining; glm::vec3 hitNormal(0.f); bool hit = false;
                     for (int otherId : ids) {
                         if (otherId == id) continue;
