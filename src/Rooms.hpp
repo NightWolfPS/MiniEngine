@@ -41,6 +41,13 @@ struct RoomData {
     std::vector<int> zoneLargeRooms;
 
     static long long key(int x, int y, int z) { return ((long long)(x + 4096) << 40) ^ ((long long)(y + 4096) << 20) ^ (long long)(z + 4096); }
+    static bool zoneCoord(float value, int& out) {
+        const double cell = std::floor((double)value / (double)zoneCell);
+        constexpr int limit = 1 << 20;
+        if (!std::isfinite(cell) || cell < -limit || cell >= limit) return false;
+        out = (int)cell;
+        return true;
+    }
     static bool zoneKey(int x, int y, int z, uint64_t& out) {
         constexpr int bias = 1 << 20;
         constexpr int limit = 1 << 20;
@@ -78,11 +85,10 @@ struct RoomData {
             return z;
         }
 
-        const int x = (int)std::floor(p.x / zoneCell);
-        const int y = (int)std::floor(p.y / zoneCell);
-        const int zz = (int)std::floor(p.z / zoneCell);
+        int x = 0, y = 0, zz = 0;
         uint64_t k = 0;
-        if (zoneKey(x, y, zz, k)) {
+        if (zoneCoord(p.x, x) && zoneCoord(p.y, y) && zoneCoord(p.z, zz) &&
+            zoneKey(x, y, zz, k)) {
             auto it = zoneGrid.find(k);
             if (it != zoneGrid.end()) for (int index : it->second) testRoom(index);
         }
@@ -206,15 +212,16 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         const glm::vec3 radius(room.bound);
         const glm::vec3 lo = room.center - radius;
         const glm::vec3 hi = room.center + radius;
-        const int x0 = (int)std::floor(lo.x / RoomData::zoneCell);
-        const int x1 = (int)std::floor(hi.x / RoomData::zoneCell);
-        const int y0 = (int)std::floor(lo.y / RoomData::zoneCell);
-        const int y1 = (int)std::floor(hi.y / RoomData::zoneCell);
-        const int z0 = (int)std::floor(lo.z / RoomData::zoneCell);
-        const int z1 = (int)std::floor(hi.z / RoomData::zoneCell);
-        const uint64_t nx = (uint64_t)(x1 - (int64_t)x0 + 1);
-        const uint64_t ny = (uint64_t)(y1 - (int64_t)y0 + 1);
-        const uint64_t nz = (uint64_t)(z1 - (int64_t)z0 + 1);
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+        if (!RoomData::zoneCoord(lo.x, x0) || !RoomData::zoneCoord(hi.x, x1) ||
+            !RoomData::zoneCoord(lo.y, y0) || !RoomData::zoneCoord(hi.y, y1) ||
+            !RoomData::zoneCoord(lo.z, z0) || !RoomData::zoneCoord(hi.z, z1)) {
+            rd->zoneLargeRooms.push_back(i);
+            continue;
+        }
+        const uint64_t nx = (uint64_t)((int64_t)x1 - x0 + 1);
+        const uint64_t ny = (uint64_t)((int64_t)y1 - y0 + 1);
+        const uint64_t nz = (uint64_t)((int64_t)z1 - z0 + 1);
         if (nx == 0 || ny == 0 || nz == 0 ||
             nx > MAX_ZONE_CELLS_PER_ROOM ||
             ny > MAX_ZONE_CELLS_PER_ROOM / nx ||
@@ -223,25 +230,13 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             continue;
         }
 
-        bool valid = true;
-        for (int x = x0; x <= x1 && valid; ++x)
-            for (int y = y0; y <= y1 && valid; ++y)
+        for (int x = x0; x <= x1; ++x)
+            for (int y = y0; y <= y1; ++y)
                 for (int z = z0; z <= z1; ++z) {
                     uint64_t key = 0;
-                    if (!RoomData::zoneKey(x, y, z, key)) { valid = false; break; }
+                    RoomData::zoneKey(x, y, z, key);
                     rd->zoneGrid[key].push_back(i);
                 }
-        if (!valid) {
-            // При выходе за диапазон удаляем частичные записи и проверяем комнату
-            // через отдельный список, не допуская пропуска зоны.
-            for (auto it = rd->zoneGrid.begin(); it != rd->zoneGrid.end();) {
-                auto& entries = it->second;
-                entries.erase(std::remove(entries.begin(), entries.end(), i), entries.end());
-                if (entries.empty()) it = rd->zoneGrid.erase(it);
-                else ++it;
-            }
-            rd->zoneLargeRooms.push_back(i);
-        }
     }
 
     // Геометрия каждой группы. Ключ зависит от состава группы и всех данных,
