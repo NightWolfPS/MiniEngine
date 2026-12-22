@@ -233,6 +233,9 @@ class PhysicsWorld {
                 &characterSettings, jrvec(e.pos), rotation(e), userData, system.get());
             const JPH::BodyID innerBody = character->GetInnerBodyID();
             if (innerBody.IsInvalid()) return false;
+            // The proxy is query-visible (raycasts/triggers) but must not apply a second
+            // rigid-body push; CharacterVirtual handles dynamic-body impulses itself.
+            system->GetBodyInterface().SetIsSensor(innerBody, true);
 
             bodies[e.id] = innerBody;
             characters[e.id] = std::move(character);
