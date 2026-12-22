@@ -91,6 +91,8 @@ class PhysicsWorld {
     std::unordered_map<int, glm::vec3> lastRotation;
     std::unordered_map<int, glm::vec3> lastScale;
     std::unordered_map<int, glm::vec3> lastVelocity;
+    std::unordered_map<int, float> lastMass;
+    std::unordered_map<int, bool> lastLockRot;
     std::unordered_map<int, JPH::BodyID> roomBodies;
     uint64_t roomVersion = 0;
     bool ready = false;
@@ -175,6 +177,8 @@ class PhysicsWorld {
         lastRotation.erase(id);
         lastScale.erase(id);
         lastVelocity.erase(id);
+        lastMass.erase(id);
+        lastLockRot.erase(id);
     }
 
     bool createBody(Entity& e) {
@@ -211,6 +215,8 @@ class PhysicsWorld {
         lastRotation[e.id] = e.rot;
         lastScale[e.id] = e.scale;
         lastVelocity[e.id] = e.vel;
+        lastMass[e.id] = e.mass;
+        lastLockRot[e.id] = e.lockrot;
         if (dynamic) system->GetBodyInterface().SetLinearVelocity(id, jvec(e.vel));
         return true;
     }
@@ -285,7 +291,7 @@ public:
             bi.RemoveBody(bodyId);
             bi.DestroyBody(bodyId);
         }
-        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear();
+        bodies.clear(); lastPosition.clear(); lastRotation.clear(); lastScale.clear(); lastVelocity.clear(); lastMass.clear(); lastLockRot.clear();
         for (auto& [entityId, bodyId] : roomBodies) {
             bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
         }
@@ -325,6 +331,7 @@ public:
             auto it = bodies.find(id);
             if (force || it == bodies.end()) { createBody(e); continue; }
             const bool changedShape = lastScale[id] != e.scale ||
+                lastMass[id] != e.mass || lastLockRot[id] != e.lockrot ||
                 (e.dynamic != (system->GetBodyInterface().GetMotionType(it->second) == JPH::EMotionType::Dynamic));
             if (changedShape) { createBody(e); continue; }
             if (!e.dynamic) setTransform(e);
@@ -364,6 +371,8 @@ public:
             lastRotation[id] = e->rot;
             lastScale[id] = e->scale;
             lastVelocity[id] = e->vel;
+            lastMass[id] = e->mass;
+            lastLockRot[id] = e->lockrot;
         }
     }
 
@@ -406,6 +415,8 @@ public:
         const JPH::BodyID* ignored = nullptr;
         auto ignoredIt = bodies.find(ignoreEntity);
         if (ignoreEntity >= 0 && ignoredIt != bodies.end()) ignored = &ignoredIt->second;
+        auto ignoredRoomIt = roomBodies.find(ignoreEntity);
+        if (!ignored && ignoreEntity >= 0 && ignoredRoomIt != roomBodies.end()) ignored = &ignoredRoomIt->second;
         IgnoreFilter filter(ignored);
         if (!system->GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter)) return -1;
         const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID);
