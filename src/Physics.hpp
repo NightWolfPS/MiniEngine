@@ -122,7 +122,7 @@ struct Physics {
             bodyRadii.emplace(id, md.bound * std::max(sc.x, std::max(sc.y, sc.z)));
         }
         auto bodyRadius = [&](int id) { return bodyRadii[id]; };
-        auto cellRange = [](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
+        auto cellRange = [GRID_CELL](glm::vec3 p, float radius, int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(radius)) return false;
             x0 = (int)std::floor((p.x - radius) / GRID_CELL);
             y0 = (int)std::floor((p.y - radius) / GRID_CELL);
