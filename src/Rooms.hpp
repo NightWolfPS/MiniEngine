@@ -177,12 +177,24 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
 
 // Пересобирает комнаты, если они изменились (по хэшу). throttle: в редакторе при перетаскивании не чаще раза в 250 мс.
 inline void ensureRooms(Scene& s, bool throttle = false) {
-    uint64_t sig = roomSignature(s);
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+
+    // Проверку сигнатуры тоже ограничиваем по частоте: она обходит все комнаты
+    // и вычисляет мировые матрицы. Physics и Renderer вызывают эту функцию
+    // независимо, поэтому throttle должен срабатывать до roomSignature().
+    if (throttle && s.rooms && last.time_since_epoch().count() &&
+        now - last < std::chrono::milliseconds(250))
+        return;
+
+    if (throttle && s.rooms) last = now;
+
+    const uint64_t sig = roomSignature(s);
     static const uint64_t emptySig = 1469598103934665603ull;
     if (sig == s.roomSig && (s.rooms || sig == emptySig)) return;
     if (sig == emptySig) { s.rooms.reset(); s.roomSig = sig; return; }
-    static std::chrono::steady_clock::time_point last{};
-    auto now = std::chrono::steady_clock::now();
-    if (throttle && s.rooms && now - last < std::chrono::milliseconds(250)) return;
-    s.rooms = buildRooms(s); s.roomSig = sig; last = std::chrono::steady_clock::now();
+
+    s.rooms = buildRooms(s);
+    s.roomSig = sig;
+    last = now;
 }
