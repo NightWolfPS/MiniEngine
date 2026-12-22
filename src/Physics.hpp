@@ -26,6 +26,9 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 
 #include <glm/gtc/quaternion.hpp>
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
 #include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
 #include <cmath>
@@ -221,8 +224,8 @@ class PhysicsWorld {
             characterSettings.mShape = shape;
             characterSettings.mInnerBodyShape = shape; // keeps raycasts and trigger queries aware of the player
             characterSettings.mInnerBodyLayer = LAYER_MOVING;
-            characterSettings.mMass = std::clamp(e.mass, 1.f, 20.f);
-            characterSettings.mMaxStrength = 500.f;
+            characterSettings.mMass = std::clamp(e.mass, 1.f, 5.f);
+            characterSettings.mMaxStrength = 100.f;
             characterSettings.mMaxSlopeAngle = JPH::DegreesToRadians(50.f);
             characterSettings.mEnhancedInternalEdgeRemoval = true;
             characterSettings.mPredictiveContactDistance = 0.12f;
@@ -249,7 +252,7 @@ class PhysicsWorld {
             return true;
         }
 
-        JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
+        JPH::BodyCreationSettings settings(shape.GetPtr(), jrvec(e.pos), rotation(e),
             dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
             dynamic ? LAYER_MOVING : LAYER_STATIC);
         settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
@@ -304,7 +307,10 @@ class PhysicsWorld {
             triangles.reserve(roomTris.size());
             for (const RoomTri* tri : roomTris) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
-                for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri->p[k]));
+                for (int k = 0; k < 3; ++k) {
+                    const glm::vec3& p = tri->p[k];
+                    vertices.emplace_back(p.x, p.y, p.z);
+                }
                 triangles.emplace_back(base, base + 1, base + 2);
             }
             if (triangles.empty()) continue;
@@ -443,7 +449,7 @@ public:
 
     void step(float dt) {
         if (!ready || !std::isfinite(dt) || dt <= 0.f) return;
-        ensureRooms(scene);
+        ensureRooms(scene, true);
         syncBodies();
         rebuildRooms();
         const float stepDt = std::clamp(dt, 1.f / 1000.f, 1.f / 15.f);
@@ -457,13 +463,20 @@ public:
         const auto objectLayerFilter = system->GetDefaultLayerFilter(LAYER_MOVING);
         const JPH::BodyFilter bodyFilter;
         const JPH::ShapeFilter shapeFilter;
-        const JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        // This is an FPS-style controller, not a stair-climbing character.
+        // The default 0.4 m step-up can make a player climb vertical walls.
+        characterUpdateSettings.mWalkStairsStepUp = JPH::Vec3::sZero();
         for (auto& [id, character] : characters) {
             Entity* e = scene.get(id);
             if (!e || !e->dynamic) continue;
 
             glm::vec3 velocity = e->vel;
-            if (character->IsSupported() && velocity.y <= 0.f) {
+            // IsSupported() is also true for OnSteepGround (including vertical walls).
+            // Only walkable ground may cancel gravity and provide platform velocity.
+            const bool onWalkableGround =
+                character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+            if (onWalkableGround && velocity.y <= 0.f) {
                 const glm::vec3 groundVelocity = gvec(character->GetGroundVelocity());
                 velocity += groundVelocity;
                 velocity.y = groundVelocity.y;
@@ -471,6 +484,9 @@ public:
                 velocity.y += gravity.GetY() * stepDt;
             }
 
+            // Remove the part of the desired velocity that pushes into steep walls.
+            // This preserves gravity and tangential movement while preventing wall adhesion.
+            velocity = gvec(character->CancelVelocityTowardsSteepSlopes(jvec(velocity)));
             character->SetLinearVelocity(jvec(velocity));
             character->ExtendedUpdate(stepDt, gravity, characterUpdateSettings,
                 broadPhaseFilter, objectLayerFilter, bodyFilter, shapeFilter, *tempAllocator);
@@ -478,7 +494,8 @@ public:
             const JPH::RVec3 p = character->GetPosition();
             e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
             e->vel = gvec(character->GetLinearVelocity());
-            e->grounded = character->IsSupported();
+            // Steep walls are contacts, not walkable support: keep gravity active there.
+            e->grounded = character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
 
             lastPosition[id] = e->pos;
             lastRotation[id] = e->rot;
