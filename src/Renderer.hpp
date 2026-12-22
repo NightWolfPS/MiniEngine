@@ -203,7 +203,9 @@ void main(){
         glUniform3fv(U("uCam"), 1, glm::value_ptr(cam));
         glUniform3fv(U("uAmbient"), 1, glm::value_ptr(s.ambient)); glUniform1f(U("uSun"), s.sun);
 
-        ensureRooms(s, true);
+        // Визуальная геометрия комнаты должна следовать за трансформацией без 250 мс задержки.
+        // Физические коллайдеры синхронизируются отдельно с ограниченной частотой.
+        ensureRooms(s, false);
         const bool iso = s.lightIsolation && s.rooms;   // изоляция света включена и комнаты есть
         // до 8 ближайших к камере источников света
         struct Lt { glm::vec3 p, c; float r, d; bool sh; int zone; }; std::vector<Lt> ls;
