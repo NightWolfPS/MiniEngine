@@ -190,7 +190,7 @@ class PhysicsWorld {
         settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
         settings.mFriction = 0.65f;
         settings.mRestitution = 0.05f;
-        settings.mEnhancedInternalEdgeRemoval = !dynamic;
+        settings.mEnhancedInternalEdgeRemoval = true;
         if (dynamic) {
             settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             settings.mMassPropertiesOverride.mMass = std::clamp(
@@ -384,7 +384,7 @@ public:
         system->GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.f),
             transform, settings, jrvec(center), collector);
         for (const auto& hit : collector.mHits) {
-            const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID);
+            const JPH::uint64 data = system->GetBodyInterface().GetUserData(hit.mBodyID2);
             if (data == 0) continue;
             const int id = static_cast<int>(static_cast<uint32_t>(data - 1));
             if (id != ignoreEntity && id == targetEntity) return true;
