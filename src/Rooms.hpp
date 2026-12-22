@@ -308,11 +308,12 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     // Триангуляция CSG-контуров кэшируется отдельно от зон и корзин:
     // при изменении соседней комнаты неизменившиеся группы не разбирают полигоны повторно.
     for (const CachedGroup& group : allGroups) {
-        auto cached = previousRooms ? previousRooms->groupTriangles.find(group.key) :
-                                       std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RoomSourceTri>>>::const_iterator{};
-        if (previousRooms && cached != previousRooms->groupTriangles.end()) {
-            rd->groupTriangles.emplace(group.key, cached->second);
-            continue;
+        if (previousRooms) {
+            auto cached = previousRooms->groupTriangles.find(group.key);
+            if (cached != previousRooms->groupTriangles.end()) {
+                rd->groupTriangles.emplace(group.key, cached->second);
+                continue;
+            }
         }
 
         auto triangles = std::make_shared<std::vector<RoomSourceTri>>();
