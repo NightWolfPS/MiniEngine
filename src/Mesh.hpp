@@ -13,6 +13,7 @@ struct MeshData {
     std::string key;
     std::vector<float> v;                     // вершины: pos(3) normal(3) uv(2); каждые 3 вершины = треугольник
     int first[6] = {0, 0, 0, 0, 0, 0}, count[6] = {0, 0, 0, 0, 0, 0};   // диапазон вершин каждого слота
+    std::vector<int> triangleSurface;           // surface id for each triangle, in vertex-array order
     glm::vec3 wU[6], wV[6];                   // размер грани в метрах = dot(abs(scale), wU/wV) (для "Tile per meter")
     std::vector<glm::vec3> hull;              // вершины для коллайдера
     float bound = 0.9f;                       // радиус описанной сферы (единичное пространство)
@@ -34,13 +35,19 @@ inline std::vector<std::pair<int, const char*>> slotsOf(const Entity& e) {
 namespace meshgen {
 struct Vtx { glm::vec3 p, n; glm::vec2 uv; };
 struct Builder {
-    std::vector<float> slot[6]; bool flat = true;
-    void tri(int sl, Vtx a, Vtx b, Vtx c, glm::vec3 outFrom = glm::vec3(0)) {
+    std::vector<float> slot[6];
+    std::vector<int> surface[6];
+    int nextSurface = 0;
+    bool flat = true;
+    void tri(int sl, Vtx a, Vtx b, Vtx c, glm::vec3 outFrom = glm::vec3(0), int surfaceId = -1) {
+        if (surfaceId < 0) surfaceId = nextSurface++;
+        else nextSurface = std::max(nextSurface, surfaceId + 1);
         if (flat) {
             glm::vec3 fn = glm::cross(b.p - a.p, c.p - a.p); float l = glm::length(fn);
             if (l > 1e-9f) { fn /= l; if (glm::dot(fn, (a.p + b.p + c.p) / 3.f - outFrom) < 0) fn = -fn; a.n = b.n = c.n = fn; }
         }
         for (Vtx* q : {&a, &b, &c}) slot[sl].insert(slot[sl].end(), {q->p.x, q->p.y, q->p.z, q->n.x, q->n.y, q->n.z, q->uv.x, q->uv.y});
+        surface[sl].push_back(surfaceId);
     }
 };
 }
@@ -59,6 +66,10 @@ inline MeshData buildMesh(const Entity& e) {
             m.first[i] = e.geometryFirst[i];
             m.count[i] = e.geometryCount[i];
         }
+        const size_t triangleCount = m.v.size() / 24;
+        m.triangleSurface.resize(triangleCount);
+        for (size_t tri = 0; tri < triangleCount; ++tri)
+            m.triangleSurface[tri] = tri < e.geometrySurface.size() ? e.geometrySurface[tri] : static_cast<int>(tri);
         std::map<std::tuple<int, int, int>, int> seen;
         m.bound = 0.f;
         for (size_t i = 0; i + 7 < m.v.size(); i += 8) {
@@ -107,9 +118,9 @@ inline MeshData buildMesh(const Entity& e) {
         auto Nrm = [&](float ph) { return glm::normalize(glm::vec3(std::sin(ph), rc, std::cos(ph))); };
         for (int f = 0; f < N; f++) {
             float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
-            if (e.smooth) B.tri(0, Vtx{apex, Nrm(pc), {(f + 0.5f) / N, 0}}, Vtx{Pb(a), Nrm(a), {f / (float)N, 1}}, Vtx{Pb(b), Nrm(b), {(f + 1) / (float)N, 1}});
-            else B.tri(0, Vtx{apex, {}, {0.5f, 0}}, Vtx{Pb(a), {}, {0, 1}}, Vtx{Pb(b), {}, {1, 1}});
-            B.tri(3, Vtx{glm::vec3(0, -0.5f, 0), {0, -1, 0}, {0.5f, 0.5f}}, Vtx{Pb(a), {0, -1, 0}, {Pb(a).x + 0.5f, 0.5f - Pb(a).z}}, Vtx{Pb(b), {0, -1, 0}, {Pb(b).x + 0.5f, 0.5f - Pb(b).z}});
+            if (e.smooth) B.tri(0, Vtx{apex, Nrm(pc), {(f + 0.5f) / N, 0}}, Vtx{Pb(a), Nrm(a), {f / (float)N, 1}}, Vtx{Pb(b), Nrm(b), {(f + 1) / (float)N, 1}}, glm::vec3(0), f);
+            else B.tri(0, Vtx{apex, {}, {0.5f, 0}}, Vtx{Pb(a), {}, {0, 1}}, Vtx{Pb(b), {}, {1, 1}}, glm::vec3(0), f);
+            B.tri(3, Vtx{glm::vec3(0, -0.5f, 0), {0, -1, 0}, {0.5f, 0.5f}}, Vtx{Pb(a), {0, -1, 0}, {Pb(a).x + 0.5f, 0.5f - Pb(a).z}}, Vtx{Pb(b), {0, -1, 0}, {Pb(b).x + 0.5f, 0.5f - Pb(b).z}}, glm::vec3(0), N);
         }
         m.hull.push_back(apex); for (int f = 0; f < N; f++) m.hull.push_back(Pb(2 * PI * f / N - PI / N));
         float kk = e.smooth ? N * k : k; m.wU[0] = glm::vec3(kk, 0, kk); m.wU[3] = glm::vec3(1, 0, 0); m.wV[3] = glm::vec3(0, 0, 1);
@@ -122,9 +133,9 @@ inline MeshData buildMesh(const Entity& e) {
             float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
             float ua = e.smooth ? f / (float)N : 0.f, ub = e.smooth ? (f + 1) / (float)N : 1.f;
             Vtx at{P(a, .5f), Nrm(a), {ua, 0}}, bt{P(b, .5f), Nrm(b), {ub, 0}}, bb{P(b, -.5f), Nrm(b), {ub, 1}}, ab{P(a, -.5f), Nrm(a), {ua, 1}};
-            B.tri(0, at, bt, bb); B.tri(0, at, bb, ab);
-            B.tri(2, Vtx{glm::vec3(0, .5f, 0), {0, 1, 0}, {.5f, .5f}}, Vtx{at.p, {0, 1, 0}, {at.p.x + .5f, at.p.z + .5f}}, Vtx{bt.p, {0, 1, 0}, {bt.p.x + .5f, bt.p.z + .5f}});
-            B.tri(3, Vtx{glm::vec3(0, -.5f, 0), {0, -1, 0}, {.5f, .5f}}, Vtx{ab.p, {0, -1, 0}, {ab.p.x + .5f, .5f - ab.p.z}}, Vtx{bb.p, {0, -1, 0}, {bb.p.x + .5f, .5f - bb.p.z}});
+            B.tri(0, at, bt, bb, glm::vec3(0), f); B.tri(0, at, bb, ab, glm::vec3(0), f);
+            B.tri(2, Vtx{glm::vec3(0, .5f, 0), {0, 1, 0}, {.5f, .5f}}, Vtx{at.p, {0, 1, 0}, {at.p.x + .5f, at.p.z + .5f}}, Vtx{bt.p, {0, 1, 0}, {bt.p.x + .5f, bt.p.z + .5f}}, glm::vec3(0), N);
+            B.tri(3, Vtx{glm::vec3(0, -.5f, 0), {0, -1, 0}, {.5f, .5f}}, Vtx{ab.p, {0, -1, 0}, {ab.p.x + .5f, .5f - ab.p.z}}, Vtx{bb.p, {0, -1, 0}, {bb.p.x + .5f, .5f - bb.p.z}}, glm::vec3(0), N + 1);
             m.hull.push_back(at.p); m.hull.push_back(ab.p);
         }
         float kk = e.smooth ? N * k : k; m.wU[0] = glm::vec3(kk, 0, kk);
@@ -139,13 +150,17 @@ inline MeshData buildMesh(const Entity& e) {
             glm::vec3 U = std::abs(n.y) > 0.5f ? glm::vec3(0, 0, n.y > 0 ? -1.f : 1.f) : glm::vec3(0, 1, 0);
             glm::vec3 R = glm::cross(U, n); m.wU[f] = glm::abs(R); m.wV[f] = glm::abs(U);
             glm::vec3 c[4] = {n*.5f - R*.5f - U*.5f, n*.5f + R*.5f - U*.5f, n*.5f + R*.5f + U*.5f, n*.5f - R*.5f + U*.5f};
-            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[1], n, uv[1]}, Vtx{c[2], n, uv[2]});
-            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[2], n, uv[2]}, Vtx{c[3], n, uv[3]});
+            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[1], n, uv[1]}, Vtx{c[2], n, uv[2]}, glm::vec3(0), f);
+            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[2], n, uv[2]}, Vtx{c[3], n, uv[3]}, glm::vec3(0), f);
         }
         for (int x = -1; x <= 1; x += 2) for (int y = -1; y <= 1; y += 2) for (int z = -1; z <= 1; z += 2) m.hull.push_back(glm::vec3(x, y, z) * 0.5f);
     }
     // склеиваем слоты в один массив
-    for (int i = 0; i < 6; i++) { m.first[i] = (int)m.v.size() / 8; m.count[i] = (int)B.slot[i].size() / 8; m.v.insert(m.v.end(), B.slot[i].begin(), B.slot[i].end()); }
+    for (int i = 0; i < 6; i++) {
+        m.first[i] = (int)m.v.size() / 8; m.count[i] = (int)B.slot[i].size() / 8;
+        m.v.insert(m.v.end(), B.slot[i].begin(), B.slot[i].end());
+        m.triangleSurface.insert(m.triangleSurface.end(), B.surface[i].begin(), B.surface[i].end());
+    }
     float bd = 0.f; for (size_t i = 0; i + 2 < m.v.size(); i += 8) bd = std::max(bd, glm::length(glm::vec3(m.v[i], m.v[i + 1], m.v[i + 2])));
     m.bound = bd;
     if (m.hull.empty()) {   // уникальные вершины меша (для выпуклой оболочки коллайдера)
