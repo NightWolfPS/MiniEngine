@@ -363,7 +363,19 @@ void main(){
                     if (sid >= 0 && static_cast<size_t>(sid) < e.surfaceFaces.size() &&
                         !e.surfaceFaces[static_cast<size_t>(sid)].empty())
                         layers = &e.surfaceFaces[static_cast<size_t>(sid)];
-                    else if (!e.faces[slot].empty())
+                    // Old custom scenes stored one material entry per triangle.
+                    // If the grouped surface has no direct entry, reuse the first
+                    // non-empty legacy entry belonging to any triangle on that plane.
+                    if (!layers && e.mesh == "custom" && e.geometrySurface.empty() &&
+                        !e.surfaceFaces.empty()) {
+                        for (size_t legacyTri = 0; legacyTri < md.triangleSurface.size(); ++legacyTri) {
+                            if (md.triangleSurface[legacyTri] != sid ||
+                                legacyTri >= e.surfaceFaces.size() || e.surfaceFaces[legacyTri].empty()) continue;
+                            layers = &e.surfaceFaces[legacyTri];
+                            break;
+                        }
+                    }
+                    if (!layers && !e.faces[slot].empty())
                         layers = &e.faces[slot];
 
                     size_t end = run + 1;
@@ -375,7 +387,16 @@ void main(){
                         if (nextId >= 0 && static_cast<size_t>(nextId) < e.surfaceFaces.size() &&
                             !e.surfaceFaces[static_cast<size_t>(nextId)].empty())
                             nextLayers = &e.surfaceFaces[static_cast<size_t>(nextId)];
-                        else if (!e.faces[slot].empty())
+                        if (!nextLayers && e.mesh == "custom" && e.geometrySurface.empty() &&
+                            !e.surfaceFaces.empty()) {
+                            for (size_t legacyTri = 0; legacyTri < md.triangleSurface.size(); ++legacyTri) {
+                                if (md.triangleSurface[legacyTri] != nextId ||
+                                    legacyTri >= e.surfaceFaces.size() || e.surfaceFaces[legacyTri].empty()) continue;
+                                nextLayers = &e.surfaceFaces[legacyTri];
+                                break;
+                            }
+                        }
+                        if (!nextLayers && !e.faces[slot].empty())
                             nextLayers = &e.faces[slot];
                         const bool currentSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
                             ? selectedSurfaces->count(sid) != 0
