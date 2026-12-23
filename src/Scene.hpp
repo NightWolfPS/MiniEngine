@@ -47,6 +47,12 @@ struct Entity {
     std::vector<int> geometrySurface;                 // surface id per triangle for custom geometry
     std::array<int, 6> geometryFirst{0, 0, 0, 0, 0, 0};
     std::array<int, 6> geometryCount{0, 0, 0, 0, 0, 0};
+    // Boolean-edited rooms keep their outer shell in geometry and their cavity separately.
+    bool roomBooleanGeometry = false;
+    std::vector<float> roomInnerGeometry;
+    std::vector<int> roomInnerGeometrySurface;
+    std::array<int, 6> roomInnerGeometryFirst{0, 0, 0, 0, 0, 0};
+    std::array<int, 6> roomInnerGeometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
 };
 
@@ -243,7 +249,7 @@ struct Scene {
             f << "e id=" << e.id << " parent=" << e.parent << " owner=" << e.owner << " name=" << tok(e.name) << " type=" << tok(e.type)
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
-              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
+              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " rgeom=" << (int)e.roomBooleanGeometry << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
               << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
@@ -273,6 +279,30 @@ struct Scene {
                         char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.geometry[i]); f << number;
                     }
                     f << "\n";
+                }
+            }
+            if (e.roomBooleanGeometry) {
+                f << "rg id=" << e.id << " slots=";
+                for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.roomInnerGeometryFirst[i] << "," << e.roomInnerGeometryCount[i]; }
+                f << "\n";
+                if (!e.roomInnerGeometrySurface.empty()) {
+                    constexpr size_t SURFACE_CHUNK = 192;
+                    for (size_t offset = 0; offset < e.roomInnerGeometrySurface.size(); offset += SURFACE_CHUNK) {
+                        const size_t end = std::min(e.roomInnerGeometrySurface.size(), offset + SURFACE_CHUNK);
+                        f << "rgs id=" << e.id << " offset=" << offset << " data=";
+                        for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.roomInnerGeometrySurface[i]; }
+                        f << "\\n";
+                    }
+                }
+                constexpr size_t CHUNK = 192;
+                for (size_t offset = 0; offset < e.roomInnerGeometry.size(); offset += CHUNK) {
+                    const size_t end = std::min(e.roomInnerGeometry.size(), offset + CHUNK);
+                    f << "rg id=" << e.id << " offset=" << offset << " data=";
+                    for (size_t i = offset; i < end; ++i) {
+                        if (i != offset) f << ",";
+                        char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.roomInnerGeometry[i]); f << number;
+                    }
+                    f << "\\n";
                 }
             }
         }
@@ -305,7 +335,7 @@ struct Scene {
                     else if (k == "script") e.script = untok(v); else if (k == "action") e.action = untok(v); else if (k == "target") e.target = untok(v);
                     else if (k == "pos") e.pos = v3(v); else if (k == "rot") e.rot = v3(v); else if (k == "scale") e.scale = v3(v); else if (k == "color") e.color = v3(v);
                     else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1";
-                    else if (k == "room") e.room = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
+                    else if (k == "room") e.room = v == "1"; else if (k == "rgeom") e.roomBooleanGeometry = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
                     else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
                     else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d", &e.sides, &e.rings, &e.inner, &sm); e.smooth = sm != 0; }
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
@@ -344,6 +374,50 @@ struct Scene {
                         if (e->geometrySurface.size() < offset + parts.size()) e->geometrySurface.resize(offset + parts.size());
                         for (size_t i = 0; i < parts.size(); ++i) e->geometrySurface[offset + i] = std::stoi(parts[i]);
                     }
+                }
+            }
+            else if (t == "rgs") {
+                int id = -1; size_t offset = 0; std::string values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id);
+                if (e && !values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() <= 10000000u) {
+                        if (e->roomInnerGeometrySurface.size() < offset + parts.size()) e->roomInnerGeometrySurface.resize(offset + parts.size());
+                        for (size_t i = 0; i < parts.size(); ++i) e->roomInnerGeometrySurface[offset + i] = std::stoi(parts[i]);
+                    }
+                }
+            }
+            else if (t == "rg") {
+                int id = -1; size_t offset = 0; std::string slots, values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "slots") slots = v;
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id); if (!e) continue;
+                e->roomBooleanGeometry = true;
+                if (!slots.empty()) {
+                    auto parts = split(slots, ',');
+                    if (parts.size() == 12) for (int i = 0; i < 6; ++i) {
+                        e->roomInnerGeometryFirst[i] = std::stoi(parts[i * 2]);
+                        e->roomInnerGeometryCount[i] = std::stoi(parts[i * 2 + 1]);
+                    }
+                }
+                if (!values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() > 10000000u) continue;
+                    if (e->roomInnerGeometry.size() < offset + parts.size()) e->roomInnerGeometry.resize(offset + parts.size());
+                    for (size_t i = 0; i < parts.size(); ++i) e->roomInnerGeometry[offset + i] = std::stof(parts[i]);
                 }
             }
             else if (t == "g") {
