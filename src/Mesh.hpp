@@ -296,6 +296,9 @@ inline const MeshData& getMesh(const Entity& e) {
             hash ^= static_cast<uint32_t>(e.geometryFirst[i]); hash *= 1099511628211ull;
             hash ^= static_cast<uint32_t>(e.geometryCount[i]); hash *= 1099511628211ull;
         }
+        for (int surface : e.geometrySurface) {
+            hash ^= static_cast<uint32_t>(surface); hash *= 1099511628211ull;
+        }
         std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
     } else {
         std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f",
