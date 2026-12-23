@@ -8,6 +8,12 @@
 #include <memory>
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <string>
+#include <tuple>
 
 namespace csg {
 using V3 = glm::dvec3; using V2 = glm::dvec2;
@@ -110,4 +116,125 @@ inline Solid intersect(const Solid& A, const Solid& B) {
 inline double volume(const Solid& s) {
     double v = 0; for (auto& p : s) for (size_t i = 1; i + 1 < p.v.size(); i++) v += glm::dot(p.v[0].p, glm::cross(p.v[i].p, p.v[i + 1].p)) / 6.0; return v;
 }
+
+// Rebuild a consistent orientation from triangle adjacency before BSP.
+// Vertex normals are useful hints, but they cannot prove that neighbouring
+// faces traverse their shared edge in opposite directions.
+inline bool orientClosedSolid(Solid& solid, std::string& error) {
+    using VertexKey = std::tuple<int64_t, int64_t, int64_t>;
+    using EdgeKey = std::pair<int, int>;
+    struct EdgeUse { int face = -1; int direction = 0; };
+
+    if (solid.empty()) {
+        error = "Operand has no polygons.";
+        return false;
+    }
+
+    V3 lo(std::numeric_limits<double>::max());
+    V3 hi(std::numeric_limits<double>::lowest());
+    for (const Poly& poly : solid) {
+        for (const Vtx& vertex : poly.v) {
+            lo = glm::min(lo, vertex.p);
+            hi = glm::max(hi, vertex.p);
+        }
+    }
+    const double diagonal = glm::length(hi - lo);
+    if (!std::isfinite(diagonal) || diagonal <= 1e-12) {
+        error = "Operand has no measurable bounds.";
+        return false;
+    }
+    const double weldTolerance = std::max(1e-9, diagonal * 1e-7);
+    auto vertexKey = [&](const V3& p) -> VertexKey {
+        return {
+            (int64_t)std::llround(p.x / weldTolerance),
+            (int64_t)std::llround(p.y / weldTolerance),
+            (int64_t)std::llround(p.z / weldTolerance)
+        };
+    };
+
+    std::map<VertexKey, int> vertexIds;
+    auto getVertexId = [&](const V3& p) {
+        const VertexKey key = vertexKey(p);
+        auto it = vertexIds.find(key);
+        if (it != vertexIds.end()) return it->second;
+        const int id = (int)vertexIds.size();
+        vertexIds.emplace(key, id);
+        return id;
+    };
+
+    std::map<EdgeKey, std::vector<EdgeUse>> edges;
+    std::vector<std::array<int, 3>> faceVertices(solid.size());
+    for (size_t face = 0; face < solid.size(); ++face) {
+        Poly& poly = solid[face];
+        if (poly.v.size() != 3) {
+            error = "Input mesh must be triangulated before topology validation.";
+            return false;
+        }
+        int ids[3] = {
+            getVertexId(poly.v[0].p),
+            getVertexId(poly.v[1].p),
+            getVertexId(poly.v[2].p)
+        };
+        if (ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0]) {
+            error = "Operand contains a degenerate triangle.";
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            faceVertices[face][k] = ids[k];
+            const int a = ids[k], b = ids[(k + 1) % 3];
+            const EdgeKey key = std::minmax(a, b);
+            edges[key].push_back({(int)face, a < b ? 1 : -1});
+        }
+    }
+
+    std::vector<std::vector<std::pair<int, bool>>> adjacency(solid.size());
+    for (const auto& [edge, uses] : edges) {
+        if (uses.size() != 2) {
+            error = uses.size() < 2
+                ? "Operand is not watertight: an edge has only one adjacent face."
+                : "Operand is non-manifold: an edge has more than two adjacent faces.";
+            return false;
+        }
+        const bool mustFlip = uses[0].direction == uses[1].direction;
+        adjacency[uses[0].face].push_back({uses[1].face, mustFlip});
+        adjacency[uses[1].face].push_back({uses[0].face, mustFlip});
+    }
+
+    std::vector<int8_t> flip(solid.size(), -1);
+    for (size_t root = 0; root < solid.size(); ++root) {
+        if (flip[root] != -1) continue;
+        std::vector<int> stack{(int)root};
+        flip[root] = 0;
+        while (!stack.empty()) {
+            const int face = stack.back();
+            stack.pop_back();
+            for (const auto& [other, mustFlip] : adjacency[face]) {
+                const int8_t expected = (int8_t)(flip[face] ^ (mustFlip ? 1 : 0));
+                if (flip[other] == -1) {
+                    flip[other] = expected;
+                    stack.push_back(other);
+                } else if (flip[other] != expected) {
+                    error = "Operand has inconsistent or self-intersecting face connectivity.";
+                    return false;
+                }
+            }
+        }
+    }
+
+    for (size_t face = 0; face < solid.size(); ++face) {
+        if (flip[face] == 1) solid[face].flip();
+        solid[face].makePlane();
+    }
+
+    const double signedVolume = volume(solid);
+    if (!std::isfinite(signedVolume) || std::abs(signedVolume) < 1e-12) {
+        error = "Operand is not a closed solid with a measurable volume.";
+        return false;
+    }
+    if (signedVolume < 0.0) {
+        for (Poly& poly : solid) poly.flip();
+    }
+    return true;
+}
+
 }
