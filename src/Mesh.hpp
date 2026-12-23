@@ -33,7 +33,7 @@ inline std::vector<int> groupCoplanarTriangleSurfaces(const std::vector<float>& 
     std::vector<Plane> planes(triangleCount);
     std::map<PlaneKey, std::vector<size_t>> buckets;
 
-    auto keyFor = [](const glm::vec3& n, float d) -> PlaneKey {
+    auto keyFor = [&](const glm::vec3& n, float d) -> PlaneKey {
         return {
             (int64_t)std::llround(n.x * normalScale),
             (int64_t)std::llround(n.y * normalScale),
