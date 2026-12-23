@@ -163,7 +163,6 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
     };
 
     std::map<EdgeKey, std::vector<EdgeUse>> edges;
-    std::vector<std::array<int, 3>> faceVertices(solid.size());
     for (size_t face = 0; face < solid.size(); ++face) {
         Poly& poly = solid[face];
         if (poly.v.size() != 3) {
@@ -180,7 +179,6 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
             return false;
         }
         for (int k = 0; k < 3; ++k) {
-            faceVertices[face][k] = ids[k];
             const int a = ids[k], b = ids[(k + 1) % 3];
             const EdgeKey key = std::minmax(a, b);
             edges[key].push_back({(int)face, a < b ? 1 : -1});
@@ -214,7 +212,7 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
                     flip[other] = expected;
                     stack.push_back(other);
                 } else if (flip[other] != expected) {
-                    error = "Operand has inconsistent or self-intersecting face connectivity.";
+                    error = "Operand has inconsistent or non-orientable face connectivity.";
                     return false;
                 }
             }
