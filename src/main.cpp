@@ -310,8 +310,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         message = "The result must be static: dynamic concave collision is approximated by a convex hull.";
         return false;
     }
-    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f))) ||
-        glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f)))) {
+    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f)))) {
         message = "Negative, zero, or near-zero target scale is not supported.";
         return false;
     }
@@ -534,6 +533,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         target->roomInnerGeometry = std::move(innerGeometry);
         target->roomInnerGeometryFirst = innerFirst;
         target->roomInnerGeometryCount = innerCount;
+        scene.roomSig = 0;
     } else {
         target->room = false;
         target->roomBooleanGeometry = false;
