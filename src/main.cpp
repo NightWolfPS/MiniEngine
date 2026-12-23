@@ -202,15 +202,32 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
                     csg::V2(mesh.v[p + 6], mesh.v[p + 7])
                 });
             }
-            if (determinant < 0.f) std::swap(poly.v[1], poly.v[2]);
+            // The transformed vertex normals provide an orientation reference.
+            // Align winding to them instead of assuming every source mesh uses
+            // the same triangle order (or that a mirrored transform is the only
+            // reason winding can be reversed).
+            const csg::V3 geometric = glm::cross(
+                poly.v[1].p - poly.v[0].p,
+                poly.v[2].p - poly.v[0].p);
+            const csg::V3 averageNormal =
+                poly.v[0].n + poly.v[1].n + poly.v[2].n;
+            if (glm::length(averageNormal) > 1e-10 &&
+                glm::dot(geometric, averageNormal) < 0.0)
+                std::swap(poly.v[1], poly.v[2]);
             poly.makePlane();
             if (glm::length(poly.pn) > 0.5 && std::isfinite(poly.pw))
                 out.push_back(std::move(poly));
         }
     }
-    if (out.empty() || std::abs(csg::volume(out)) < 1e-8) {
+    double signedVolume = csg::volume(out);
+    if (out.empty() || !std::isfinite(signedVolume) || std::abs(signedVolume) < 1e-8) {
         error = "Operand is not a closed solid with a measurable volume.";
         return false;
+    }
+    // A consistently inward-wound closed mesh is still usable; normalize the
+    // whole solid so all subsequent BSP operations share the same convention.
+    if (signedVolume < 0.0) {
+        for (csg::Poly& poly : out) poly.flip();
     }
     return true;
 }
