@@ -372,6 +372,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         if (found == rd->groupTriangles.end()) continue;
         for (const RoomSourceTri& tri : *found->second) {
             const int ent = tri.ent, kind = tri.kind, slot = tri.slot;
+            const glm::dvec3& gn = tri.geometricNormal;
             const RoomSourceSurfaceKey sourceKey{ent, kind, tri.sourceSurface};
             auto surfaceIt = roomSurfaceIds.find(sourceKey);
             if (surfaceIt == roomSurfaceIds.end()) {
