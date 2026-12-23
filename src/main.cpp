@@ -234,18 +234,6 @@ static bool makeRoomGeometrySolids(const Entity& room, const glm::mat4& toTarget
     return true;
 }
 
-static bool makeRoomShellSolid(const Entity& room, const glm::mat4& toTarget,
-                               csg::Solid& shell, std::string& error) {
-    csg::Solid outer, cavity;
-    if (!makeRoomGeometrySolids(room, toTarget, outer, cavity, error)) return false;
-    shell = csg::subtract(outer, cavity);
-    if (shell.empty() || std::abs(csg::volume(shell)) < 1e-8) {
-        error = "Room " + room.name + " has no valid wall volume.";
-        return false;
-    }
-    return true;
-}
-
 static bool csgSolidToGeometry(const csg::Solid& solid, std::vector<float>& geometry,
                                std::array<int, 6>& first, std::array<int, 6>& count,
                                std::string& error) {
