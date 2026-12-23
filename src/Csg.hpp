@@ -15,7 +15,7 @@ constexpr double EPS = 1e-6;
 
 struct Vtx { V3 p{0}; V3 n{0, 1, 0}; V2 uv{0}; };
 struct Poly {
-    std::vector<Vtx> v; int tag = 0; V3 pn{0, 1, 0}; double pw = 0;
+    std::vector<Vtx> v; int tag = 0; int surface = -1; V3 pn{0, 1, 0}; double pw = 0;
     void makePlane() {   // метод Ньюэлла: устойчив даже если первые три вершины почти на одной прямой
         V3 n(0), c(0);
         for (size_t i = 0; i < v.size(); i++) { const V3& a = v[i].p; const V3& b = v[(i + 1) % v.size()].p; n.x += (a.y - b.y) * (a.z + b.z); n.y += (a.z - b.z) * (a.x + b.x); n.z += (a.x - b.x) * (a.y + b.y); c += a; }
@@ -52,8 +52,8 @@ inline void splitPolygon(const V3& pn, double pw, const Poly& poly, Solid& cf, S
             if (ti != FRONT) b.push_back(vi);
             if ((ti | tj) == SPANNING) { Vtx m = edgePoint(vi, vj, pn, pw); f.push_back(m); b.push_back(m); }
         }
-        if (f.size() >= 3) { Poly p; p.v = f; p.tag = poly.tag; p.makePlane(); front.push_back(p); }
-        if (b.size() >= 3) { Poly p; p.v = b; p.tag = poly.tag; p.makePlane(); back.push_back(p); }
+        if (f.size() >= 3) { Poly p; p.v = f; p.tag = poly.tag; p.surface = poly.surface; p.makePlane(); front.push_back(p); }
+        if (b.size() >= 3) { Poly p; p.v = b; p.tag = poly.tag; p.surface = poly.surface; p.makePlane(); back.push_back(p); }
     }
     }
 }
