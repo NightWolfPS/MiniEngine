@@ -424,9 +424,21 @@ void main(){
             GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
             const Faces& FS = b.kind ? re->innerFaces : re->faces; glm::vec3 col = b.kind ? re->innerColor : re->color;
             glUniform1i(U("uZone"), iso ? b.zone : 0);
-            if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
+            const std::vector<Layer>* roomLayers = nullptr;
+            if (b.surface >= 0 && static_cast<size_t>(b.surface) < re->surfaceFaces.size() &&
+                !re->surfaceFaces[static_cast<size_t>(b.surface)].empty())
+                roomLayers = &re->surfaceFaces[static_cast<size_t>(b.surface)];
+            if (roomLayers) {
+                const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale);
+                setLayers(*roomLayers, glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot])));
+            } else if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
             else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
-            drawRange(glm::mat4(1.f), col, (b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f, 0.f, 0, g.verts);
+            const bool roomSurfaceSelected = surfaceMode && surfaceEntity == b.ent && selectedSurfaces
+                ? selectedSurfaces->count(b.surface) != 0
+                : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
+            const float roomHighlight = roomSurfaceSelected ? 1.f :
+                ((b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f);
+            drawRange(glm::mat4(1.f), col, roomHighlight, 0.f, 0, g.verts);
         }
         glUniform1i(U("uZone"), 0);
         glUniform1i(U("uNLay"), 0);
