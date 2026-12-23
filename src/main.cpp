@@ -1546,7 +1546,11 @@ int main(int argc, char** argv) {
                         }
                         if (ImGui::Checkbox("Room (hollow, light-tight)", &e->room) && e->room) e->body = true;
                         if (e->room) {
-                            ImGui::DragFloat("Wall thickness", &e->wall, 0.02f, 0.05f, 5.f); ImGui::Checkbox("Stitch with overlapping rooms", &e->stitch);
+                            if (e->roomBooleanGeometry)
+                                ImGui::TextDisabled("Wall thickness is baked into the Boolean room geometry.");
+                            else
+                                ImGui::DragFloat("Wall thickness", &e->wall, 0.02f, 0.05f, 5.f);
+                            ImGui::Checkbox("Stitch with overlapping rooms", &e->stitch);
                             ImGui::ColorEdit3("Interior color", &e->innerColor.x);
                             ImGui::TextDisabled("Overlapping rooms get passages automatically.\nNested room inside another: turn Stitch off.\nLight and sun never cross walls.");
                         }
