@@ -185,7 +185,7 @@ void main(){
         glEnable(GL_DEPTH_TEST);
     }
 
-    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1) {
+    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_set<int>* selectedSurfaces = nullptr) {
         resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -368,7 +368,9 @@ void main(){
                             nextLayers = &e.surfaceFaces[static_cast<size_t>(nextId)];
                         else if (!e.faces[slot].empty())
                             nextLayers = &e.faces[slot];
-                        const bool currentSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId;
+                        const bool currentSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
+                            ? selectedSurfaces->count(sid) != 0
+                            : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                         const bool nextSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId;
                         if (nextLayers != layers || nextSelected != currentSelected) break;
                         ++end;
@@ -376,8 +378,9 @@ void main(){
 
                     if (layers) setLayers(*layers, glm::vec2(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot])));
                     else glUniform1i(U("uNLay"), 0);
-                    const bool faceSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 &&
-                        sid == surfaceId;
+                    const bool faceSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
+                        ? selectedSurfaces->count(sid) != 0
+                        : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                     drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
                         static_cast<int>(tri * 3), static_cast<int>((end - run) * 3));
                     run = end;
