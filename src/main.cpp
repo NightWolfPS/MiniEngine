@@ -791,7 +791,7 @@ int main(int argc, char** argv) {
     loadScreens();
     std::string curPath = scenePath;
     std::vector<std::string> sceneFiles, texFiles; Graph graph; char newName[64] = "level3";
-    int curFace = 0; bool polygonPaintMode = false; int selectedSurfaceEntity = -1, selectedSurfaceId = -1; char impPath[260] = ""; std::string texMsg, buildMsg;
+    int curFace = 0; bool polygonPaintMode = false; int selectedSurfaceEntity = -1, selectedSurfaceId = -1; std::unordered_set<int> selectedSurfaceIds; char impPath[260] = ""; std::string texMsg, buildMsg;
     std::string curUI; int selEl = -1; bool uiPreview = false; char newUI[64] = "settings";
     auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); };
     auto setStatus = [&](const std::string& m) { status = m; statusUntil = glfwGetTime() + 4.0; };
@@ -1185,13 +1185,27 @@ int main(int argc, char** argv) {
                 const ScenePick hit = pickSceneSurface(edit, rayOrigin, rayDir);
                 const bool ctrl = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
                 if (polygonPaintMode) {
-                    selectedSurfaceEntity = hit.entity;
-                    selectedSurfaceId = hit.surface;
-                    if (hit.entity >= 0) {
+                    if (hit.entity >= 0 && hit.surface >= 0) {
+                        if (selectedSurfaceEntity != hit.entity) selectedSurfaceIds.clear();
+                        selectedSurfaceEntity = hit.entity;
+                        if (ctrl) {
+                            auto it = selectedSurfaceIds.find(hit.surface);
+                            if (it == selectedSurfaceIds.end()) selectedSurfaceIds.insert(hit.surface);
+                            else selectedSurfaceIds.erase(it);
+                            if (selectedSurfaceIds.empty()) selectedSurfaceId = -1;
+                            else selectedSurfaceId = hit.surface;
+                        } else {
+                            selectedSurfaceIds.clear();
+                            selectedSurfaceIds.insert(hit.surface);
+                            selectedSurfaceId = hit.surface;
+                        }
+                        if (selectedSurfaceId < 0 && !selectedSurfaceIds.empty()) selectedSurfaceId = *selectedSurfaceIds.begin();
                         selectedEntities.clear();
                         selectedEntities.insert(hit.entity);
                         sel = hit.entity;
-                    } else {
+                    } else if (!ctrl) {
+                        selectedSurfaceEntity = selectedSurfaceId = -1;
+                        selectedSurfaceIds.clear();
                         selectedEntities.clear();
                         sel = -1;
                     }
@@ -1222,7 +1236,7 @@ int main(int argc, char** argv) {
             if (selectedSurfaceEntity >= 0 && !edit.get(selectedSurfaceEntity))
                 selectedSurfaceEntity = selectedSurfaceId = -1;
         }
-        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1);
+        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaceIds : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
@@ -1272,8 +1286,14 @@ int main(int argc, char** argv) {
                     selectedSurfaceEntity = selectedSurfaceId = -1;
                     gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear();
                 }
-                if (polygonPaintMode)
-                    ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.f), "Click a polygon in the viewport to edit its material.");
+                if (polygonPaintMode) {
+                    ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.f), "Click: select | Ctrl + click: add/remove surfaces");
+                    ImGui::Text("Selected surfaces: %d", (int)selectedSurfaceIds.size());
+                    if (ImGui::SmallButton("Clear polygon selection")) {
+                        selectedSurfaceIds.clear();
+                        selectedSurfaceId = -1;
+                    }
+                }
                 if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
@@ -1390,7 +1410,7 @@ int main(int argc, char** argv) {
                         if (surfaceMaterial) {
                             if ((size_t)selectedSurfaceId >= e->surfaceFaces.size())
                                 e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
-                            ImGui::Text("Selected polygon surface: %d", selectedSurfaceId);
+                            ImGui::Text("Active surface: %d | Selected: %d", selectedSurfaceId, (int)selectedSurfaceIds.size());
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
@@ -1421,6 +1441,19 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
+                        if (surfaceMaterial && selectedSurfaceIds.size() > 1) {
+                            ImGui::SameLine();
+                            if (ImGui::Button("Apply material to selected surfaces")) {
+                                const auto sourceLayers = L;
+                                for (int surfaceId : selectedSurfaceIds) {
+                                    if (surfaceId < 0) continue;
+                                    if (e->surfaceFaces.size() <= (size_t)surfaceId)
+                                        e->surfaceFaces.resize((size_t)surfaceId + 1);
+                                    e->surfaceFaces[(size_t)surfaceId] = sourceLayers;
+                                }
+                                setStatus("Material applied to " + std::to_string(selectedSurfaceIds.size()) + " surfaces.");
+                            }
+                        }
                         if (!surfaceMaterial && legacyFaces) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : *legacyFaces) f = src; } }
                     } else if (e->type == "light") {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
