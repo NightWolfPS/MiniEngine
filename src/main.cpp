@@ -1192,8 +1192,8 @@ int main(int argc, char** argv) {
                             auto it = selectedSurfaceIds.find(hit.surface);
                             if (it == selectedSurfaceIds.end()) selectedSurfaceIds.insert(hit.surface);
                             else selectedSurfaceIds.erase(it);
-                            if (selectedSurfaceIds.empty()) selectedSurfaceId = -1;
-                            else selectedSurfaceId = hit.surface;
+                            if (selectedSurfaceIds.count(hit.surface)) selectedSurfaceId = hit.surface;
+                            else selectedSurfaceId = selectedSurfaceIds.empty() ? -1 : *selectedSurfaceIds.begin();
                         } else {
                             selectedSurfaceIds.clear();
                             selectedSurfaceIds.insert(hit.surface);
