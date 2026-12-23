@@ -1413,10 +1413,18 @@ int main(int argc, char** argv) {
                         Faces* legacyFaces = nullptr;
                         bool surfaceMaterial = polygonPaintMode && selectedSurfaceEntity == e->id && selectedSurfaceId >= 0;
                         if (surfaceMaterial) {
-                            if ((size_t)selectedSurfaceId >= e->surfaceFaces.size())
-                                e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
-                            ImGui::Text("Active surface: %d | Selected: %d", selectedSurfaceId, (int)selectedSurfaceIds.size());
+                            int maxSurfaceId = selectedSurfaceId;
+                            for (int id : selectedSurfaceIds) maxSurfaceId = std::max(maxSurfaceId, id);
+                            if (maxSurfaceId >= 0 && e->surfaceFaces.size() <= (size_t)maxSurfaceId)
+                                e->surfaceFaces.resize((size_t)maxSurfaceId + 1);
+                            ImGui::Text("Active surface: %d | Shared group: %d", selectedSurfaceId, (int)selectedSurfaceIds.size());
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
+                            // The active surface is the group's material source. Newly selected
+                            // surfaces immediately join it; edits below are mirrored after UI.
+                            for (int id : selectedSurfaceIds) {
+                                if (id >= 0 && id != selectedSurfaceId)
+                                    e->surfaceFaces[(size_t)id] = *activeLayers;
+                            }
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
                             legacyFaces = (e->room && matSurf == 1) ? &e->innerFaces : &e->faces;
@@ -1448,16 +1456,11 @@ int main(int argc, char** argv) {
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
                         if (surfaceMaterial && selectedSurfaceIds.size() > 1) {
-                            ImGui::SameLine();
-                            if (ImGui::Button("Apply material to selected surfaces")) {
-                                const auto sourceLayers = L;
-                                for (int surfaceId : selectedSurfaceIds) {
-                                    if (surfaceId < 0) continue;
-                                    if (e->surfaceFaces.size() <= (size_t)surfaceId)
-                                        e->surfaceFaces.resize((size_t)surfaceId + 1);
-                                    e->surfaceFaces[(size_t)surfaceId] = sourceLayers;
-                                }
-                                setStatus("Material applied to " + std::to_string(selectedSurfaceIds.size()) + " surfaces.");
+                            // Keep every selected surface identical after any layer or UV edit.
+                            const auto sharedLayers = L;
+                            for (int surfaceId : selectedSurfaceIds) {
+                                if (surfaceId >= 0 && surfaceId != selectedSurfaceId)
+                                    e->surfaceFaces[(size_t)surfaceId] = sharedLayers;
                             }
                         }
                         if (!surfaceMaterial && legacyFaces) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : *legacyFaces) f = src; } }
