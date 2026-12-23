@@ -210,10 +210,8 @@ inline uint64_t roomSignature(Scene& s) {
         mix(&id, sizeof id); mix(e.mesh.data(), e.mesh.size()); mix(&e.sides, sizeof e.sides); mix(&e.rings, sizeof e.rings); mix(&e.inner, sizeof e.inner);
         mix(&e.smooth, sizeof e.smooth); mix(&e.wall, sizeof e.wall); mix(&e.stitch, sizeof e.stitch); mix(&e.body, sizeof e.body); mix(&e.scale, sizeof e.scale); mix(&W, sizeof W);
         mix(&e.roomBooleanGeometry, sizeof e.roomBooleanGeometry);
-        if (!e.geometry.empty()) mix(e.geometry.data(), e.geometry.size() * sizeof(float));
-        if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
-        if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
-        if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
+        const size_t outerSize = e.geometry.size(), innerSize = e.roomInnerGeometry.size();
+        mix(&outerSize, sizeof(outerSize)); mix(&innerSize, sizeof(innerSize));
     }
     return h;
 }
@@ -260,7 +258,18 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     for (int i = 0; i < n; i++) { int r = zoneG.f(i); if (!zoneId.count(r)) zoneId[r] = ++rd->zones; }
     for (int i = 0; i < n; i++) {
         RoomInfo ri; ri.ent = ids[i]; ri.zone = zoneId[zoneG.f(i)]; ri.cav = cav[i]; ri.R = glm::mat3(W[i]); ri.center = glm::vec3(W[i][3]);
-        glm::vec3 sc = glm::abs(cav[i].scale); ri.volume = sc.x * sc.y * sc.z;
+        glm::vec3 sc = glm::abs(cav[i].scale);
+        if (cav[i].mesh == "custom") {
+            const MeshData& cavityMesh = getMesh(cav[i]);
+            double signedVolume = 0.0;
+            for (size_t ti = 0; ti + 23 < cavityMesh.v.size(); ti += 24) {
+                const glm::dvec3 a(cavityMesh.v[ti], cavityMesh.v[ti + 1], cavityMesh.v[ti + 2]);
+                const glm::dvec3 b(cavityMesh.v[ti + 8], cavityMesh.v[ti + 9], cavityMesh.v[ti + 10]);
+                const glm::dvec3 c(cavityMesh.v[ti + 16], cavityMesh.v[ti + 17], cavityMesh.v[ti + 18]);
+                signedVolume += glm::dot(a, glm::cross(b, c)) / 6.0;
+            }
+            ri.volume = std::abs(signedVolume) * (double)sc.x * sc.y * sc.z;
+        } else ri.volume = sc.x * sc.y * sc.z;
         ri.bound = shapeFor(cav[i], W[i], 0.f).bound;
         int N = std::max(3, std::min(64, cav[i].sides)); const float PI = 3.14159265358979f;
         for (int k = 0; k < N; k++) { float ph = 2 * PI * k / N; ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph))); }
