@@ -140,11 +140,26 @@ struct Builder {
     void tri(int sl, Vtx a, Vtx b, Vtx c, glm::vec3 outFrom = glm::vec3(0), int surfaceId = -1) {
         if (surfaceId < 0) surfaceId = nextSurface++;
         else nextSurface = std::max(nextSurface, surfaceId + 1);
-        if (flat) {
-            glm::vec3 fn = glm::cross(b.p - a.p, c.p - a.p); float l = glm::length(fn);
-            if (l > 1e-9f) { fn /= l; if (glm::dot(fn, (a.p + b.p + c.p) / 3.f - outFrom) < 0) fn = -fn; a.n = b.n = c.n = fn; }
+
+        // Keep triangle winding consistent with the supplied interior/reference
+        // point. Normals alone are not enough: BSP CSG determines inside/outside
+        // from polygon winding. Several generated caps (cone/prism) previously
+        // had outward normals but inward vertex order.
+        glm::vec3 fn = glm::cross(b.p - a.p, c.p - a.p);
+        const glm::vec3 outward = (a.p + b.p + c.p) / 3.f - outFrom;
+        if (glm::dot(fn, outward) < 0.f) {
+            std::swap(b, c);
+            fn = -fn;
         }
-        for (Vtx* q : {&a, &b, &c}) slot[sl].insert(slot[sl].end(), {q->p.x, q->p.y, q->p.z, q->n.x, q->n.y, q->n.z, q->uv.x, q->uv.y});
+        if (flat) {
+            const float l = glm::length(fn);
+            if (l > 1e-9f) {
+                fn /= l;
+                a.n = b.n = c.n = fn;
+            }
+        }
+        for (Vtx* q : {&a, &b, &c})
+            slot[sl].insert(slot[sl].end(), {q->p.x, q->p.y, q->p.z, q->n.x, q->n.y, q->n.z, q->uv.x, q->uv.y});
         surface[sl].push_back(surfaceId);
     }
 };
