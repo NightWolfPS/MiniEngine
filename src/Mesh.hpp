@@ -265,6 +265,10 @@ inline MeshData buildMesh(const Entity& e) {
         m.v.insert(m.v.end(), B.slot[i].begin(), B.slot[i].end());
         m.triangleSurface.insert(m.triangleSurface.end(), B.surface[i].begin(), B.surface[i].end());
     }
+    // Re-group the final, slot-concatenated geometry as a whole. Builder IDs
+    // are useful while generating primitives, but the final surface identity
+    // must be determined by the actual planes, including across split quads.
+    m.triangleSurface = groupCoplanarTriangleSurfaces(m.v);
     float bd = 0.f; for (size_t i = 0; i + 2 < m.v.size(); i += 8) bd = std::max(bd, glm::length(glm::vec3(m.v[i], m.v[i + 1], m.v[i + 2])));
     m.bound = bd;
     if (m.hull.empty()) {   // уникальные вершины меша (для выпуклой оболочки коллайдера)
