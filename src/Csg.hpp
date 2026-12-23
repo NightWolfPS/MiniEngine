@@ -42,6 +42,56 @@ inline Vtx edgePoint(const Vtx& a, const Vtx& b, const V3& pn, double pw) {
     double t = std::abs(den) > 1e-300 ? d0 / den : 0.5; return lerpV(p0, p1, std::min(1.0, std::max(0.0, t)));
 }
 
+inline void cleanPolygonVertices(std::vector<Vtx>& vertices) {
+    if (vertices.size() < 3) return;
+    const double eps2 = EPS * EPS;
+    std::vector<Vtx> clean;
+    clean.reserve(vertices.size());
+    for (const Vtx& vertex : vertices) {
+        if (clean.empty() || glm::length2(vertex.p - clean.back().p) > eps2)
+            clean.push_back(vertex);
+    }
+    if (clean.size() > 2 && glm::length2(clean.front().p - clean.back().p) <= eps2)
+        clean.pop_back();
+
+    bool changed = true;
+    while (changed && clean.size() >= 3) {
+        changed = false;
+        for (size_t i = 0; i < clean.size(); ++i) {
+            const V3 a = clean[(i + clean.size() - 1) % clean.size()].p;
+            const V3 b = clean[i].p;
+            const V3 c = clean[(i + 1) % clean.size()].p;
+            const V3 ab = b - a, bc = c - b;
+            const double abLen = glm::length(ab), bcLen = glm::length(bc);
+            if (abLen <= EPS || bcLen <= EPS) {
+                clean.erase(clean.begin() + (std::ptrdiff_t)i);
+                changed = true;
+                break;
+            }
+            if (glm::length(glm::cross(ab, bc)) <= EPS * (abLen + bcLen) &&
+                glm::dot(ab, bc) >= -eps2) {
+                clean.erase(clean.begin() + (std::ptrdiff_t)i);
+                changed = true;
+                break;
+            }
+        }
+    }
+    vertices.swap(clean);
+}
+
+inline double polygonAreaVectorLength(const std::vector<Vtx>& vertices) {
+    if (vertices.size() < 3) return 0.0;
+    V3 normal(0.0);
+    for (size_t i = 0; i < vertices.size(); ++i) {
+        const V3& a = vertices[i].p;
+        const V3& b = vertices[(i + 1) % vertices.size()].p;
+        normal.x += (a.y - b.y) * (a.z + b.z);
+        normal.y += (a.z - b.z) * (a.x + b.x);
+        normal.z += (a.x - b.x) * (a.y + b.y);
+    }
+    return glm::length(normal);
+}
+
 enum { COPLANAR = 0, FRONT = 1, BACK = 2, SPANNING = 3 };
 inline void splitPolygon(const V3& pn, double pw, const Poly& poly, Solid& cf, Solid& cb, Solid& front, Solid& back) {
     int ptype = 0; std::vector<int> types; types.reserve(poly.v.size());
@@ -58,8 +108,16 @@ inline void splitPolygon(const V3& pn, double pw, const Poly& poly, Solid& cf, S
             if (ti != FRONT) b.push_back(vi);
             if ((ti | tj) == SPANNING) { Vtx m = edgePoint(vi, vj, pn, pw); f.push_back(m); b.push_back(m); }
         }
-        if (f.size() >= 3) { Poly p; p.v = f; p.tag = poly.tag; p.surface = poly.surface; p.makePlane(); front.push_back(p); }
-        if (b.size() >= 3) { Poly p; p.v = b; p.tag = poly.tag; p.surface = poly.surface; p.makePlane(); back.push_back(p); }
+        cleanPolygonVertices(f);
+        cleanPolygonVertices(b);
+        if (f.size() >= 3 && polygonAreaVectorLength(f) > EPS * EPS) {
+            Poly p; p.v = std::move(f); p.tag = poly.tag; p.surface = poly.surface;
+            p.makePlane(); front.push_back(std::move(p));
+        }
+        if (b.size() >= 3 && polygonAreaVectorLength(b) > EPS * EPS) {
+            Poly p; p.v = std::move(b); p.tag = poly.tag; p.surface = poly.surface;
+            p.makePlane(); back.push_back(std::move(p));
+        }
     }
     }
 }
