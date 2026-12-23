@@ -178,6 +178,9 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
         for (size_t i = first; i + 23 < end; i += 24) {
             csg::Poly poly;
             poly.tag = slot;
+            const size_t triangleIndex = i / 24;
+            poly.surface = triangleIndex < mesh.triangleSurface.size()
+                ? mesh.triangleSurface[triangleIndex] : static_cast<int>(triangleIndex);
             for (int vertex = 0; vertex < 3; ++vertex) {
                 const size_t p = i + static_cast<size_t>(vertex) * 8;
                 glm::vec3 position(mesh.v[p], mesh.v[p + 1], mesh.v[p + 2]);
@@ -212,6 +215,82 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
     return true;
 }
 
+static bool makeRoomShellSolid(const Entity& room, const glm::mat4& toTarget,
+                               csg::Solid& shell, std::string& error) {
+    csg::Solid outer, cavity;
+    if (!makeCsgSolid(room, toTarget, outer, error)) return false;
+    const Entity inner = innerEntityOf(room);
+    if (!makeCsgSolid(inner, toTarget, cavity, error)) {
+        error = "Room " + room.name + " has no valid interior cavity: " + error;
+        return false;
+    }
+    shell = csg::subtract(outer, cavity);
+    if (shell.empty() || std::abs(csg::volume(shell)) < 1e-8) {
+        error = "Room " + room.name + " has no valid wall volume.";
+        return false;
+    }
+    return true;
+}
+
+static bool csgSolidToGeometry(const csg::Solid& solid, std::vector<float>& geometry,
+                               std::array<int, 6>& first, std::array<int, 6>& count,
+                               std::string& error) {
+    std::array<std::vector<float>, 6> slots;
+    for (const csg::Poly& poly : solid) {
+        if (poly.v.size() < 3) continue;
+        const int slot = std::clamp(poly.tag, 0, 5);
+        for (size_t tri = 1; tri + 1 < poly.v.size(); ++tri) {
+            const csg::Vtx* vertices[3] = { &poly.v[0], &poly.v[tri], &poly.v[tri + 1] };
+            for (const csg::Vtx* vertex : vertices) {
+                glm::vec3 normal(
+                    static_cast<float>(vertex->n.x),
+                    static_cast<float>(vertex->n.y),
+                    static_cast<float>(vertex->n.z));
+                float normalLength = glm::length(normal);
+                if (!std::isfinite(normalLength) || normalLength < 1e-6f) {
+                    normal = glm::vec3(
+                        static_cast<float>(poly.pn.x),
+                        static_cast<float>(poly.pn.y),
+                        static_cast<float>(poly.pn.z));
+                    normalLength = glm::length(normal);
+                }
+                if (normalLength > 1e-6f) normal /= normalLength;
+                else normal = glm::vec3(0, 1, 0);
+                const glm::vec3 position(
+                    static_cast<float>(vertex->p.x),
+                    static_cast<float>(vertex->p.y),
+                    static_cast<float>(vertex->p.z));
+                const glm::vec2 uv(
+                    static_cast<float>(vertex->uv.x),
+                    static_cast<float>(vertex->uv.y));
+                if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+                    !std::isfinite(position.z) || !std::isfinite(uv.x) ||
+                    !std::isfinite(uv.y)) {
+                    error = "CSG generated non-finite geometry.";
+                    return false;
+                }
+                auto& dst = slots[slot];
+                dst.insert(dst.end(), {
+                    position.x, position.y, position.z,
+                    normal.x, normal.y, normal.z, uv.x, uv.y
+                });
+            }
+        }
+    }
+
+    geometry.clear();
+    for (int slot = 0; slot < 6; ++slot) {
+        first[slot] = static_cast<int>(geometry.size() / 8);
+        count[slot] = static_cast<int>(slots[slot].size() / 8);
+        geometry.insert(geometry.end(), slots[slot].begin(), slots[slot].end());
+    }
+    if (geometry.empty() || geometry.size() % 24 != 0) {
+        error = "CSG could not triangulate the result.";
+        return false;
+    }
+    return true;
+}
+
 enum class BooleanOperation { Difference, Union, Intersection };
 
 static bool applyBooleanSceneEntities(Scene& scene, int targetId,
@@ -223,15 +302,16 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         message = "Select an active target and at least one other object.";
         return false;
     }
-    if (target->type != "mesh" || target->mesh == "none" || target->room) {
-        message = "The active target must be a regular mesh, not a room or helper object.";
+    if (target->type != "mesh" || target->mesh == "none") {
+        message = "The active target must be a mesh object or a room.";
         return false;
     }
     if (target->body && target->dynamic) {
         message = "The result must be static: dynamic concave collision is approximated by a convex hull.";
         return false;
     }
-    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f)))) {
+    if (glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f))) ||
+        glm::any(glm::lessThanEqual(target->scale, glm::vec3(1e-4f)))) {
         message = "Negative, zero, or near-zero target scale is not supported.";
         return false;
     }
@@ -277,20 +357,35 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     }
     const glm::mat4 inverseTarget = glm::inverse(targetModel);
 
-    csg::Solid result;
+    const bool roomTarget = target->room;
+    csg::Solid result, roomOuter, roomInner;
     std::string error;
-    if (!makeCsgSolid(*target, glm::mat4(1.f), result, error)) {
+    if (roomTarget) {
+        if (!makeCsgSolid(*target, glm::mat4(1.f), roomOuter, error)) {
+            message = error;
+            return false;
+        }
+        const Entity cavity = innerEntityOf(*target);
+        if (!makeCsgSolid(cavity, glm::mat4(1.f), roomInner, error)) {
+            message = "Room interior: " + error;
+            return false;
+        }
+    } else if (!makeCsgSolid(*target, glm::mat4(1.f), result, error)) {
         message = error;
         return false;
     }
-    double resultVolume = std::abs(csg::volume(result));
+
+    auto shellVolume = [](const csg::Solid& outer, const csg::Solid& inner) {
+        return std::max(0.0, std::abs(csg::volume(outer)) - std::abs(csg::volume(inner)));
+    };
+    double resultVolume = roomTarget ? shellVolume(roomOuter, roomInner) : std::abs(csg::volume(result));
     const double originalVolume = resultVolume;
     bool changed = false;
 
     for (int id : cutters) {
         Entity* cutter = scene.get(id);
-        if (!cutter || cutter->type != "mesh" || cutter->mesh == "none" || cutter->room) {
-            message = "All operands must be regular mesh objects, not rooms or helper objects.";
+        if (!cutter || cutter->type != "mesh" || cutter->mesh == "none") {
+            message = "All operands must be mesh objects or rooms.";
             return false;
         }
         if (glm::any(glm::lessThanEqual(cutter->scale, glm::vec3(1e-4f)))) {
@@ -302,52 +397,110 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             glm::scale(glm::mat4(1.f), cutter->scale);
         const glm::mat4 cutterToTarget = inverseTarget * cutterModel;
         csg::Solid operand;
-        if (!makeCsgSolid(*cutter, cutterToTarget, operand, error)) {
+        if (cutter->room) {
+            if (!makeRoomShellSolid(*cutter, cutterToTarget, operand, error)) {
+                message = "Operand " + cutter->name + ": " + error;
+                return false;
+            }
+        } else if (!makeCsgSolid(*cutter, cutterToTarget, operand, error)) {
             message = "Operand " + cutter->name + ": " + error;
             return false;
         }
 
         const double operandVolume = std::abs(csg::volume(operand));
-        csg::Solid next;
-        switch (operation) {
-        case BooleanOperation::Difference: next = csg::subtract(result, operand); break;
-        case BooleanOperation::Union: next = csg::unite(result, operand); break;
-        case BooleanOperation::Intersection: next = csg::intersect(result, operand); break;
-        }
+        if (roomTarget) {
+            csg::Solid nextOuter, nextInner;
+            switch (operation) {
+            case BooleanOperation::Difference: {
+                // Carve the cutter's volume out of the wall material by expanding
+                // the room cavity only inside the original outer envelope.
+                csg::Solid removed = csg::intersect(operand, roomOuter);
+                nextOuter = roomOuter;
+                nextInner = csg::unite(roomInner, removed);
+                break;
+            }
+            case BooleanOperation::Union:
+                // Expand the room envelope and remove the added volume from its cavity.
+                nextOuter = csg::unite(roomOuter, operand);
+                nextInner = csg::subtract(roomInner, operand);
+                break;
+            case BooleanOperation::Intersection:
+                nextOuter = csg::intersect(roomOuter, operand);
+                nextInner = csg::intersect(roomInner, nextOuter);
+                break;
+            }
 
-        if (next.empty()) {
-            message = operation == BooleanOperation::Intersection
-                ? "Intersection became empty at operand " + cutter->name + "; target was not changed."
-                : "The Boolean operation produced an empty result at operand " + cutter->name + ".";
-            return false;
-        }
-        const double nextVolume = std::abs(csg::volume(next));
-        if (!std::isfinite(nextVolume) || nextVolume < 1e-8) {
-            message = "CSG produced an invalid or empty result.";
-            return false;
-        }
-        const double tolerance = std::max(1e-8, std::max(resultVolume, operandVolume) * 1e-6);
-        if (operation == BooleanOperation::Difference) {
-            if (std::abs(resultVolume - nextVolume) <= tolerance) continue;
-            if (nextVolume > resultVolume + tolerance) {
-                message = "CSG produced an invalid difference; target was not changed.";
+            if (nextOuter.empty() || nextInner.empty()) {
+                message = "The operation would remove the room's usable interior; target was not changed.";
                 return false;
             }
-        } else if (operation == BooleanOperation::Intersection) {
-            if (nextVolume > std::min(resultVolume, operandVolume) + tolerance) {
-                message = "CSG produced an invalid intersection; target was not changed.";
+            const double nextOuterVolume = std::abs(csg::volume(nextOuter));
+            const double nextInnerVolume = std::abs(csg::volume(nextInner));
+            const double nextVolume = nextOuterVolume - nextInnerVolume;
+            if (!std::isfinite(nextVolume) || nextVolume < 1e-8 ||
+                nextInnerVolume < 1e-8 || nextOuterVolume <= nextInnerVolume) {
+                message = "CSG produced an invalid room shell or an empty interior.";
                 return false;
             }
-        } else if (operation == BooleanOperation::Union) {
-            if (nextVolume + tolerance < std::max(resultVolume, operandVolume)) {
-                message = "CSG produced an invalid union; target was not changed.";
+            const double tolerance = std::max(1e-8, std::max(resultVolume, operandVolume) * 1e-6);
+            if (operation == BooleanOperation::Difference && nextVolume > resultVolume + tolerance) {
+                message = "CSG produced an invalid room difference; target was not changed.";
                 return false;
             }
+            if (operation == BooleanOperation::Intersection &&
+                nextVolume > std::min(resultVolume, operandVolume) + tolerance) {
+                message = "CSG produced an invalid room intersection; target was not changed.";
+                return false;
+            }
+            if (operation == BooleanOperation::Union &&
+                nextVolume + tolerance < std::max(resultVolume, operandVolume)) {
+                message = "CSG produced an invalid room union; target was not changed.";
+                return false;
+            }
+            roomOuter = std::move(nextOuter);
+            roomInner = std::move(nextInner);
+            resultVolume = nextVolume;
+            changed = true;
+        } else {
+            csg::Solid next;
+            switch (operation) {
+            case BooleanOperation::Difference: next = csg::subtract(result, operand); break;
+            case BooleanOperation::Union: next = csg::unite(result, operand); break;
+            case BooleanOperation::Intersection: next = csg::intersect(result, operand); break;
+            }
+            if (next.empty()) {
+                message = operation == BooleanOperation::Intersection
+                    ? "Intersection became empty at operand " + cutter->name + "; target was not changed."
+                    : "The Boolean operation produced an empty result at operand " + cutter->name + ".";
+                return false;
+            }
+            const double nextVolume = std::abs(csg::volume(next));
+            if (!std::isfinite(nextVolume) || nextVolume < 1e-8) {
+                message = "CSG produced an invalid or empty result.";
+                return false;
+            }
+            const double tolerance = std::max(1e-8, std::max(resultVolume, operandVolume) * 1e-6);
+            if (operation == BooleanOperation::Difference) {
+                if (std::abs(resultVolume - nextVolume) <= tolerance) continue;
+                if (nextVolume > resultVolume + tolerance) {
+                    message = "CSG produced an invalid difference; target was not changed.";
+                    return false;
+                }
+            } else if (operation == BooleanOperation::Intersection) {
+                if (nextVolume > std::min(resultVolume, operandVolume) + tolerance) {
+                    message = "CSG produced an invalid intersection; target was not changed.";
+                    return false;
+                }
+            } else if (operation == BooleanOperation::Union) {
+                if (nextVolume + tolerance < std::max(resultVolume, operandVolume)) {
+                    message = "CSG produced an invalid union; target was not changed.";
+                    return false;
+                }
+            }
+            result = std::move(next);
+            resultVolume = nextVolume;
+            changed = true;
         }
-
-        result = std::move(next);
-        resultVolume = nextVolume;
-        changed = true;
     }
 
     if (!changed || (operation != BooleanOperation::Union &&
@@ -356,67 +509,39 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         return false;
     }
 
-    std::array<std::vector<float>, 6> slots;
-    for (const csg::Poly& poly : result) {
-        if (poly.v.size() < 3) continue;
-        const int slot = std::clamp(poly.tag, 0, 5);
-        for (size_t tri = 1; tri + 1 < poly.v.size(); ++tri) {
-            const csg::Vtx* vertices[3] = { &poly.v[0], &poly.v[tri], &poly.v[tri + 1] };
-            for (const csg::Vtx* vertex : vertices) {
-                glm::vec3 normal(
-                    static_cast<float>(vertex->n.x),
-                    static_cast<float>(vertex->n.y),
-                    static_cast<float>(vertex->n.z));
-                float normalLength = glm::length(normal);
-                if (!std::isfinite(normalLength) || normalLength < 1e-6f) {
-                    normal = glm::vec3(
-                        static_cast<float>(poly.pn.x),
-                        static_cast<float>(poly.pn.y),
-                        static_cast<float>(poly.pn.z));
-                    normalLength = glm::length(normal);
-                }
-                if (normalLength > 1e-6f) normal /= normalLength;
-                else normal = glm::vec3(0, 1, 0);
-                const glm::vec3 position(
-                    static_cast<float>(vertex->p.x),
-                    static_cast<float>(vertex->p.y),
-                    static_cast<float>(vertex->p.z));
-                const glm::vec2 uv(
-                    static_cast<float>(vertex->uv.x),
-                    static_cast<float>(vertex->uv.y));
-                if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
-                    !std::isfinite(position.z)) {
-                    message = "CSG generated non-finite geometry; target was not changed.";
-                    return false;
-                }
-                auto& dst = slots[slot];
-                dst.insert(dst.end(), {
-                    position.x, position.y, position.z,
-                    normal.x, normal.y, normal.z, uv.x, uv.y
-                });
-            }
+    std::vector<float> outerGeometry, innerGeometry;
+    std::array<int, 6> outerFirst{}, outerCount{}, innerFirst{}, innerCount{};
+    if (roomTarget) {
+        if (!csgSolidToGeometry(roomOuter, outerGeometry, outerFirst, outerCount, error) ||
+            !csgSolidToGeometry(roomInner, innerGeometry, innerFirst, innerCount, error)) {
+            message = error + " Target was not changed.";
+            return false;
         }
-    }
-
-    std::vector<float> geometry;
-    std::array<int, 6> first{}, count{};
-    for (int slot = 0; slot < 6; ++slot) {
-        first[slot] = static_cast<int>(geometry.size() / 8);
-        count[slot] = static_cast<int>(slots[slot].size() / 8);
-        geometry.insert(geometry.end(), slots[slot].begin(), slots[slot].end());
-    }
-    if (geometry.empty() || geometry.size() % 24 != 0) {
-        message = "CSG could not triangulate the result; target was not changed.";
+    } else if (!csgSolidToGeometry(result, outerGeometry, outerFirst, outerCount, error)) {
+        message = error + " Target was not changed.";
         return false;
     }
 
     target->mesh = "custom";
-    target->geometrySurface = groupCoplanarTriangleSurfaces(geometry);
-    target->geometry = std::move(geometry);
+    target->geometrySurface = groupCoplanarTriangleSurfaces(outerGeometry);
+    target->geometry = std::move(outerGeometry);
     target->surfaceFaces.clear();
-    target->geometryFirst = first;
-    target->geometryCount = count;
-    target->room = false;
+    target->geometryFirst = outerFirst;
+    target->geometryCount = outerCount;
+    if (roomTarget) {
+        target->roomBooleanGeometry = true;
+        target->roomInnerGeometrySurface = groupCoplanarTriangleSurfaces(innerGeometry);
+        target->roomInnerGeometry = std::move(innerGeometry);
+        target->roomInnerGeometryFirst = innerFirst;
+        target->roomInnerGeometryCount = innerCount;
+    } else {
+        target->room = false;
+        target->roomBooleanGeometry = false;
+        target->roomInnerGeometry.clear();
+        target->roomInnerGeometrySurface.clear();
+        target->roomInnerGeometryFirst = {};
+        target->roomInnerGeometryCount = {};
+    }
 
     if (deleteOperands) {
         for (int id : cutters) scene.remove(id);
@@ -425,6 +550,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         operation == BooleanOperation::Difference ? "Difference" :
         operation == BooleanOperation::Union ? "Union" : "Intersection";
     message = std::string(operationName) + " applied to " + target->name +
+        (roomTarget ? " (room properties preserved)" : "") +
         (deleteOperands ? "; operand objects deleted." : "; operand objects kept.");
     return true;
 }
