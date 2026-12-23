@@ -1222,7 +1222,7 @@ int main(int argc, char** argv) {
             if (selectedSurfaceEntity >= 0 && !edit.get(selectedSurfaceEntity))
                 selectedSurfaceEntity = selectedSurfaceId = -1;
         }
-        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, polygonPaintMode, selectedSurfaceEntity, selectedSurfaceId);
+        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
