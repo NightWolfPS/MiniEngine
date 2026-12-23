@@ -209,6 +209,10 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
             const csg::V3 geometric = glm::cross(
                 poly.v[1].p - poly.v[0].p,
                 poly.v[2].p - poly.v[0].p);
+            if (!std::isfinite(glm::length(geometric)) || glm::length(geometric) <= 1e-14) {
+                error = "Operand contains a degenerate or zero-area triangle.";
+                return false;
+            }
             const csg::V3 averageNormal =
                 poly.v[0].n + poly.v[1].n + poly.v[2].n;
             if (glm::length(averageNormal) > 1e-10 &&
