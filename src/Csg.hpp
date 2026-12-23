@@ -70,7 +70,7 @@ inline void cleanPolygonVertices(std::vector<Vtx>& vertices) {
             }
             if (glm::length(glm::cross(ab, bc)) <= EPS * (abLen + bcLen) &&
                 glm::dot(ab, bc) >= -eps2) {
-                clean.erase(clean.begin() + (std::ptrdiff_t)i);
+                clean.erase(clean.begin() + i);
                 changed = true;
                 break;
             }
