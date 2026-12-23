@@ -502,8 +502,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         }
     }
 
-    if (!changed || (operation != BooleanOperation::Union &&
-        std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6))) {
+    if (!changed ||
+        std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6)) {
         message = "The selected objects do not change the target; no operation was applied.";
         return false;
     }
