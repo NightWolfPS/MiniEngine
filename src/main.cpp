@@ -66,6 +66,7 @@ struct ScenePick { int entity = -1; int surface = -1; };
 
 static ScenePick pickSceneSurface(Scene& scene,
                                   const glm::vec3& rayOrigin, const glm::vec3& rayDirection) {
+    ensureRooms(scene, false);
     ScenePick best;
     float bestDistance = std::numeric_limits<float>::max();
     static Entity proxyBox;
@@ -92,6 +93,7 @@ static ScenePick pickSceneSurface(Scene& scene,
             continue;
         }
         if (entity.type != "mesh" || entity.mesh == "none") continue;
+        if (entity.room) continue; // Room surfaces are picked from their generated, stitched geometry.
         const MeshData& mesh = getMesh(entity);
         if (mesh.v.empty()) continue;
         glm::mat4 model = scene.worldNoAlloc(entity) * glm::scale(glm::mat4(1.f), entity.scale);
@@ -113,6 +115,25 @@ static ScenePick pickSceneSurface(Scene& scene,
                     (triangle < mesh.triangleSurface.size()
                         ? mesh.triangleSurface[triangle] : static_cast<int>(triangle));
                 best = {id, surface};
+            }
+        }
+    }
+    if (scene.rooms) {
+        for (const RoomBucket& bucket : scene.rooms->buckets) {
+            const Entity* roomEntity = scene.get(bucket.ent);
+            if (!roomEntity || bucket.v.empty()) continue;
+            for (size_t i = 0; i + 23 < bucket.v.size(); i += 24) {
+                const float* v = bucket.v.data() + i;
+                const glm::vec3 a(v[0], v[1], v[2]);
+                const glm::vec3 b(v[8], v[9], v[10]);
+                const glm::vec3 c(v[16], v[17], v[18]);
+                float t = 0.f;
+                if (!rayTriangle(rayOrigin, rayDirection, a, b, c, t)) continue;
+                const float distance = t * glm::length(rayDirection);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = {bucket.ent, bucket.surface};
+                }
             }
         }
     }
@@ -1430,10 +1451,9 @@ int main(int argc, char** argv) {
                             legacyFaces = (e->room && matSurf == 1) ? &e->innerFaces : &e->faces;
                             activeLayers = &(*legacyFaces)[slots[curFace].first];
                             if (polygonPaintMode) {
-                                if (e->room)
-                                    ImGui::TextDisabled("Generated room geometry uses the Outside / Inside face materials; polygon painting is unavailable for rooms.");
-                                else
-                                    ImGui::TextDisabled("Select a polygon in the viewport to override its material.");
+                                ImGui::TextDisabled(e->room
+                                    ? "Select a generated room surface to override its material; unpainted surfaces use Outside / Inside defaults."
+                                    : "Select a polygon in the viewport to override its material.");
                             }
                         }
                         auto& L = *activeLayers; int rm = -1, mv = -1, mvd = 0;
