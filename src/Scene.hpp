@@ -267,7 +267,7 @@ struct Scene {
                         const size_t end = std::min(e.geometrySurface.size(), offset + SURFACE_CHUNK);
                         f << "gs id=" << e.id << " offset=" << offset << " data=";
                         for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.geometrySurface[i]; }
-                        f << "\\n";
+                        f << "\n";
                     }
                 }
                 constexpr size_t CHUNK = 192;
@@ -291,7 +291,7 @@ struct Scene {
                         const size_t end = std::min(e.roomInnerGeometrySurface.size(), offset + SURFACE_CHUNK);
                         f << "rgs id=" << e.id << " offset=" << offset << " data=";
                         for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.roomInnerGeometrySurface[i]; }
-                        f << "\\n";
+                        f << "\n";
                     }
                 }
                 constexpr size_t CHUNK = 192;
@@ -302,7 +302,7 @@ struct Scene {
                         if (i != offset) f << ",";
                         char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.roomInnerGeometry[i]); f << number;
                     }
-                    f << "\\n";
+                    f << "\n";
                 }
             }
         }
