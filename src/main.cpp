@@ -390,6 +390,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
 
     target->mesh = "custom";
     target->geometry = std::move(geometry);
+    target->geometrySurface.clear();
+    target->surfaceFaces.clear();
     target->geometryFirst = first;
     target->geometryCount = count;
     target->room = false;
@@ -1372,6 +1374,7 @@ int main(int argc, char** argv) {
                         if (ImGui::BeginCombo("Face / surface", slots[curFace].second)) { for (int i = 0; i < (int)slots.size(); i++) if (ImGui::Selectable(slots[i].second, i == curFace)) curFace = i; ImGui::EndCombo(); }
                         static int matSurf = 0;
                         std::vector<Layer>* activeLayers = nullptr;
+                        Faces* legacyFaces = nullptr;
                         bool surfaceMaterial = polygonPaintMode && selectedSurfaceEntity == e->id && selectedSurfaceId >= 0;
                         if (surfaceMaterial) {
                             if ((size_t)selectedSurfaceId >= e->surfaceFaces.size())
@@ -1380,8 +1383,8 @@ int main(int argc, char** argv) {
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
-                            Faces& FS = (e->room && matSurf == 1) ? e->innerFaces : e->faces;
-                            activeLayers = &FS[slots[curFace].first];
+                            legacyFaces = (e->room && matSurf == 1) ? &e->innerFaces : &e->faces;
+                            activeLayers = &(*legacyFaces)[slots[curFace].first];
                             if (polygonPaintMode)
                                 ImGui::TextDisabled("Select a polygon in the viewport to override its material.");
                         }
@@ -1403,7 +1406,7 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
-                        if (!surfaceMaterial) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : FS) f = src; } }
+                        if (!surfaceMaterial && legacyFaces) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : *legacyFaces) f = src; } }
                     } else if (e->type == "light") {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
                         ImGui::DragFloat("Range", &e->range, 0.2f, 0.5f, 200.f); ImGui::Checkbox("Cast shadows (2 nearest lamps)", &e->shadow);
