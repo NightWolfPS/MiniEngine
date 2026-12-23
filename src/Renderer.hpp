@@ -138,13 +138,15 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform int uNLay; uniform vec3 uLTint[4]; uniform vec2 uLScale[4]; uniform vec2 uLOff[4];
-uniform float uLOp[4]; uniform float uLMode[4]; uniform float uLWorld[4]; uniform float uLHas[4]; uniform vec2 uFaceSize;
+uniform float uLOp[4]; uniform float uLMode[4]; uniform float uLWorld[4]; uniform float uLHas[4]; uniform float uLRot[4]; uniform vec2 uFaceSize;
 vec4 samp(int i, vec2 uv){ if(i==0) return texture(uTex0,uv); if(i==1) return texture(uTex1,uv); if(i==2) return texture(uTex2,uv); return texture(uTex3,uv); }
 void main(){
   vec3 base = uColor;
   for(int i=0;i<4;i++){
     if(i>=uNLay) break;
-    vec2 uv = vUV*(uLWorld[i]>0.5 ? uFaceSize : vec2(1.0))*uLScale[i] + uLOff[i];
+    vec2 uv = vUV*(uLWorld[i]>0.5 ? uFaceSize : vec2(1.0))*uLScale[i];
+    float angle = radians(uLRot[i]); float cs = cos(angle), sn = sin(angle);
+    uv = mat2(cs, -sn, sn, cs)*uv + uLOff[i];
     vec4 t = uLHas[i]>0.5 ? samp(i,uv) : vec4(1.0);
     vec3 lc = t.rgb*uLTint[i]; float a = t.a*uLOp[i];
     if(uLMode[i]<0.5) base = mix(base, lc, a);
@@ -298,17 +300,17 @@ void main(){
         // слои одной грани -> uniform'ы и текстурные юниты 0..3
         auto setLayers = [&](const std::vector<Layer>& L, glm::vec2 faceSize) {
             int n = (int)std::min<size_t>(4, L.size());
-            glm::vec3 tint[4]; glm::vec2 sc[4], of[4]; float op[4] = {}, md[4] = {}, wd[4] = {}, hs[4] = {};
+            glm::vec3 tint[4]; glm::vec2 sc[4], of[4]; float op[4] = {}, md[4] = {}, wd[4] = {}, hs[4] = {}, rot[4] = {};
             for (int i = 0; i < 4; i++) { tint[i] = glm::vec3(1); sc[i] = glm::vec2(1); of[i] = glm::vec2(0); }
             for (int i = 0; i < n; i++) {
-                const Layer& l = L[i]; tint[i] = l.tint; sc[i] = l.scale; of[i] = l.offset; op[i] = l.opacity; md[i] = (float)l.mode; wd[i] = l.world ? 1.f : 0.f;
+                const Layer& l = L[i]; tint[i] = l.tint; sc[i] = l.scale; of[i] = l.offset; op[i] = l.opacity; md[i] = (float)l.mode; wd[i] = l.world ? 1.f : 0.f; rot[i] = l.rotation;
                 GLuint t = l.tex.empty() ? 0 : texture(l.tex); hs[i] = t ? 1.f : 0.f;
                 glActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, t);
             }
             glActiveTexture(GL_TEXTURE0);
             glUniform1i(U("uNLay"), n); glUniform2f(U("uFaceSize"), faceSize.x, faceSize.y);
             glUniform3fv(U("uLTint"), 4, &tint[0].x); glUniform2fv(U("uLScale"), 4, &sc[0].x); glUniform2fv(U("uLOff"), 4, &of[0].x);
-            glUniform1fv(U("uLOp"), 4, op); glUniform1fv(U("uLMode"), 4, md); glUniform1fv(U("uLWorld"), 4, wd); glUniform1fv(U("uLHas"), 4, hs);
+            glUniform1fv(U("uLOp"), 4, op); glUniform1fv(U("uLMode"), 4, md); glUniform1fv(U("uLWorld"), 4, wd); glUniform1fv(U("uLHas"), 4, hs); glUniform1fv(U("uLRot"), 4, rot);
         };
 
         for (auto& [k, e] : s.ents) {
