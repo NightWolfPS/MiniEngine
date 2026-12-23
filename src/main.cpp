@@ -482,11 +482,6 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                 message = "CSG produced an invalid room intersection; target was not changed.";
                 return false;
             }
-            if (operation == BooleanOperation::Union &&
-                nextVolume + tolerance < std::max(resultVolume, operandVolume)) {
-                message = "CSG produced an invalid room union; target was not changed.";
-                return false;
-            }
             roomOuter = std::move(nextOuter);
             roomInner = std::move(nextInner);
             resultVolume = nextVolume;
@@ -533,8 +528,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         }
     }
 
-    if (!changed ||
-        std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6)) {
+    if (!changed || (operation != BooleanOperation::Union &&
+        std::abs(originalVolume - resultVolume) <= std::max(1e-8, originalVolume * 1e-6))) {
         message = "The selected objects do not change the target; no operation was applied.";
         return false;
     }
