@@ -219,16 +219,10 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
                 out.push_back(std::move(poly));
         }
     }
-    double signedVolume = csg::volume(out);
-    if (out.empty() || !std::isfinite(signedVolume) || std::abs(signedVolume) < 1e-8) {
-        error = "Operand is not a closed solid with a measurable volume.";
+    // Validate the actual triangle topology and repair inconsistent local winding.
+    // A non-zero signed volume alone does not prove that a mesh is a closed manifold.
+    if (!csg::orientClosedSolid(out, error))
         return false;
-    }
-    // A consistently inward-wound closed mesh is still usable; normalize the
-    // whole solid so all subsequent BSP operations share the same convention.
-    if (signedVolume < 0.0) {
-        for (csg::Poly& poly : out) poly.flip();
-    }
     return true;
 }
 
