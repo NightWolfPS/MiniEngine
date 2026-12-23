@@ -194,7 +194,7 @@ void main(){
         glEnable(GL_DEPTH_TEST);
     }
 
-    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_set<int>* selectedSurfaces = nullptr) {
+    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_map<int, std::unordered_set<int>>* selectedSurfaces = nullptr) {
         resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -398,21 +398,18 @@ void main(){
                         }
                         if (!nextLayers && !e.faces[slot].empty())
                             nextLayers = &e.faces[slot];
-                        const bool currentSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
-                            ? selectedSurfaces->count(sid) != 0
-                            : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
-                        const bool nextSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
-                            ? selectedSurfaces->count(nextId) != 0
-                            : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId);
+                        const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
+                        const bool hasEntitySelection = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end();
+                        const bool currentSelected = hasEntitySelection ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
+                        const bool nextSelected = hasEntitySelection ? selectedIt->second.count(nextId) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId);
                         if (nextLayers != layers || nextSelected != currentSelected) break;
                         ++end;
                     }
 
                     if (layers) setLayers(*layers, glm::vec2(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot])));
                     else glUniform1i(U("uNLay"), 0);
-                    const bool faceSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
-                        ? selectedSurfaces->count(sid) != 0
-                        : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
+                    const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
+                    const bool faceSelected = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end() ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                     drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
                         static_cast<int>(tri * 3), static_cast<int>((end - run) * 3));
                     run = end;
@@ -433,9 +430,8 @@ void main(){
                 setLayers(*roomLayers, glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot])));
             } else if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
             else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
-            const bool roomSurfaceSelected = surfaceMode && surfaceEntity == b.ent && selectedSurfaces
-                ? selectedSurfaces->count(b.surface) != 0
-                : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
+            const auto roomSelectionIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(b.ent) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
+            const bool roomSurfaceSelected = surfaceMode && selectedSurfaces && roomSelectionIt != selectedSurfaces->end() ? roomSelectionIt->second.count(b.surface) != 0 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
             const float roomHighlight = surfaceMode
                 ? (roomSurfaceSelected ? 1.f : 0.f)
                 : ((b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f);
