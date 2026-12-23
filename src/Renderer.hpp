@@ -144,9 +144,16 @@ void main(){
   vec3 base = uColor;
   for(int i=0;i<4;i++){
     if(i>=uNLay) break;
-    vec2 uv = vUV*(uLWorld[i]>0.5 ? uFaceSize : vec2(1.0))*uLScale[i];
-    float angle = radians(uLRot[i]); float cs = cos(angle), sn = sin(angle);
-    uv = mat2(cs, -sn, sn, cs)*uv + uLOff[i];
+    vec2 uvExtent = (uLWorld[i]>0.5 ? uFaceSize : vec2(1.0))*uLScale[i];
+    vec2 uv = vUV*uvExtent;
+    float angle = radians(uLRot[i]);
+    if(abs(angle) > 1e-6){
+      float cs = cos(angle), sn = sin(angle);
+      mat2 rotation = mat2(cs, -sn, sn, cs);
+      vec2 pivot = uvExtent*0.5;
+      uv = pivot + rotation*(uv-pivot);
+    }
+    uv += uLOff[i];
     vec4 t = uLHas[i]>0.5 ? samp(i,uv) : vec4(1.0);
     vec3 lc = t.rgb*uLTint[i]; float a = t.a*uLOp[i];
     if(uLMode[i]<0.5) base = mix(base, lc, a);
@@ -373,7 +380,9 @@ void main(){
                         const bool currentSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
                             ? selectedSurfaces->count(sid) != 0
                             : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
-                        const bool nextSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId;
+                        const bool nextSelected = surfaceMode && surfaceEntity == k && selectedSurfaces
+                            ? selectedSurfaces->count(nextId) != 0
+                            : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId);
                         if (nextLayers != layers || nextSelected != currentSelected) break;
                         ++end;
                     }
