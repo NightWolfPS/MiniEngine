@@ -1518,7 +1518,7 @@ int main(int argc, char** argv) {
                             selectedEntities.insert(sel);
                         }
                     }
-                    ImGui::TextDisabled("Active object is the target; operations are applied to other selected meshes in ID order.");
+                    ImGui::TextDisabled("Active mesh or room is the target; other selected meshes/rooms are operands in ID order.");
                 }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
