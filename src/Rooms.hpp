@@ -16,8 +16,8 @@
 #include <unordered_map>
 #include <map>
 
-struct RoomBucket {            // часть геометрии комнаты с одним материалом: (комната, снаружи/внутри, слот) в одной зоне
-    int ent = 0, kind = 0, slot = 0, zone = 0;   // kind: 0 = наружная поверхность, 1 = внутренняя
+struct RoomBucket {            // часть геометрии комнаты одной поверхности/материала в одной зоне
+    int ent = 0, kind = 0, slot = 0, zone = 0, surface = -1;   // kind: 0 = снаружи, 1 = внутри
     std::vector<float> v;                        // вершины в МИРОВЫХ координатах: pos(3) normal(3) uv(2)
     uint64_t cacheKey = 0, geometryHash = 0;
     glm::vec3 lo{1e30f}, hi{-1e30f};
@@ -27,7 +27,7 @@ struct RoomSourceTri {
     glm::dvec3 p[3], n[3];
     glm::dvec2 uv[3];
     glm::dvec3 geometricNormal;
-    int ent = 0, kind = 0, slot = 0;
+    int ent = 0, kind = 0, slot = 0, surface = -1;
 };
 struct RoomInfo {              // полость комнаты — для проверки «точка внутри»
     int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0, bound = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
@@ -344,10 +344,10 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     // Для поиска корзины используем hash map вместо дерева std::map: на больших мешах
     // это убирает логарифмический поиск для каждого треугольника.
     struct BucketKey {
-        int ent, kind, slot, zone;
+        int ent, kind, slot, zone, surface;
         bool operator==(const BucketKey& other) const noexcept {
             return ent == other.ent && kind == other.kind &&
-                   slot == other.slot && zone == other.zone;
+                   slot == other.slot && zone == other.zone && surface == other.surface;
         }
     };
     struct BucketKeyHash {
@@ -356,24 +356,45 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             auto combine = [&](int value) {
                 h ^= std::hash<int>{}(value) + (size_t)0x9e3779b9 + (h << 6) + (h >> 2);
             };
-            combine(key.kind); combine(key.slot); combine(key.zone);
+            combine(key.kind); combine(key.slot); combine(key.zone); combine(key.surface);
             return h;
         }
     };
     std::unordered_map<BucketKey, size_t, BucketKeyHash> bidx;
+    using RoomPlaneKey = std::tuple<int, int, int64_t, int64_t, int64_t, int64_t>;
+    std::map<RoomPlaneKey, int> roomSurfaceIds;
+    std::unordered_map<int, int> nextRoomSurfaceId;
     for (const CachedGroup& group : allGroups) {
         const auto found = rd->groupTriangles.find(group.key);
         if (found == rd->groupTriangles.end()) continue;
         for (const RoomSourceTri& tri : *found->second) {
             const int ent = tri.ent, kind = tri.kind, slot = tri.slot;
             const glm::dvec3& gn = tri.geometricNormal;
+            glm::dvec3 canonicalNormal = gn;
+            if (canonicalNormal.x < -1e-7 || (std::abs(canonicalNormal.x) <= 1e-7 &&
+                (canonicalNormal.y < -1e-7 || (std::abs(canonicalNormal.y) <= 1e-7 && canonicalNormal.z < 0.0))))
+                canonicalNormal = -canonicalNormal;
+            const double planeDistance = glm::dot(canonicalNormal, tri.p[0]);
+            const RoomPlaneKey planeKey{
+                ent, kind,
+                (int64_t)std::llround(canonicalNormal.x * 1000.0),
+                (int64_t)std::llround(canonicalNormal.y * 1000.0),
+                (int64_t)std::llround(canonicalNormal.z * 1000.0),
+                (int64_t)std::llround(planeDistance * 10000.0)
+            };
+            auto surfaceIt = roomSurfaceIds.find(planeKey);
+            if (surfaceIt == roomSurfaceIds.end()) {
+                const int surfaceId = nextRoomSurfaceId[ent]++;
+                surfaceIt = roomSurfaceIds.emplace(planeKey, surfaceId).first;
+            }
+            const int surfaceId = surfaceIt->second;
             const glm::vec3 cen = glm::vec3((tri.p[0] + tri.p[1] + tri.p[2]) / 3.0);
             const int zone = rd->zoneAt(cen + glm::vec3(gn) * 0.03f);       // зона = воздух перед поверхностью
-            const BucketKey kk{ent, kind, slot, zone};
+            const BucketKey kk{ent, kind, slot, zone, surfaceId};
             auto it = bidx.find(kk);
             if (it == bidx.end()) {
                 it = bidx.emplace(kk, rd->buckets.size()).first;
-                RoomBucket bucket; bucket.ent = ent; bucket.kind = kind; bucket.slot = slot; bucket.zone = zone;
+                RoomBucket bucket; bucket.ent = ent; bucket.kind = kind; bucket.slot = slot; bucket.zone = zone; bucket.surface = surfaceId;
                 rd->buckets.push_back(std::move(bucket));
             }
             RoomBucket& bucket = rd->buckets[it->second];
@@ -405,7 +426,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             for (size_t k = 0; k < size; ++k) { identity ^= bytes[k]; identity *= 1099511628211ull; }
         };
         mixIdentity(&b.ent, sizeof(b.ent)); mixIdentity(&b.kind, sizeof(b.kind));
-        mixIdentity(&b.slot, sizeof(b.slot)); mixIdentity(&b.zone, sizeof(b.zone));
+        mixIdentity(&b.slot, sizeof(b.slot)); mixIdentity(&b.zone, sizeof(b.zone)); mixIdentity(&b.surface, sizeof(b.surface));
         b.cacheKey = identity;
 
         uint64_t geometry = 1469598103934665603ull;
