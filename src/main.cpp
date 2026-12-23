@@ -1439,14 +1439,21 @@ int main(int argc, char** argv) {
                         if (surfaceMaterial) {
                             size_t selectedSurfaceCount = 0; for (const auto& entry : selectedSurfaces) selectedSurfaceCount += entry.second.size();
                             if (e->surfaceFaces.size() <= (size_t)selectedSurfaceId) e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
+                            // Resize every selected entity before taking a pointer into any surfaceFaces vector.
+                            for (const auto& entry : selectedSurfaces) {
+                                Entity* target = edit.get(entry.first); if (!target) continue;
+                                for (int surfaceId : entry.second) {
+                                    if (surfaceId >= 0 && target->surfaceFaces.size() <= (size_t)surfaceId)
+                                        target->surfaceFaces.resize((size_t)surfaceId + 1);
+                                }
+                            }
                             ImGui::Text("Active surface: %d (object %d) | Shared group: %d", selectedSurfaceId, e->id, (int)selectedSurfaceCount);
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
                             for (const auto& entry : selectedSurfaces) {
                                 Entity* target = edit.get(entry.first); if (!target) continue;
                                 for (int surfaceId : entry.second) {
-                                    if (surfaceId < 0) continue;
-                                    if (target->surfaceFaces.size() <= (size_t)surfaceId) target->surfaceFaces.resize((size_t)surfaceId + 1);
-                                    if (target->id != e->id || surfaceId != selectedSurfaceId) target->surfaceFaces[(size_t)surfaceId] = *activeLayers;
+                                    if (surfaceId >= 0 && (target->id != e->id || surfaceId != selectedSurfaceId))
+                                        target->surfaceFaces[(size_t)surfaceId] = *activeLayers;
                                 }
                             }
                         } else {
