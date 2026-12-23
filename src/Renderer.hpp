@@ -322,14 +322,14 @@ void main(){
             glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);
             bool anyFaceLayers = false;
             for (const auto& face : e.faces) if (!face.empty()) { anyFaceLayers = true; break; }
-            if (!hasSurfaceMaterials && !anyFaceLayers) {
+            if (!hasSurfaceMaterials && !anyFaceLayers && !surfaceMode) {
                 glUniform1i(U("uNLay"), 0);
                 drawRange(m, e.color, surfaceMode && surfaceEntity == k && surfaceId >= 0 ? 1.f : objectHighlight, 0.f, 0, g.verts);
                 continue;
             }
 
             glm::vec3 a = glm::abs(e.scale);
-            if (!hasSurfaceMaterials) {
+            if (!hasSurfaceMaterials && !surfaceMode) {
                 for (int f = 0; f < 6; ++f) {
                     if (md.count[f] == 0) continue;
                     if (e.faces[f].empty()) glUniform1i(U("uNLay"), 0);
@@ -368,7 +368,9 @@ void main(){
                             nextLayers = &e.surfaceFaces[static_cast<size_t>(nextId)];
                         else if (!e.faces[slot].empty())
                             nextLayers = &e.faces[slot];
-                        if (nextLayers != layers) break;
+                        const bool currentSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId;
+                        const bool nextSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId;
+                        if (nextLayers != layers || nextSelected != currentSelected) break;
                         ++end;
                     }
 
