@@ -48,10 +48,10 @@ inline void cleanPolygonVertices(std::vector<Vtx>& vertices) {
     std::vector<Vtx> clean;
     clean.reserve(vertices.size());
     for (const Vtx& vertex : vertices) {
-        if (clean.empty() || glm::length2(vertex.p - clean.back().p) > eps2)
+        if (clean.empty() || glm::dot(vertex.p - clean.back().p, vertex.p - clean.back().p) > eps2)
             clean.push_back(vertex);
     }
-    if (clean.size() > 2 && glm::length2(clean.front().p - clean.back().p) <= eps2)
+    if (clean.size() > 2 && glm::dot(clean.front().p - clean.back().p, clean.front().p - clean.back().p) <= eps2)
         clean.pop_back();
 
     bool changed = true;
@@ -64,7 +64,7 @@ inline void cleanPolygonVertices(std::vector<Vtx>& vertices) {
             const V3 ab = b - a, bc = c - b;
             const double abLen = glm::length(ab), bcLen = glm::length(bc);
             if (abLen <= EPS || bcLen <= EPS) {
-                clean.erase(clean.begin() + (std::ptrdiff_t)i);
+                clean.erase(clean.begin() + i);
                 changed = true;
                 break;
             }
