@@ -427,11 +427,13 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             csg::Solid nextOuter, nextInner;
             switch (operation) {
             case BooleanOperation::Difference: {
-                // Subtract the cutter from BOTH boundaries of the room shell.
-                // Cutting only the cavity leaves the outer wall skin in place;
-                // cutting only the outer solid would make the stored cavity invalid.
-                nextOuter = csg::subtract(roomOuter, operand);
-                nextInner = csg::subtract(roomInner, operand);
+                // A room is represented by an outer envelope O and an interior I;
+                // its wall shell is O \\ I. To cut a passage, grow BOTH O and I
+                // by the cutter. Their added volumes cancel, while the wall shell
+                // loses exactly the cutter volume. Growing O also keeps the
+                // logical cavity enclosed by the room envelope for room stitching.
+                nextOuter = csg::unite(roomOuter, operand);
+                nextInner = csg::unite(roomInner, operand);
                 break;
             }
             case BooleanOperation::Union: {
