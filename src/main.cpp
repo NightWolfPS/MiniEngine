@@ -1211,6 +1211,7 @@ int main(int argc, char** argv) {
                     }
                 } else if (hit.entity >= 0) {
                     selectedSurfaceEntity = selectedSurfaceId = -1;
+                    selectedSurfaceIds.clear();
                     if (ctrl) {
                         auto it = selectedEntities.find(hit.entity);
                         if (it == selectedEntities.end()) selectedEntities.insert(hit.entity);
@@ -1233,8 +1234,10 @@ int main(int argc, char** argv) {
                 if (!edit.get(*it)) it = selectedEntities.erase(it); else ++it;
             }
             if (sel >= 0 && !selectedEntities.count(sel)) selectedEntities.insert(sel);
-            if (selectedSurfaceEntity >= 0 && !edit.get(selectedSurfaceEntity))
+            if (selectedSurfaceEntity >= 0 && !edit.get(selectedSurfaceEntity)) {
                 selectedSurfaceEntity = selectedSurfaceId = -1;
+                selectedSurfaceIds.clear();
+            }
         }
         if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaceIds : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
@@ -1284,6 +1287,7 @@ int main(int argc, char** argv) {
                 if (ImGui::Button(polygonPaintMode ? "Exit Surface Paint Mode" : "Polygon Material Paint")) {
                     polygonPaintMode = !polygonPaintMode;
                     selectedSurfaceEntity = selectedSurfaceId = -1;
+                    selectedSurfaceIds.clear();
                     gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear();
                 }
                 if (polygonPaintMode) {
@@ -1370,7 +1374,7 @@ int main(int argc, char** argv) {
                 for (int id : ids) {
                     auto& e = edit.ents[id];
                     std::string l = std::to_string(id) + ": [" + (e.type == "mesh" && e.room ? "room" : e.type) + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
-                    if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); selectedSurfaceEntity = selectedSurfaceId = -1; }
+                    if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); selectedSurfaceEntity = selectedSurfaceId = -1; selectedSurfaceIds.clear(); }
                 }
                 ImGui::End();
 
@@ -1388,6 +1392,7 @@ int main(int argc, char** argv) {
                             e->rings != previousRings || e->smooth != previousSmooth) {
                             e->surfaceFaces.clear();
                             selectedSurfaceEntity = selectedSurfaceId = -1;
+                            selectedSurfaceIds.clear();
                         }
                         if (ImGui::Checkbox("Room (hollow, light-tight)", &e->room) && e->room) e->body = true;
                         if (e->room) {
