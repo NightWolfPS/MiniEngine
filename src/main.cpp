@@ -390,8 +390,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     }
 
     target->mesh = "custom";
+    target->geometrySurface = groupCoplanarTriangleSurfaces(geometry);
     target->geometry = std::move(geometry);
-    target->geometrySurface.clear();
     target->surfaceFaces.clear();
     target->geometryFirst = first;
     target->geometryCount = count;
