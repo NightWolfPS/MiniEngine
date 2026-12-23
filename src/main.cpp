@@ -427,21 +427,24 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             csg::Solid nextOuter, nextInner;
             switch (operation) {
             case BooleanOperation::Difference: {
-                // Carve the cutter's volume out of the wall material by expanding
-                // the room cavity only inside the original outer envelope.
-                csg::Solid removed = csg::intersect(operand, roomOuter);
-                nextOuter = roomOuter;
-                nextInner = csg::unite(roomInner, removed);
+                // Subtract the cutter from BOTH boundaries of the room shell.
+                // Cutting only the cavity leaves the outer wall skin in place;
+                // cutting only the outer solid would make the stored cavity invalid.
+                nextOuter = csg::subtract(roomOuter, operand);
+                nextInner = csg::subtract(roomInner, operand);
                 break;
             }
-            case BooleanOperation::Union:
-                // Expand both the room envelope and its hollow interior.
-                // For a room operand its own cavity is used; primitive operands
-                // receive a cavity generated with the target room's wall thickness.
+            case BooleanOperation::Union: {
+                // Join the hollow volumes and remove the overlapping volume
+                // between their outer envelopes. This overlap is the shared wall
+                // material; leaving it out of the cavity creates an internal partition.
                 nextOuter = csg::unite(roomOuter, operandOuter);
-                nextInner = operandInner.empty()
-                    ? roomInner : csg::unite(roomInner, operandInner);
+                csg::Solid shared = csg::intersect(roomOuter, operandOuter);
+                nextInner = csg::unite(roomInner, shared);
+                if (!operandInner.empty())
+                    nextInner = csg::unite(nextInner, operandInner);
                 break;
+            }
             case BooleanOperation::Intersection:
                 nextOuter = csg::intersect(roomOuter, operand);
                 nextInner = csg::intersect(roomInner, nextOuter);
