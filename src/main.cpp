@@ -840,7 +840,7 @@ int main(int argc, char** argv) {
     auto openScene = [&](const std::string& p) {   // текущая сцена автоматически сохраняется
         edit.save(curPath);
         if (!edit.load(p)) edit = blankScene();
-        curPath = p; sel = -1; selectedEntities.clear(); refresh();
+        curPath = p; sel = -1; selectedEntities.clear(); selectedSurfaceEntity = selectedSurfaceId = -1; refresh();
     };
 
     if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
@@ -1347,7 +1347,7 @@ int main(int argc, char** argv) {
                 for (int id : ids) {
                     auto& e = edit.ents[id];
                     std::string l = std::to_string(id) + ": [" + (e.type == "mesh" && e.room ? "room" : e.type) + "] " + e.name + (e.parent >= 0 ? "  (parent " + std::to_string(e.parent) + ")" : "");
-                    if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
+                    if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); selectedSurfaceEntity = selectedSurfaceId = -1; }
                 }
                 ImGui::End();
 
@@ -1357,7 +1357,15 @@ int main(int argc, char** argv) {
                     textField("Name", e->name); strCombo("Type", e->type, {"mesh", "light", "spawn", "trigger"});
                     ImGui::DragFloat3("Position", &e->pos.x, 0.05f); ImGui::DragFloat3("Rotation", &e->rot.x, 0.5f);
                     if (e->type == "mesh") {
+                        const std::string previousMesh = e->mesh;
+                        const int previousSides = e->sides, previousRings = e->rings;
+                        const bool previousSmooth = e->smooth;
                         shapeUI(*e);
+                        if (e->mesh != previousMesh || e->sides != previousSides ||
+                            e->rings != previousRings || e->smooth != previousSmooth) {
+                            e->surfaceFaces.clear();
+                            selectedSurfaceEntity = selectedSurfaceId = -1;
+                        }
                         if (ImGui::Checkbox("Room (hollow, light-tight)", &e->room) && e->room) e->body = true;
                         if (e->room) {
                             ImGui::DragFloat("Wall thickness", &e->wall, 0.02f, 0.05f, 5.f); ImGui::Checkbox("Stitch with overlapping rooms", &e->stitch);
