@@ -222,15 +222,22 @@ static glm::mat4 roomInnerTransform(const Entity& room, const glm::mat4& roomToT
     return roomToTarget * glm::scale(glm::mat4(1.f), ratio);
 }
 
-static bool makeRoomShellSolid(const Entity& room, const glm::mat4& toTarget,
-                               csg::Solid& shell, std::string& error) {
-    csg::Solid outer, cavity;
+static bool makeRoomGeometrySolids(const Entity& room, const glm::mat4& toTarget,
+                                     csg::Solid& outer, csg::Solid& cavity,
+                                     std::string& error) {
     if (!makeCsgSolid(room, toTarget, outer, error)) return false;
     const Entity inner = innerEntityOf(room);
     if (!makeCsgSolid(inner, roomInnerTransform(room, toTarget), cavity, error)) {
         error = "Room " + room.name + " has no valid interior cavity: " + error;
         return false;
     }
+    return true;
+}
+
+static bool makeRoomShellSolid(const Entity& room, const glm::mat4& toTarget,
+                               csg::Solid& shell, std::string& error) {
+    csg::Solid outer, cavity;
+    if (!makeRoomGeometrySolids(room, toTarget, outer, cavity, error)) return false;
     shell = csg::subtract(outer, cavity);
     if (shell.empty() || std::abs(csg::volume(shell)) < 1e-8) {
         error = "Room " + room.name + " has no valid wall volume.";
@@ -367,13 +374,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     csg::Solid result, roomOuter, roomInner;
     std::string error;
     if (roomTarget) {
-        if (!makeCsgSolid(*target, glm::mat4(1.f), roomOuter, error)) {
+        if (!makeRoomGeometrySolids(*target, glm::mat4(1.f), roomOuter, roomInner, error)) {
             message = error;
-            return false;
-        }
-        const Entity cavity = innerEntityOf(*target);
-        if (!makeCsgSolid(cavity, roomInnerTransform(*target, glm::mat4(1.f)), roomInner, error)) {
-            message = "Room interior: " + error;
             return false;
         }
     } else if (!makeCsgSolid(*target, glm::mat4(1.f), result, error)) {
@@ -402,15 +404,34 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         const glm::mat4 cutterModel = scene.worldNoAlloc(*cutter) *
             glm::scale(glm::mat4(1.f), cutter->scale);
         const glm::mat4 cutterToTarget = inverseTarget * cutterModel;
-        csg::Solid operand;
+        csg::Solid operand, operandOuter, operandInner;
         if (cutter->room) {
-            if (!makeRoomShellSolid(*cutter, cutterToTarget, operand, error)) {
+            if (!makeRoomGeometrySolids(*cutter, cutterToTarget, operandOuter, operandInner, error)) {
                 message = "Operand " + cutter->name + ": " + error;
                 return false;
             }
-        } else if (!makeCsgSolid(*cutter, cutterToTarget, operand, error)) {
-            message = "Operand " + cutter->name + ": " + error;
-            return false;
+            operand = csg::subtract(operandOuter, operandInner);
+            if (operand.empty() || std::abs(csg::volume(operand)) < 1e-8) {
+                message = "Operand " + cutter->name + " has no valid wall volume.";
+                return false;
+            }
+        } else {
+            if (!makeCsgSolid(*cutter, cutterToTarget, operand, error)) {
+                message = "Operand " + cutter->name + ": " + error;
+                return false;
+            }
+            operandOuter = operand;
+            // A primitive added to a room becomes a hollow extension using the
+            // target room's wall thickness. Arbitrary custom meshes remain solid.
+            if (roomTarget && operation == BooleanOperation::Union && cutter->mesh != "custom") {
+                Entity extension = *cutter;
+                extension.wall = target->wall;
+                const Entity cavity = innerEntityOf(extension);
+                if (!makeCsgSolid(cavity, roomInnerTransform(extension, cutterToTarget), operandInner, error)) {
+                    message = "Cannot create a hollow room extension from " + cutter->name + ": " + error;
+                    return false;
+                }
+            }
         }
 
         const double operandVolume = std::abs(csg::volume(operand));
@@ -426,9 +447,12 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                 break;
             }
             case BooleanOperation::Union:
-                // Expand the room envelope and remove the added volume from its cavity.
-                nextOuter = csg::unite(roomOuter, operand);
-                nextInner = csg::subtract(roomInner, operand);
+                // Expand both the room envelope and its hollow interior.
+                // For a room operand its own cavity is used; primitive operands
+                // receive a cavity generated with the target room's wall thickness.
+                nextOuter = csg::unite(roomOuter, operandOuter);
+                nextInner = operandInner.empty()
+                    ? roomInner : csg::unite(roomInner, operandInner);
                 break;
             case BooleanOperation::Intersection:
                 nextOuter = csg::intersect(roomOuter, operand);
