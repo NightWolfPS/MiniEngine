@@ -436,8 +436,9 @@ void main(){
             const bool roomSurfaceSelected = surfaceMode && surfaceEntity == b.ent && selectedSurfaces
                 ? selectedSurfaces->count(b.surface) != 0
                 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
-            const float roomHighlight = roomSurfaceSelected ? 1.f :
-                ((b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f);
+            const float roomHighlight = surfaceMode
+                ? (roomSurfaceSelected ? 1.f : 0.f)
+                : ((b.ent == selected || (selectedMany && selectedMany->count(b.ent))) ? 1.f : 0.f);
             drawRange(glm::mat4(1.f), col, roomHighlight, 0.f, 0, g.verts);
         }
         glUniform1i(U("uZone"), 0);
