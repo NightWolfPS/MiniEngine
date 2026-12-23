@@ -75,8 +75,9 @@ struct RoomData {
             const MeshData& mesh = getMesh(e);
             if (mesh.v.empty()) return false;
             const glm::vec3 direction = glm::normalize(glm::vec3(1.f, 0.37139067f, 0.127831f));
-            std::vector<float> hits;
-            hits.reserve(mesh.v.size() / 24);
+            thread_local std::vector<float> hits;
+            hits.clear();
+            if (hits.capacity() < mesh.v.size() / 24) hits.reserve(mesh.v.size() / 24);
             auto rayHit = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, float& t) {
                 const glm::vec3 e1 = b - a, e2 = c - a;
                 const glm::vec3 pvec = glm::cross(direction, e2);
@@ -251,7 +252,16 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             const Entity& b = s.ents[ids[j]];
             if (!b.stitch) continue;
             if (overlap(outerShapes[i], outerShapes[j])) csgG.u(i, j);
-            if (overlap(innerShapes[i], innerShapes[j])) zoneG.u(i, j);
+            if (overlap(innerShapes[i], innerShapes[j])) {
+                bool actualCavityOverlap = true;
+                if (cav[i].mesh == "custom" || cav[j].mesh == "custom") {
+                    const csg::Solid cavityA = surface(cav[i], W[i], 0);
+                    const csg::Solid cavityB = surface(cav[j], W[j], 0);
+                    const csg::Solid common = csg::intersect(cavityA, cavityB);
+                    actualCavityOverlap = !common.empty() && std::abs(csg::volume(common)) > 1e-8;
+                }
+                if (actualCavityOverlap) zoneG.u(i, j);
+            }
         }
     }
     std::map<int, int> zoneId; rd->zones = 0;
