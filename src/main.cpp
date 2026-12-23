@@ -1429,6 +1429,7 @@ int main(int argc, char** argv) {
                             if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
                             ImGui::BeginGroup(); texCombo("Texture", l.tex, texFiles); ImGui::ColorEdit3("Tint", &l.tint.x); ImGui::EndGroup();
                             ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f); ImGui::DragFloat2("Offset", &l.offset.x, 0.01f);
+                            ImGui::DragFloat("UV rotation (degrees)", &l.rotation, 1.f, -360.f, 360.f);
                             ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f); ImGui::Combo("Blend", &l.mode, "Mix\0Multiply\0Add\0");
                             ImGui::Checkbox("Tile per meter (world size)", &l.world);
                             if (ImGui::SmallButton("Raise") && i + 1 < L.size()) { mv = (int)i; mvd = 1; }
