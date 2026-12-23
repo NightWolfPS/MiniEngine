@@ -215,12 +215,19 @@ static bool makeCsgSolid(const Entity& entity, const glm::mat4& toTarget,
     return true;
 }
 
+static glm::mat4 roomInnerTransform(const Entity& room, const glm::mat4& roomToTarget) {
+    if (room.roomBooleanGeometry || room.mesh == "torus") return roomToTarget;
+    const Entity inner = innerEntityOf(room);
+    const glm::vec3 ratio = inner.scale / glm::max(glm::abs(room.scale), glm::vec3(1e-4f));
+    return roomToTarget * glm::scale(glm::mat4(1.f), ratio);
+}
+
 static bool makeRoomShellSolid(const Entity& room, const glm::mat4& toTarget,
                                csg::Solid& shell, std::string& error) {
     csg::Solid outer, cavity;
     if (!makeCsgSolid(room, toTarget, outer, error)) return false;
     const Entity inner = innerEntityOf(room);
-    if (!makeCsgSolid(inner, toTarget, cavity, error)) {
+    if (!makeCsgSolid(inner, roomInnerTransform(room, toTarget), cavity, error)) {
         error = "Room " + room.name + " has no valid interior cavity: " + error;
         return false;
     }
@@ -365,7 +372,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             return false;
         }
         const Entity cavity = innerEntityOf(*target);
-        if (!makeCsgSolid(cavity, glm::mat4(1.f), roomInner, error)) {
+        if (!makeCsgSolid(cavity, roomInnerTransform(*target, glm::mat4(1.f)), roomInner, error)) {
             message = "Room interior: " + error;
             return false;
         }
