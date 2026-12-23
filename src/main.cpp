@@ -1434,13 +1434,13 @@ int main(int argc, char** argv) {
             if (scr) { std::string a, t; if (drawScreen(*scr, R, uiVars, interactive, a, t)) doAction(a, t); }
         }
         // ----- HUD: прицел, статус сети -----
-        if (!editing) {
+        {
             ImDrawList* fg = ImGui::GetForegroundDrawList(); ImVec2 ds = io.DisplaySize;
-            if (playing && menu.empty()) fg->AddCircleFilled(ImVec2(ds.x * 0.5f, ds.y * 0.5f), 2.5f, IM_COL32(255, 255, 255, 210));
+            if (!editing && playing && menu.empty()) fg->AddCircleFilled(ImVec2(ds.x * 0.5f, ds.y * 0.5f), 2.5f, IM_COL32(255, 255, 255, 210));
             std::string line = status.empty() || glfwGetTime() > statusUntil ? "" : status;
-            if (netMode == 2 && !connectedOnce) line = "Connecting to server...";
-            else if (line.empty() && netMode == 1) line = "Hosting on port " + std::to_string(PORT);
-            if (!line.empty()) { ImVec2 sz = ImGui::CalcTextSize(line.c_str()); ImVec2 p((ds.x - sz.x) * 0.5f, 14); fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 220), line.c_str()); fg->AddText(p, IM_COL32(255, 235, 150, 255), line.c_str()); }
+            if (!editing && netMode == 2 && !connectedOnce) line = "Connecting to server...";
+            else if (!editing && line.empty() && netMode == 1) line = "Hosting on port " + std::to_string(PORT);
+            if (!line.empty()) { ImVec2 sz = ImGui::CalcTextSize(line.c_str()); ImVec2 p((ds.x - sz.x) * 0.5f, editing ? 30.f : 14.f); fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 220), line.c_str()); fg->AddText(p, IM_COL32(255, 235, 150, 255), line.c_str()); }
         }
 
         // ----- UI редактора -----
@@ -1514,7 +1514,7 @@ int main(int argc, char** argv) {
                     ImGui::Separator();
                     ImGui::Text("Boolean operands: %d", (int)operands.size());
                     ImGui::Checkbox("Delete other selected objects after operation", &deleteBooleanOperands);
-                    if (ImGui::Button("Difference  (active - all others)")) {
+                    if (ImGui::Button("Difference  (active - all others)", ImVec2(-1, 0))) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Difference,
@@ -1528,8 +1528,7 @@ int main(int argc, char** argv) {
                             selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Union all")) {
+                    if (ImGui::Button("Union all", ImVec2(-1, 0))) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Union,
@@ -1543,8 +1542,7 @@ int main(int argc, char** argv) {
                             selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Intersection all")) {
+                    if (ImGui::Button("Intersection all", ImVec2(-1, 0))) {
                         std::string resultMessage;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Intersection,
@@ -1558,6 +1556,8 @@ int main(int argc, char** argv) {
                             selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
+                    if (!status.empty() && glfwGetTime() <= statusUntil)
+                        ImGui::TextWrapped("%s", status.c_str());
                     ImGui::TextDisabled("Active mesh or room is the target; other selected meshes/rooms are operands in ID order.");
                 }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
