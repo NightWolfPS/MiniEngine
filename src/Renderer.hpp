@@ -185,7 +185,7 @@ void main(){
         glEnable(GL_DEPTH_TEST);
     }
 
-    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr) {
+    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1) {
         resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -315,16 +315,71 @@ void main(){
             if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
             glm::mat4 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
-            float hl = (k == selected || (selectedMany && selectedMany->count(k))) ? 1.f : 0.f; bool any = false;
-            glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);   // в какой комнате стоит объект
-            for (auto& f : e.faces) if (!f.empty()) any = true;
-            if (!any) { glUniform1i(U("uNLay"), 0); drawRange(m, e.color, hl, 0.f, 0, g.verts); continue; }
+            const bool objectSelected = k == selected || (selectedMany && selectedMany->count(k));
+            const bool hasSurfaceMaterials = !e.surfaceFaces.empty() &&
+                std::any_of(e.surfaceFaces.begin(), e.surfaceFaces.end(), [](const auto& layers) { return !layers.empty(); });
+            const float objectHighlight = surfaceMode ? 0.f : (objectSelected ? 1.f : 0.f);
+            glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);
+            bool anyFaceLayers = false;
+            for (const auto& face : e.faces) if (!face.empty()) { anyFaceLayers = true; break; }
+            if (!hasSurfaceMaterials && !anyFaceLayers) {
+                glUniform1i(U("uNLay"), 0);
+                drawRange(m, e.color, surfaceMode && surfaceEntity == k && surfaceId >= 0 ? 1.f : objectHighlight, 0.f, 0, g.verts);
+                continue;
+            }
+
             glm::vec3 a = glm::abs(e.scale);
-            for (int f = 0; f < 6; f++) {          // слоты с разными слоями материала рисуем по отдельности
-                if (md.count[f] == 0) continue;
-                if (e.faces[f].empty()) glUniform1i(U("uNLay"), 0);
-                else setLayers(e.faces[f], glm::vec2(glm::dot(a, md.wU[f]), glm::dot(a, md.wV[f])));   // размер грани в метрах
-                drawRange(m, e.color, hl, 0.f, md.first[f], md.count[f]);
+            if (!hasSurfaceMaterials) {
+                for (int f = 0; f < 6; ++f) {
+                    if (md.count[f] == 0) continue;
+                    if (e.faces[f].empty()) glUniform1i(U("uNLay"), 0);
+                    else setLayers(e.faces[f], glm::vec2(glm::dot(a, md.wU[f]), glm::dot(a, md.wV[f])));
+                    drawRange(m, e.color, objectHighlight, 0.f, md.first[f], md.count[f]);
+                }
+                continue;
+            }
+
+            // Поверхностные материалы переопределяют материал слота только для выбранных полигонов.
+            for (int slot = 0; slot < 6; ++slot) {
+                const int firstVertex = md.first[slot], vertexCount = md.count[slot];
+                if (vertexCount <= 0) continue;
+                const size_t firstTriangle = static_cast<size_t>(firstVertex / 3);
+                const size_t triangleCount = static_cast<size_t>(vertexCount / 3);
+                size_t run = 0;
+                while (run < triangleCount) {
+                    const size_t tri = firstTriangle + run;
+                    const int sid = tri < md.triangleSurface.size()
+                        ? md.triangleSurface[tri] : static_cast<int>(tri);
+                    const std::vector<Layer>* layers = nullptr;
+                    if (sid >= 0 && static_cast<size_t>(sid) < e.surfaceFaces.size() &&
+                        !e.surfaceFaces[static_cast<size_t>(sid)].empty())
+                        layers = &e.surfaceFaces[static_cast<size_t>(sid)];
+                    else if (!e.faces[slot].empty())
+                        layers = &e.faces[slot];
+
+                    size_t end = run + 1;
+                    while (end < triangleCount) {
+                        const size_t nextTri = firstTriangle + end;
+                        const int nextId = nextTri < md.triangleSurface.size()
+                            ? md.triangleSurface[nextTri] : static_cast<int>(nextTri);
+                        const std::vector<Layer>* nextLayers = nullptr;
+                        if (nextId >= 0 && static_cast<size_t>(nextId) < e.surfaceFaces.size() &&
+                            !e.surfaceFaces[static_cast<size_t>(nextId)].empty())
+                            nextLayers = &e.surfaceFaces[static_cast<size_t>(nextId)];
+                        else if (!e.faces[slot].empty())
+                            nextLayers = &e.faces[slot];
+                        if (nextLayers != layers) break;
+                        ++end;
+                    }
+
+                    if (layers) setLayers(*layers, glm::vec2(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot])));
+                    else glUniform1i(U("uNLay"), 0);
+                    const bool faceSelected = surfaceMode && surfaceEntity == k && surfaceId >= 0 &&
+                        sid == surfaceId;
+                    drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
+                        static_cast<int>(tri * 3), static_cast<int>((end - run) * 3));
+                    run = end;
+                }
             }
         }
         if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // комнаты: сшитая геометрия, снаружи и изнутри свои материалы
