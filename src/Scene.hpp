@@ -17,7 +17,7 @@
 
 // Слой материала на грани: текстура (пусто = сплошной цвет tint), тайлинг, смещение, прозрачность, режим смешивания.
 // mode: 0 = mix (обычное наложение), 1 = multiply (умножение), 2 = add (сложение). world = тайлинг "на метр" вместо "на грань".
-struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; };
+struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; float rotation = 0.f; };
 using Faces = std::array<std::vector<Layer>, 6>;   // грани: +X, -X, +Y(верх), -Y(низ), +Z, -Z; слои снизу вверх
 
 struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
@@ -210,7 +210,7 @@ struct Scene {
         std::string r;
         for (size_t i = 0; i < L.size(); i++) {
             auto& l = L[i]; char b[256];
-            std::snprintf(b, sizeof b, "|%.9g,%.9g,%.9g|%.9g,%.9g|%.9g,%.9g|%.9g|%d|%d", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world);
+            std::snprintf(b, sizeof b, "|%.9g,%.9g,%.9g|%.9g,%.9g|%.9g,%.9g|%.9g|%d|%d|%.9g", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world, l.rotation);
             if (i) r += ';'; r += enc(l.tex) + b;
         }
         return r;
@@ -221,7 +221,7 @@ struct Scene {
             auto p = split(ls, '|'); if (p.size() < 7) continue;
             Layer l; l.tex = dec(p[0]); l.tint = v3(p[1]);
             std::sscanf(p[2].c_str(), "%f,%f", &l.scale.x, &l.scale.y); std::sscanf(p[3].c_str(), "%f,%f", &l.offset.x, &l.offset.y);
-            l.opacity = std::stof(p[4]); l.mode = std::stoi(p[5]); l.world = p[6] == "1"; out.push_back(l);
+            l.opacity = std::stof(p[4]); l.mode = std::stoi(p[5]); l.world = p[6] == "1"; if (p.size() > 7) l.rotation = std::stof(p[7]); out.push_back(l);
         }
         return out;
     }
