@@ -1497,6 +1497,8 @@ int main(int argc, char** argv) {
                             gizmoDragging = false;
                             selectedEntities.clear();
                             selectedEntities.insert(sel);
+                            selectedSurfaces.clear();
+                            selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
                     ImGui::SameLine();
@@ -1510,6 +1512,8 @@ int main(int argc, char** argv) {
                             gizmoDragging = false;
                             selectedEntities.clear();
                             selectedEntities.insert(sel);
+                            selectedSurfaces.clear();
+                            selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
                     ImGui::SameLine();
@@ -1523,6 +1527,8 @@ int main(int argc, char** argv) {
                             gizmoDragging = false;
                             selectedEntities.clear();
                             selectedEntities.insert(sel);
+                            selectedSurfaces.clear();
+                            selectedSurfaceEntity = selectedSurfaceId = -1;
                         }
                     }
                     ImGui::TextDisabled("Active mesh or room is the target; other selected meshes/rooms are operands in ID order.");
