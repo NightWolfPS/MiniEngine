@@ -109,8 +109,9 @@ static ScenePick pickSceneSurface(Scene& scene,
             if (distance < bestDistance) {
                 bestDistance = distance;
                 const size_t triangle = i / 24;
-                const int surface = triangle < mesh.triangleSurface.size()
-                    ? mesh.triangleSurface[triangle] : static_cast<int>(triangle);
+                const int surface = entity.room ? -1 :
+                    (triangle < mesh.triangleSurface.size()
+                        ? mesh.triangleSurface[triangle] : static_cast<int>(triangle));
                 best = {id, surface};
             }
         }
@@ -1218,6 +1219,8 @@ int main(int argc, char** argv) {
                 if (!edit.get(*it)) it = selectedEntities.erase(it); else ++it;
             }
             if (sel >= 0 && !selectedEntities.count(sel)) selectedEntities.insert(sel);
+            if (selectedSurfaceEntity >= 0 && !edit.get(selectedSurfaceEntity))
+                selectedSurfaceEntity = selectedSurfaceId = -1;
         }
         if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, polygonPaintMode, selectedSurfaceEntity, selectedSurfaceId);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
@@ -1393,8 +1396,12 @@ int main(int argc, char** argv) {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
                             legacyFaces = (e->room && matSurf == 1) ? &e->innerFaces : &e->faces;
                             activeLayers = &(*legacyFaces)[slots[curFace].first];
-                            if (polygonPaintMode)
-                                ImGui::TextDisabled("Select a polygon in the viewport to override its material.");
+                            if (polygonPaintMode) {
+                                if (e->room)
+                                    ImGui::TextDisabled("Generated room geometry uses the Outside / Inside face materials; polygon painting is unavailable for rooms.");
+                                else
+                                    ImGui::TextDisabled("Select a polygon in the viewport to override its material.");
+                            }
                         }
                         auto& L = *activeLayers; int rm = -1, mv = -1, mvd = 0;
                         for (size_t i = 0; i < L.size(); i++) {
