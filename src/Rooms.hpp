@@ -373,9 +373,20 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         auto outerOf = [&](int i) { return surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
         auto innerOf = [&](int i) { return surface(cav[i], W[i], ids[i] * 16 + 8); };
         csg::Solid result;
-        if (mem.size() == 1) {   // одна комната: наружная поверхность + перевёрнутая внутренняя
-            csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]); for (auto& p : in) p.flip();
-            result.insert(result.end(), o.begin(), o.end()); result.insert(result.end(), in.begin(), in.end());
+        if (mem.size() == 1) {
+            csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]);
+            const Entity& roomEntity = s.ents[ids[mem[0]]];
+            if (roomEntity.roomBooleanGeometry) {
+                // Boolean rooms store a closed outer envelope and a separate
+                // logical cavity. Build the actual wall shell as O - I so a
+                // cavity expansion removes the corresponding outer wall too.
+                result = csg::subtract(o, in);
+            } else {
+                // Primitive room: keep the fast path (outer surface + flipped interior).
+                for (auto& p : in) p.flip();
+                result.insert(result.end(), o.begin(), o.end());
+                result.insert(result.end(), in.begin(), in.end());
+            }
         } else {                 // сшивка: тело = (объединение внешних) − (объединение полостей)
             csg::Solid A = outerOf(mem[0]), B = innerOf(mem[0]);
             for (size_t k = 1; k < mem.size(); k++) { A = csg::unite(A, outerOf(mem[k])); B = csg::unite(B, innerOf(mem[k])); }
