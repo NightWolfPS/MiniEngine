@@ -16,65 +16,84 @@ inline std::vector<int> groupCoplanarTriangleSurfaces(const std::vector<float>& 
     std::vector<int> result(triangleCount, -1);
     if (!triangleCount) return result;
 
-    using PointKey = std::tuple<int64_t, int64_t, int64_t>;
-    using EdgeKey = std::pair<PointKey, PointKey>;
-    auto pointKey = [](const glm::vec3& p) -> PointKey {
-        constexpr double scale = 100000.0;
-        return { (int64_t)std::llround(p.x * scale),
-                 (int64_t)std::llround(p.y * scale),
-                 (int64_t)std::llround(p.z * scale) };
-    };
-    auto edgeKey = [&](const glm::vec3& a, const glm::vec3& b) -> EdgeKey {
-        PointKey ka = pointKey(a), kb = pointKey(b);
-        return ka < kb ? EdgeKey{ka, kb} : EdgeKey{kb, ka};
-    };
+    // A surface is a geometric plane, not merely a pair of triangles sharing
+    // an identical edge. This also joins CSG triangulations, T-junctions and
+    // disconnected coplanar patches into one selectable/material surface.
+    using PlaneKey = std::tuple<int64_t, int64_t, int64_t, int64_t>;
+    constexpr double normalScale = 1000.0;
+    constexpr double distanceScale = 10000.0;
+    constexpr float planeTolerance = 1e-4f;
+    constexpr float normalDotTolerance = 0.9995f;
 
-    std::vector<glm::vec3> p0(triangleCount), normals(triangleCount);
-    std::vector<unsigned char> valid(triangleCount, 0);
-    std::map<EdgeKey, std::vector<size_t>> edgeTriangles;
-    for (size_t tri = 0; tri < triangleCount; ++tri) {
-        const size_t i = tri * 24;
-        glm::vec3 a(vertices[i], vertices[i + 1], vertices[i + 2]);
-        glm::vec3 b(vertices[i + 8], vertices[i + 9], vertices[i + 10]);
-        glm::vec3 c(vertices[i + 16], vertices[i + 17], vertices[i + 18]);
-        glm::vec3 n = glm::cross(b - a, c - a);
-        const float len = glm::length(n);
-        p0[tri] = a;
-        if (len > 1e-8f) {
-            normals[tri] = n / len;
-            valid[tri] = 1;
-        }
-        edgeTriangles[edgeKey(a, b)].push_back(tri);
-        edgeTriangles[edgeKey(b, c)].push_back(tri);
-        edgeTriangles[edgeKey(c, a)].push_back(tri);
-    }
+    struct Plane {
+        glm::vec3 normal{0.f};
+        float distance = 0.f;
+        bool valid = false;
+    };
+    std::vector<Plane> planes(triangleCount);
+    std::map<PlaneKey, std::vector<size_t>> buckets;
+
+    auto keyFor = [](const glm::vec3& n, float d) -> PlaneKey {
+        return {
+            (int64_t)std::llround(n.x * normalScale),
+            (int64_t)std::llround(n.y * normalScale),
+            (int64_t)std::llround(n.z * normalScale),
+            (int64_t)std::llround(d * distanceScale)
+        };
+    };
 
     std::vector<size_t> parent(triangleCount);
     for (size_t i = 0; i < triangleCount; ++i) parent[i] = i;
     auto findRoot = [&](size_t x) {
         size_t root = x;
         while (parent[root] != root) root = parent[root];
-        while (parent[x] != x) { size_t next = parent[x]; parent[x] = root; x = next; }
+        while (parent[x] != x) {
+            size_t next = parent[x];
+            parent[x] = root;
+            x = next;
+        }
         return root;
     };
-    auto coplanar = [&](size_t a, size_t b) {
-        if (!valid[a] || !valid[b]) return false;
-        if (std::abs(glm::dot(normals[a], normals[b])) < 0.9995f) return false;
-        constexpr float planeTolerance = 1e-4f;
-        return std::abs(glm::dot(normals[a], p0[b] - p0[a])) <= planeTolerance &&
-               std::abs(glm::dot(normals[b], p0[a] - p0[b])) <= planeTolerance;
-    };
 
-    for (const auto& entry : edgeTriangles) {
-        const auto& adjacent = entry.second;
-        for (size_t i = 0; i < adjacent.size(); ++i) {
-            for (size_t j = i + 1; j < adjacent.size(); ++j) {
-                size_t a = adjacent[i], b = adjacent[j];
-                if (!coplanar(a, b)) continue;
-                a = findRoot(a); b = findRoot(b);
-                if (a != b) parent[b] = a;
-            }
-        }
+    for (size_t tri = 0; tri < triangleCount; ++tri) {
+        const size_t i = tri * 24;
+        const glm::vec3 a(vertices[i], vertices[i + 1], vertices[i + 2]);
+        const glm::vec3 b(vertices[i + 8], vertices[i + 9], vertices[i + 10]);
+        const glm::vec3 c(vertices[i + 16], vertices[i + 17], vertices[i + 18]);
+        glm::vec3 n = glm::cross(b - a, c - a);
+        const float len = glm::length(n);
+        if (!std::isfinite(len) || len <= 1e-8f) continue;
+        n /= len;
+
+        // Canonicalize the normal so opposite triangle winding has one plane key.
+        if (n.x < -1e-7f || (std::abs(n.x) <= 1e-7f &&
+            (n.y < -1e-7f || (std::abs(n.y) <= 1e-7f && n.z < 0.f))))
+            n = -n;
+        const float d = glm::dot(n, a);
+        planes[tri] = {n, d, true};
+        const PlaneKey key = keyFor(n, d);
+
+        // Check adjacent quantization buckets too, avoiding splits exactly at
+        // a rounding boundary while keeping the grouping near O(n log n).
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dd = -1; dd <= 1; ++dd) {
+                        PlaneKey candidate{
+                            std::get<0>(key) + dx, std::get<1>(key) + dy,
+                            std::get<2>(key) + dz, std::get<3>(key) + dd
+                        };
+                        auto found = buckets.find(candidate);
+                        if (found == buckets.end()) continue;
+                        for (size_t other : found->second) {
+                            const Plane& p = planes[other];
+                            if (!p.valid || glm::dot(n, p.normal) < normalDotTolerance ||
+                                std::abs(d - p.distance) > planeTolerance) continue;
+                            size_t aRoot = findRoot(tri), bRoot = findRoot(other);
+                            if (aRoot != bRoot) parent[bRoot] = aRoot;
+                        }
+                    }
+        buckets[key].push_back(tri);
     }
 
     std::map<size_t, int> ids;
@@ -150,12 +169,10 @@ inline MeshData buildMesh(const Entity& e) {
         if (!e.geometrySurface.empty()) {
             for (size_t tri = 0; tri < triangleCount; ++tri)
                 m.triangleSurface[tri] = tri < e.geometrySurface.size() ? e.geometrySurface[tri] : static_cast<int>(tri);
-        } else if (e.surfaceFaces.empty()) {
-            m.triangleSurface = groupCoplanarTriangleSurfaces(m.v);
         } else {
-            // Preserve legacy per-triangle IDs if a saved scene already has per-surface materials.
-            for (size_t tri = 0; tri < triangleCount; ++tri)
-                m.triangleSurface[tri] = static_cast<int>(tri);
+            // Always derive geometric plane IDs, including old scenes that still
+            // contain legacy per-triangle material entries.
+            m.triangleSurface = groupCoplanarTriangleSurfaces(m.v);
         }
         std::map<std::tuple<int, int, int>, int> seen;
         m.bound = 0.f;
