@@ -62,9 +62,11 @@ static bool rayTriangle(const glm::vec3& origin, const glm::vec3& dir,
     return true;
 }
 
-static int pickSceneEntity(Scene& scene, Renderer& renderer,
-                           const glm::vec3& rayOrigin, const glm::vec3& rayDirection) {
-    int bestId = -1;
+struct ScenePick { int entity = -1; int surface = -1; };
+
+static ScenePick pickSceneSurface(Scene& scene,
+                                  const glm::vec3& rayOrigin, const glm::vec3& rayDirection) {
+    ScenePick best;
     float bestDistance = std::numeric_limits<float>::max();
     static Entity proxyBox;
     const MeshData& proxyMesh = getMesh(proxyBox);
@@ -82,11 +84,10 @@ static int pickSceneEntity(Scene& scene, Renderer& renderer,
                 glm::vec3 b(proxyMesh.v[i+8], proxyMesh.v[i+9], proxyMesh.v[i+10]);
                 glm::vec3 c(proxyMesh.v[i+16], proxyMesh.v[i+17], proxyMesh.v[i+18]);
                 float t = 0.f;
-                if (rayTriangle(o, d, a, b, c, t)) {
-                    glm::vec3 wp = glm::vec3(model * glm::vec4(o + d*t, 1.f));
-                    float distance = glm::length(wp - rayOrigin);
-                    if (distance < bestDistance) { bestDistance = distance; bestId = id; }
-                }
+                if (!rayTriangle(o, d, a, b, c, t)) continue;
+                glm::vec3 wp = glm::vec3(model * glm::vec4(o + d*t, 1.f));
+                float distance = glm::length(wp - rayOrigin);
+                if (distance < bestDistance) { bestDistance = distance; best = {id, -1}; }
             }
             continue;
         }
@@ -105,10 +106,16 @@ static int pickSceneEntity(Scene& scene, Renderer& renderer,
             if (!rayTriangle(o, d, a, b, c, t)) continue;
             glm::vec3 wp = glm::vec3(model * glm::vec4(o + d*t, 1.f));
             float distance = glm::length(wp - rayOrigin);
-            if (distance < bestDistance) { bestDistance = distance; bestId = id; }
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                const size_t triangle = i / 24;
+                const int surface = triangle < mesh.triangleSurface.size()
+                    ? mesh.triangleSurface[triangle] : static_cast<int>(triangle);
+                best = {id, surface};
+            }
         }
     }
-    return bestId;
+    return best;
 }
 
 // ---------------- Ручные булевы операции редактора ----------------
@@ -781,7 +788,7 @@ int main(int argc, char** argv) {
     loadScreens();
     std::string curPath = scenePath;
     std::vector<std::string> sceneFiles, texFiles; Graph graph; char newName[64] = "level3";
-    int curFace = 0; char impPath[260] = ""; std::string texMsg, buildMsg;
+    int curFace = 0; bool polygonPaintMode = false; int selectedSurfaceEntity = -1, selectedSurfaceId = -1; char impPath[260] = ""; std::string texMsg, buildMsg;
     std::string curUI; int selEl = -1; bool uiPreview = false; char newUI[64] = "settings";
     auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); };
     auto setStatus = [&](const std::string& m) { status = m; statusUntil = glfwGetTime() + 4.0; };
@@ -1102,7 +1109,7 @@ int main(int argc, char** argv) {
                     }
                     if (!hasSelectedAncestor) roots.push_back(id);
                 }
-                if (!roots.empty()) {
+                if (!polygonPaintMode && !roots.empty()) {
                     gizmoPivot = glm::vec3(0.f);
                     for (int id : roots) gizmoPivot += glm::vec3(edit.worldNoAlloc(*edit.get(id))[3]);
                     gizmoPivot /= (float)roots.size();
@@ -1172,21 +1179,34 @@ int main(int argc, char** argv) {
                 glm::vec4 farP  = invVP * glm::vec4(nx, ny,  1.f, 1.f);
                 nearP /= nearP.w; farP /= farP.w;
                 glm::vec3 rayOrigin(nearP), rayDir = glm::normalize(glm::vec3(farP - nearP));
-                const int hit = pickSceneEntity(edit, R, rayOrigin, rayDir);
+                const ScenePick hit = pickSceneSurface(edit, rayOrigin, rayDir);
                 const bool ctrl = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
-                if (hit >= 0) {
-                    if (ctrl) {
-                        auto it = selectedEntities.find(hit);
-                        if (it == selectedEntities.end()) selectedEntities.insert(hit);
-                        else selectedEntities.erase(it);
-                        if (selectedEntities.count(hit)) sel = hit;
-                        else if (sel == hit) sel = selectedEntities.empty() ? -1 : *selectedEntities.begin();
+                if (polygonPaintMode) {
+                    selectedSurfaceEntity = hit.entity;
+                    selectedSurfaceId = hit.surface;
+                    if (hit.entity >= 0) {
+                        selectedEntities.clear();
+                        selectedEntities.insert(hit.entity);
+                        sel = hit.entity;
                     } else {
                         selectedEntities.clear();
-                        selectedEntities.insert(hit);
-                        sel = hit;
+                        sel = -1;
+                    }
+                } else if (hit.entity >= 0) {
+                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                    if (ctrl) {
+                        auto it = selectedEntities.find(hit.entity);
+                        if (it == selectedEntities.end()) selectedEntities.insert(hit.entity);
+                        else selectedEntities.erase(it);
+                        if (selectedEntities.count(hit.entity)) sel = hit.entity;
+                        else if (sel == hit.entity) sel = selectedEntities.empty() ? -1 : *selectedEntities.begin();
+                    } else {
+                        selectedEntities.clear();
+                        selectedEntities.insert(hit.entity);
+                        sel = hit.entity;
                     }
                 } else if (!ctrl) {
+                    selectedSurfaceEntity = selectedSurfaceId = -1;
                     selectedEntities.clear();
                     sel = -1;
                 }
@@ -1197,7 +1217,7 @@ int main(int argc, char** argv) {
             }
             if (sel >= 0 && !selectedEntities.count(sel)) selectedEntities.insert(sel);
         }
-        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr);
+        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, polygonPaintMode, selectedSurfaceEntity, selectedSurfaceId);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
@@ -1241,6 +1261,14 @@ int main(int argc, char** argv) {
                 ImGui::Begin("Hierarchy");
                 if (ImGui::Button("Undo  (Ctrl+Z)")) undoScene();
                 ImGui::SameLine(); if (ImGui::Button("Redo  (Ctrl+Y)")) redoScene();
+                ImGui::Separator();
+                if (ImGui::Button(polygonPaintMode ? "Exit Surface Paint Mode" : "Polygon Material Paint")) {
+                    polygonPaintMode = !polygonPaintMode;
+                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                    gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear();
+                }
+                if (polygonPaintMode)
+                    ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.f), "Click a polygon in the viewport to edit its material.");
                 if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
                 ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
@@ -1343,9 +1371,21 @@ int main(int argc, char** argv) {
                         auto slots = slotsOf(*e); if (curFace >= (int)slots.size()) curFace = 0;
                         if (ImGui::BeginCombo("Face / surface", slots[curFace].second)) { for (int i = 0; i < (int)slots.size(); i++) if (ImGui::Selectable(slots[i].second, i == curFace)) curFace = i; ImGui::EndCombo(); }
                         static int matSurf = 0;
-                        if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
-                        Faces& FS = (e->room && matSurf == 1) ? e->innerFaces : e->faces;
-                        auto& L = FS[slots[curFace].first]; int rm = -1, mv = -1, mvd = 0;
+                        std::vector<Layer>* activeLayers = nullptr;
+                        bool surfaceMaterial = polygonPaintMode && selectedSurfaceEntity == e->id && selectedSurfaceId >= 0;
+                        if (surfaceMaterial) {
+                            if ((size_t)selectedSurfaceId >= e->surfaceFaces.size())
+                                e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
+                            ImGui::Text("Selected polygon surface: %d", selectedSurfaceId);
+                            activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
+                        } else {
+                            if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
+                            Faces& FS = (e->room && matSurf == 1) ? e->innerFaces : e->faces;
+                            activeLayers = &FS[slots[curFace].first];
+                            if (polygonPaintMode)
+                                ImGui::TextDisabled("Select a polygon in the viewport to override its material.");
+                        }
+                        auto& L = *activeLayers; int rm = -1, mv = -1, mvd = 0;
                         for (size_t i = 0; i < L.size(); i++) {
                             ImGui::PushID((int)i); auto& l = L[i]; ImGui::Separator(); ImGui::Text("Layer %d%s", (int)i + 1, i == 0 ? " (bottom)" : (i + 1 == L.size() ? " (top)" : ""));
                             if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
@@ -1363,7 +1403,7 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
-                        ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : FS) f = src; }
+                        if (!surfaceMaterial) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : FS) f = src; } }
                     } else if (e->type == "light") {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
                         ImGui::DragFloat("Range", &e->range, 0.2f, 0.5f, 200.f); ImGui::Checkbox("Cast shadows (2 nearest lamps)", &e->shadow);
