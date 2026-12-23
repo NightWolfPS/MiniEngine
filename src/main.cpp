@@ -1644,6 +1644,15 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            // Keep polygon selection tied to the active object and paint mode.
+            if (!polygonPaintMode || selectedSurfaceEntity < 0 || selectedSurfaceEntity != sel || !edit.get(selectedSurfaceEntity)) {
+                selectedSurfaceEntity = selectedSurfaceId = -1;
+                selectedSurfaceIds.clear();
+            } else {
+                if (!selectedSurfaceIds.empty() && !selectedSurfaceIds.count(selectedSurfaceId))
+                    selectedSurfaceId = *selectedSurfaceIds.begin();
+                else if (selectedSurfaceIds.empty()) selectedSurfaceId = -1;
+            }
             ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         } else { ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData()); }
 
