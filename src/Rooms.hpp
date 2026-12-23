@@ -27,7 +27,7 @@ struct RoomSourceTri {
     glm::dvec3 p[3], n[3];
     glm::dvec2 uv[3];
     glm::dvec3 geometricNormal;
-    int ent = 0, kind = 0, slot = 0, surface = -1;
+    int ent = 0, kind = 0, slot = 0, surface = -1, sourceSurface = -1;
 };
 struct RoomInfo {              // полость комнаты — для проверки «точка внутри»
     int ent = 0, zone = 0; Entity cav; glm::mat3 R{1.f}; glm::vec3 center{0}; float volume = 0, bound = 0; std::vector<glm::vec2> facets; float ringR = 0.35f, tubeR = 0.15f;
@@ -135,7 +135,7 @@ inline csg::Solid surface(const Entity& src, const glm::mat4& W, int tag0) {
     const MeshData& m = getMesh(src); csg::Solid out; glm::mat4 M = W * glm::scale(glm::mat4(1), glm::abs(src.scale)); glm::mat3 NM = glm::transpose(glm::inverse(glm::mat3(M)));
     for (size_t i = 0; i + 23 < m.v.size(); i += 24) {
         int vi = (int)(i / 8), slot = 0; for (int s = 0; s < 6; s++) if (vi >= m.first[s] && vi < m.first[s] + m.count[s]) slot = s;
-        csg::Poly p; p.tag = tag0 + slot; glm::dvec3 nsum(0);
+        csg::Poly p; p.tag = tag0 + slot; const size_t triangleIndex = i / 24; p.surface = triangleIndex < m.triangleSurface.size() ? m.triangleSurface[triangleIndex] : 0; glm::dvec3 nsum(0);
         for (int k = 0; k < 3; k++) {
             const float* f = &m.v[i + k * 8]; csg::Vtx v; glm::vec4 w = M * glm::vec4(f[0], f[1], f[2], 1.f);
             glm::vec3 n = glm::normalize(NM * glm::vec3(f[3], f[4], f[5])); v.p = csg::V3(w.x, w.y, w.z); v.n = csg::V3(n.x, n.y, n.z); v.uv = csg::V2(f[6], f[7]); nsum += v.n; p.v.push_back(v);
@@ -328,6 +328,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
                 tri.ent = poly.tag >> 4;
                 tri.kind = (poly.tag >> 3) & 1;
                 tri.slot = poly.tag & 7;
+                tri.sourceSurface = poly.surface;
                 for (int k = 0; k < 3; ++k) {
                     tri.p[k] = v[k]->p;
                     tri.n[k] = v[k]->n;
@@ -361,31 +362,21 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
         }
     };
     std::unordered_map<BucketKey, size_t, BucketKeyHash> bidx;
-    using RoomPlaneKey = std::tuple<int, int, int64_t, int64_t, int64_t, int64_t>;
-    std::map<RoomPlaneKey, int> roomSurfaceIds;
+    // Идентичность поверхности наследуется от исходного MeshData и проходит через CSG.
+    // Нормали и плоскости здесь не участвуют: разрезание полигона не меняет его surface ID.
+    using RoomSourceSurfaceKey = std::tuple<int, int, int>;
+    std::map<RoomSourceSurfaceKey, int> roomSurfaceIds;
     std::unordered_map<int, int> nextRoomSurfaceId;
     for (const CachedGroup& group : allGroups) {
         const auto found = rd->groupTriangles.find(group.key);
         if (found == rd->groupTriangles.end()) continue;
         for (const RoomSourceTri& tri : *found->second) {
             const int ent = tri.ent, kind = tri.kind, slot = tri.slot;
-            const glm::dvec3& gn = tri.geometricNormal;
-            glm::dvec3 canonicalNormal = gn;
-            if (canonicalNormal.x < -1e-7 || (std::abs(canonicalNormal.x) <= 1e-7 &&
-                (canonicalNormal.y < -1e-7 || (std::abs(canonicalNormal.y) <= 1e-7 && canonicalNormal.z < 0.0))))
-                canonicalNormal = -canonicalNormal;
-            const double planeDistance = glm::dot(canonicalNormal, tri.p[0]);
-            const RoomPlaneKey planeKey{
-                ent, kind,
-                (int64_t)std::llround(canonicalNormal.x * 1000.0),
-                (int64_t)std::llround(canonicalNormal.y * 1000.0),
-                (int64_t)std::llround(canonicalNormal.z * 1000.0),
-                (int64_t)std::llround(planeDistance * 10000.0)
-            };
-            auto surfaceIt = roomSurfaceIds.find(planeKey);
+            const RoomSourceSurfaceKey sourceKey{ent, kind, tri.sourceSurface};
+            auto surfaceIt = roomSurfaceIds.find(sourceKey);
             if (surfaceIt == roomSurfaceIds.end()) {
                 const int surfaceId = nextRoomSurfaceId[ent]++;
-                surfaceIt = roomSurfaceIds.emplace(planeKey, surfaceId).first;
+                surfaceIt = roomSurfaceIds.emplace(sourceKey, surfaceId).first;
             }
             const int surfaceId = surfaceIt->second;
             const glm::vec3 cen = glm::vec3((tri.p[0] + tri.p[1] + tri.p[2]) / 3.0);
