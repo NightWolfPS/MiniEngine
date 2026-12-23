@@ -71,6 +71,45 @@ struct RoomData {
     }
     static bool inside(const RoomInfo& r, glm::vec3 p) {   // точка p внутри полости комнаты?
         const Entity& e = r.cav; glm::vec3 sc = glm::max(glm::abs(e.scale), glm::vec3(1e-4f)); glm::vec3 u = (glm::transpose(r.R) * (p - r.center)) / sc;
+        if (e.mesh == "custom") {
+            const MeshData& mesh = getMesh(e);
+            if (mesh.v.empty()) return false;
+            const glm::vec3 direction = glm::normalize(glm::vec3(1.f, 0.37139067f, 0.127831f));
+            std::vector<float> hits;
+            hits.reserve(mesh.v.size() / 24);
+            auto rayHit = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, float& t) {
+                const glm::vec3 e1 = b - a, e2 = c - a;
+                const glm::vec3 pvec = glm::cross(direction, e2);
+                const float det = glm::dot(e1, pvec);
+                if (std::abs(det) < 1e-7f) return false;
+                const float invDet = 1.f / det;
+                const glm::vec3 tvec = u - a;
+                const float baryU = glm::dot(tvec, pvec) * invDet;
+                if (baryU < -1e-6f || baryU > 1.f + 1e-6f) return false;
+                const glm::vec3 qvec = glm::cross(tvec, e1);
+                const float baryV = glm::dot(direction, qvec) * invDet;
+                if (baryV < -1e-6f || baryU + baryV > 1.f + 1e-6f) return false;
+                t = glm::dot(e2, qvec) * invDet;
+                return t > 1e-5f;
+            };
+            for (size_t i = 0; i + 23 < mesh.v.size(); i += 24) {
+                const glm::vec3 a(mesh.v[i], mesh.v[i + 1], mesh.v[i + 2]);
+                const glm::vec3 b(mesh.v[i + 8], mesh.v[i + 9], mesh.v[i + 10]);
+                const glm::vec3 c(mesh.v[i + 16], mesh.v[i + 17], mesh.v[i + 18]);
+                float t = 0.f;
+                if (rayHit(a, b, c, t)) hits.push_back(t);
+            }
+            std::sort(hits.begin(), hits.end());
+            size_t uniqueHits = 0;
+            float previous = -1.f;
+            for (float hit : hits) {
+                if (uniqueHits == 0 || std::abs(hit - previous) > 1e-4f) {
+                    ++uniqueHits;
+                    previous = hit;
+                }
+            }
+            return (uniqueHits & 1u) != 0;
+        }
         if (e.mesh == "sphere") return glm::dot(u, u) <= 0.25f;
         if (e.mesh == "torus") return std::hypot(std::hypot(u.x, u.z) - r.ringR, u.y) <= r.tubeR;
         if (std::abs(u.y) > 0.5f) return false;
@@ -106,8 +145,17 @@ struct RoomData {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-inline Entity innerEntityOf(const Entity& e) {              // полость = тот же примитив, уменьшенный на толщину стены
-    Entity i = e; i.room = false; i.faces = Faces{}; i.innerFaces = Faces{}; float w = std::max(0.02f, e.wall);
+inline Entity innerEntityOf(const Entity& e) {              // полость = примитив, уменьшенный на толщину стены, либо сохранённая CSG-геометрия
+    Entity i = e; i.room = false; i.faces = Faces{}; i.innerFaces = Faces{};
+    if (e.roomBooleanGeometry) {
+        i.mesh = "custom";
+        i.geometry = e.roomInnerGeometry;
+        i.geometrySurface = e.roomInnerGeometrySurface;
+        i.geometryFirst = e.roomInnerGeometryFirst;
+        i.geometryCount = e.roomInnerGeometryCount;
+        return i;
+    }
+    float w = std::max(0.02f, e.wall);
     if (e.mesh == "torus") {
         float r = 0.5f * std::max(0.05f, std::min(0.95f, e.inner)), R = 0.5f - r, sav = (std::abs(e.scale.x) + std::abs(e.scale.y) + std::abs(e.scale.z)) / 3.f;
         float r2 = std::max(0.025f, r - w / std::max(sav, 1e-3f)); i.ringR = R; i.inner = 2.f * r2;
@@ -161,6 +209,11 @@ inline uint64_t roomSignature(Scene& s) {
         const Entity& e = s.ents[id]; glm::mat4 W = s.worldNoAlloc(e);
         mix(&id, sizeof id); mix(e.mesh.data(), e.mesh.size()); mix(&e.sides, sizeof e.sides); mix(&e.rings, sizeof e.rings); mix(&e.inner, sizeof e.inner);
         mix(&e.smooth, sizeof e.smooth); mix(&e.wall, sizeof e.wall); mix(&e.stitch, sizeof e.stitch); mix(&e.body, sizeof e.body); mix(&e.scale, sizeof e.scale); mix(&W, sizeof W);
+        mix(&e.roomBooleanGeometry, sizeof e.roomBooleanGeometry);
+        if (!e.geometry.empty()) mix(e.geometry.data(), e.geometry.size() * sizeof(float));
+        if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
+        if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
+        if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
     }
     return h;
 }
@@ -268,6 +321,12 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             mix(&e.sides, sizeof(e.sides)); mix(&e.rings, sizeof(e.rings));
             mix(&e.inner, sizeof(e.inner)); mix(&e.smooth, sizeof(e.smooth));
             mix(&e.wall, sizeof(e.wall)); mix(&e.scale, sizeof(e.scale));
+            mix(&W[i], sizeof(W[i]));
+            mix(&e.roomBooleanGeometry, sizeof(e.roomBooleanGeometry));
+            if (!e.geometry.empty()) mix(e.geometry.data(), e.geometry.size() * sizeof(float));
+            if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
+            if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
+            if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
             mix(&W[i], sizeof(W[i]));
         }
         return h;
