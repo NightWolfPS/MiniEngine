@@ -534,6 +534,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         target->roomInnerGeometryFirst = innerFirst;
         target->roomInnerGeometryCount = innerCount;
         scene.roomSig = 0;
+        scene.rooms.reset();
     } else {
         target->room = false;
         target->roomBooleanGeometry = false;
