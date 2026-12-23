@@ -345,6 +345,10 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
             if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
             if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
             if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
+            mix(e.geometryFirst.data(), e.geometryFirst.size() * sizeof(int));
+            mix(e.geometryCount.data(), e.geometryCount.size() * sizeof(int));
+            mix(e.roomInnerGeometryFirst.data(), e.roomInnerGeometryFirst.size() * sizeof(int));
+            mix(e.roomInnerGeometryCount.data(), e.roomInnerGeometryCount.size() * sizeof(int));
             mix(&W[i], sizeof(W[i]));
         }
         return h;
