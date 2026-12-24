@@ -252,7 +252,7 @@ LF(l_configure_player) {
     S->scene.setParent(model.id, playerId);
 
     Entity& pivot = S->scene.add("CameraPivot");
-    pivot.mesh = "none"; pivot.pos = {0.f, 0.7f, 0.f}; pivot.owner = owner;
+    pivot.mesh = "none"; pivot.pos = {0.f, 1.55f, 0.f}; pivot.owner = owner;
     S->scene.setParent(pivot.id, playerId);
     const int pivotId = pivot.id;
 
