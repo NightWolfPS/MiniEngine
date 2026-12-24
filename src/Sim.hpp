@@ -230,18 +230,46 @@ LF(l_configure_player) {
     const Entity preset = *spawner;
     const std::array<PlayerSlot, 9> slots = preset.playerSlots;
     const int playerId = player->id;
-    player->mesh = preset.playerMesh;
-    defaultShape(*player, player->mesh);
+    // Player root is a physics-only capsule controller; visuals and view rig are children.
+    player->mesh = "none";
     player->scale = preset.playerScale;
     player->color = preset.playerColor;
     player->body = preset.playerBody;
     player->dynamic = preset.playerDynamic;
-    player->lockrot = preset.playerLockrot;
+    player->lockrot = true;
+    player->playerCapsule = preset.playerCapsule;
     player->mass = std::clamp(preset.playerMass, 1.f, 5.f);
     player->playerSpeed = std::clamp(preset.playerSpeed, 0.f, 10000.f);
     player->playerJump = std::clamp(preset.playerJump, 0.f, 10000.f);
     player->owner = owner;
     player->script = preset.playerScript;
+
+    Entity& model = S->scene.add("PlayerModel");
+    defaultShape(model, preset.playerMesh);
+    model.scale = preset.playerScale;
+    model.color = preset.playerColor;
+    model.owner = owner;
+    S->scene.setParent(model.id, playerId);
+
+    Entity& pivot = S->scene.add("CameraPivot");
+    pivot.mesh = "none"; pivot.pos = {0.f, 0.7f, 0.f}; pivot.owner = owner;
+    S->scene.setParent(pivot.id, playerId);
+    const int pivotId = pivot.id;
+
+    Entity& camera = S->scene.add("Camera");
+    camera.mesh = "none"; camera.owner = owner;
+    S->scene.setParent(camera.id, pivotId);
+    const int cameraId = camera.id;
+
+    Entity& weaponAnchor = S->scene.add("WeaponAnchor");
+    weaponAnchor.mesh = "none"; weaponAnchor.owner = owner;
+    S->scene.setParent(weaponAnchor.id, cameraId);
+
+    // Store rig handles only on the root; they are runtime-only and are rebuilt on join.
+    if (Entity* root = S->scene.get(playerId)) {
+        root->cameraPivotId = pivotId;
+        root->cameraId = cameraId;
+    }
 
     for (const PlayerSlot& slot : slots) {
         if (!slot.enabled) continue;
@@ -249,8 +277,8 @@ LF(l_configure_player) {
         defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
         item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
         item.script = slot.script; item.owner = owner;
-        item.cameraSpace = (slot.category == "weapon");
-        if (!S->scene.setParent(item.id, playerId))
+        const int parentId = slot.category == "weapon" ? weaponAnchor.id : playerId;
+        if (!S->scene.setParent(item.id, parentId))
             S->scene.remove(item.id);
     }
     lua_pushboolean(L, 1);
