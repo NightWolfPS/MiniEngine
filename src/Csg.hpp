@@ -260,6 +260,19 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
         for (const Vtx& vertex : poly.v)
             getVertexId(vertex.p);
 
+    // Keep vertex indices sorted on each axis. For an edge, searching only
+    // the interval on its dominant axis avoids scanning the entire mesh for
+    // possible T-junction vertices.
+    std::array<std::vector<int>, 3> vertexOrder;
+    for (int axis = 0; axis < 3; ++axis) {
+        auto& order = vertexOrder[(size_t)axis];
+        order.resize(weldedPositions.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
+        std::sort(order.begin(), order.end(), [&](int lhs, int rhs) {
+            return weldedPositions[(size_t)lhs][axis] < weldedPositions[(size_t)rhs][axis];
+        });
+    }
+
     Solid conformed;
     conformed.reserve(solid.size());
     for (const Poly& poly : solid) {
@@ -281,8 +294,19 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
 
             const double length = std::sqrt(length2);
             const double parameterTolerance = weldTolerance / length;
+            const int axis = std::abs(ab.x) >= std::abs(ab.y) && std::abs(ab.x) >= std::abs(ab.z)
+                ? 0 : (std::abs(ab.y) >= std::abs(ab.z) ? 1 : 2);
+            const double minAxis = std::min(a.p[axis], b.p[axis]) - weldTolerance * 2.0;
+            const double maxAxis = std::max(a.p[axis], b.p[axis]) + weldTolerance * 2.0;
+            const auto& order = vertexOrder[(size_t)axis];
+            const auto firstCandidate = std::lower_bound(order.begin(), order.end(), minAxis,
+                [&](int id, double value) { return weldedPositions[(size_t)id][axis] < value; });
+            const auto lastCandidate = std::upper_bound(firstCandidate, order.end(), maxAxis,
+                [&](double value, int id) { return value < weldedPositions[(size_t)id][axis]; });
+
             std::vector<std::pair<double, Vtx>> points;
-            for (const V3& candidate : weldedPositions) {
+            for (auto candidateIt = firstCandidate; candidateIt != lastCandidate; ++candidateIt) {
+                const V3& candidate = weldedPositions[(size_t)*candidateIt];
                 const double t = glm::dot(candidate - a.p, ab) / length2;
                 if (t <= parameterTolerance || t >= 1.0 - parameterTolerance)
                     continue;
