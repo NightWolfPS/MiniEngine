@@ -38,6 +38,7 @@ struct Entity {
     std::string name = "Entity", type = "mesh", mesh = "cube", script, action = "next_level", target;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
+    bool cameraSpace = false; // Рендерится относительно матрицы камеры, независимо от мировой иерархии.
     // Player configuration lives on the spawn-point entity and is copied to each spawned player.
     std::string playerMesh = "cube", playerScript = "scripts/player.lua";
     glm::vec3 playerScale{0.8f, 1.8f, 0.8f}, playerColor{0.2f, 0.4f, 0.9f};
