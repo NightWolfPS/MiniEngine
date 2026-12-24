@@ -412,7 +412,8 @@ static bool appendCsgErrorLog(const Scene& scene, const std::string& scenePath,
 static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                                       const std::vector<int>& operandIds,
                                       BooleanOperation operation, bool deleteOperands,
-                                      std::string& message) {
+                                      std::string& message,
+                                      std::vector<std::string>& diagnostics) {
     Entity* target = scene.get(targetId);
     if (!target || operandIds.empty()) {
         message = "Select an active target and at least one other object.";
@@ -600,12 +601,11 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                     << (innerTopologyOk ? "closed" : "INVALID") << " (" << nextInner.size()
                     << " polygons), validation=" << std::fixed << std::setprecision(2)
                     << topologyMs << " ms";
-                logMessage((outerTopologyOk && innerTopologyOk) ? "DEBUG" : "ERROR",
-                    topologyLog.str());
+                diagnostics.push_back(std::string((outerTopologyOk && innerTopologyOk) ? "DEBUG: " : "ERROR: ") + topologyLog.str());
                 if (!outerTopologyOk)
-                    logMessage("ERROR", "Room outer topology: " + outerTopologyError);
+                    diagnostics.push_back("ERROR: Room outer topology: " + outerTopologyError);
                 if (!innerTopologyOk)
-                    logMessage("ERROR", "Room inner topology: " + innerTopologyError);
+                    diagnostics.push_back("ERROR: Room inner topology: " + innerTopologyError);
             }
 
             if (nextOuter.empty() || nextInner.empty()) {
@@ -1690,9 +1690,16 @@ int main(int argc, char** argv) {
                     ImGui::Checkbox("Delete other selected objects after operation", &deleteBooleanOperands);
                     if (ImGui::Button("Difference  (active - all others)", ImVec2(-1, 0))) {
                         std::string resultMessage;
+                        std::vector<std::string> booleanDiagnostics;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Difference,
-                            deleteBooleanOperands, resultMessage);
+                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                        for (const std::string& diagnostic : booleanDiagnostics) {
+                            const size_t separator = diagnostic.find(": ");
+                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                            logMessage(level.c_str(), text);
+                        }
                         if (!applied) {
                             logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
@@ -1715,9 +1722,16 @@ int main(int argc, char** argv) {
                     }
                     if (ImGui::Button("Union all", ImVec2(-1, 0))) {
                         std::string resultMessage;
+                        std::vector<std::string> booleanDiagnostics;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Union,
-                            deleteBooleanOperands, resultMessage);
+                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                        for (const std::string& diagnostic : booleanDiagnostics) {
+                            const size_t separator = diagnostic.find(": ");
+                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                            logMessage(level.c_str(), text);
+                        }
                         if (!applied) {
                             logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
@@ -1740,9 +1754,16 @@ int main(int argc, char** argv) {
                     }
                     if (ImGui::Button("Intersection all", ImVec2(-1, 0))) {
                         std::string resultMessage;
+                        std::vector<std::string> booleanDiagnostics;
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Intersection,
-                            deleteBooleanOperands, resultMessage);
+                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                        for (const std::string& diagnostic : booleanDiagnostics) {
+                            const size_t separator = diagnostic.find(": ");
+                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                            logMessage(level.c_str(), text);
+                        }
                         if (!applied) {
                             logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
