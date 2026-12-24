@@ -275,19 +275,19 @@ struct Scene {
               << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
               << " plockrot=" << (int)e.playerLockrot << " pmass=" << e.playerMass
               << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump;
-            if (e.type == "spawn") {
-                for (int i = 0; i < 9; ++i) {
-                    const PlayerSlot& slot = e.playerSlots[i];
-                    f << "\npslot id=" << e.id << " index=" << i << " enabled=" << (int)slot.enabled
-                      << " category=" << enc(slot.category) << " name=" << enc(slot.name)
-                      << " mesh=" << enc(slot.mesh) << " script=" << enc(slot.script)
-                      << " pos=" << s3(slot.pos) << " rot=" << s3(slot.rot)
-                      << " scale=" << s3(slot.scale) << " color=" << s3(slot.color);
-                }
-            }
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
+            if (e.type == "spawn") {
+                for (int i = 0; i < 9; ++i) {
+                    const PlayerSlot& slot = e.playerSlots[i];
+                    f << "pslot id=" << e.id << " index=" << i << " enabled=" << (int)slot.enabled
+                      << " category=" << enc(slot.category) << " name=" << enc(slot.name)
+                      << " mesh=" << enc(slot.mesh) << " script=" << enc(slot.script)
+                      << " pos=" << s3(slot.pos) << " rot=" << s3(slot.rot)
+                      << " scale=" << s3(slot.scale) << " color=" << s3(slot.color) << "\n";
+                }
+            }
             for (size_t surface = 0; surface < e.surfaceFaces.size(); ++surface)
                 if (!e.surfaceFaces[surface].empty())
                     f << "sf id=" << e.id << " index=" << surface << " layers=" << layersStr(e.surfaceFaces[surface]) << "\n";
