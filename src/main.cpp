@@ -1066,6 +1066,18 @@ int main(int argc, char** argv) {
     int myEnt = -1, sel = -1;
     std::unordered_set<int> selectedEntities;
     std::string menu, curGameScene, status; double statusUntil = 0;
+    struct ConsoleEntry { double time = 0.0; std::string level, message; };
+    std::vector<ConsoleEntry> consoleEntries;
+    bool consoleOpen = true, consoleAutoScroll = true;
+    bool consoleShowInfo = true, consoleShowWarning = true, consoleShowError = true, consoleShowDebug = true;
+    char consoleSearch[256] = "";
+    auto logMessage = [&](const char* level, const std::string& message) {
+        consoleEntries.push_back({glfwGetTime(), level, message});
+        constexpr size_t CONSOLE_ENTRY_LIMIT = 3000;
+        if (consoleEntries.size() > CONSOLE_ENTRY_LIMIT)
+            consoleEntries.erase(consoleEntries.begin(), consoleEntries.begin() +
+                static_cast<std::ptrdiff_t>(consoleEntries.size() - CONSOLE_ENTRY_LIMIT));
+    };
     std::unordered_map<std::string, UIScreen> screens; std::unordered_map<std::string, std::string> uiVars;
     auto loadScreens = [&]() {
         screens.clear();
@@ -1077,7 +1089,13 @@ int main(int argc, char** argv) {
     int curFace = 0; bool polygonPaintMode = false; int selectedSurfaceEntity = -1, selectedSurfaceId = -1; std::unordered_map<int, std::unordered_set<int>> selectedSurfaces; char impPath[260] = ""; std::string texMsg, buildMsg;
     std::string curUI; int selEl = -1; bool uiPreview = false; char newUI[64] = "settings";
     auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); };
-    auto setStatus = [&](const std::string& m) { status = m; statusUntil = glfwGetTime() + 4.0; };
+    auto setStatus = [&](const std::string& m) {
+        status = m; statusUntil = glfwGetTime() + 4.0;
+        const char* level = (m.rfind("Boolean failed", 0) == 0 ||
+            m.rfind("Cannot", 0) == 0 || m.rfind("Error", 0) == 0) ? "ERROR" : "INFO";
+        if (m.find(" applied to ") != std::string::npos) level = "DEBUG";
+        logMessage(level, m);
+    };
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
@@ -1559,6 +1577,10 @@ int main(int argc, char** argv) {
                     if (screens.count(proj.mainMenu)) { preview = true; menu = proj.mainMenu; } else startSingle(proj.start);
                 }
                 if (ImGui::MenuItem("BUILD GAME (exe)")) doBuild = true;
+                if (ImGui::BeginMenu("Window")) {
+                    ImGui::MenuItem("Console", nullptr, &consoleOpen);
+                    ImGui::EndMenu();
+                }
                 ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
             }
             if (editing) {
@@ -1932,6 +1954,46 @@ int main(int argc, char** argv) {
                     ImGui::SameLine(); if (ImGui::Button("Delete screen")) { std::error_code ec; fs::remove("ui/" + curUI + ".ui", ec); screens.erase(curUI); curUI.clear(); selEl = -1; }
                 }
                 ImGui::End();
+
+                // ---------- Встроенная консоль редактора ----------
+                if (consoleOpen) {
+                    ImGui::SetNextWindowPos(ImVec2(340, 500), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(760, 220), ImGuiCond_FirstUseEver);
+                    if (ImGui::Begin("Console", &consoleOpen)) {
+                        if (ImGui::SmallButton("Clear")) consoleEntries.clear();
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Info", &consoleShowInfo); ImGui::SameLine();
+                        ImGui::Checkbox("Warning", &consoleShowWarning); ImGui::SameLine();
+                        ImGui::Checkbox("Error", &consoleShowError); ImGui::SameLine();
+                        ImGui::Checkbox("Debug", &consoleShowDebug); ImGui::SameLine();
+                        ImGui::Checkbox("Auto-scroll", &consoleAutoScroll);
+                        ImGui::SetNextItemWidth(220.f);
+                        ImGui::InputTextWithHint("##console_search", "Search messages...", consoleSearch, sizeof(consoleSearch));
+                        ImGui::Separator();
+                        const bool wasAtBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 8.f;
+                        ImGui::BeginChild("##console_log", ImVec2(0, 0), false,
+                            ImGuiWindowFlags_HorizontalScrollbar);
+                        for (const ConsoleEntry& entry : consoleEntries) {
+                            const bool enabled =
+                                (entry.level == "INFO" && consoleShowInfo) ||
+                                (entry.level == "WARNING" && consoleShowWarning) ||
+                                (entry.level == "ERROR" && consoleShowError) ||
+                                (entry.level == "DEBUG" && consoleShowDebug);
+                            if (!enabled) continue;
+                            if (consoleSearch[0] && entry.message.find(consoleSearch) == std::string::npos)
+                                continue;
+                            ImVec4 color = ImVec4(0.78f, 0.82f, 0.86f, 1.f);
+                            if (entry.level == "WARNING") color = ImVec4(1.f, 0.78f, 0.28f, 1.f);
+                            else if (entry.level == "ERROR") color = ImVec4(1.f, 0.35f, 0.32f, 1.f);
+                            else if (entry.level == "DEBUG") color = ImVec4(0.35f, 0.78f, 0.92f, 1.f);
+                            ImGui::TextColored(color, "[%8.2f] %-7s %s",
+                                entry.time, entry.level.c_str(), entry.message.c_str());
+                        }
+                        if (consoleAutoScroll && wasAtBottom) ImGui::SetScrollHereY(1.f);
+                        ImGui::EndChild();
+                    }
+                    ImGui::End();
+                }
             }
             if (editing && !selectedEntities.empty()) {
                 std::vector<int> roots;
