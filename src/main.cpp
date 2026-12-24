@@ -2054,7 +2054,7 @@ int main(int argc, char** argv) {
                             ImGui::Checkbox("Physics body", &spawner->playerBody);
                             ImGui::SameLine(); ImGui::Checkbox("Dynamic", &spawner->playerDynamic);
                             ImGui::Checkbox("Lock collider rotation", &spawner->playerLockrot);
-                            ImGui::DragFloat("Mass", &spawner->playerMass, 0.5f, 0.01f, 100000.f);
+                            ImGui::DragFloat("Mass (virtual character)", &spawner->playerMass, 0.1f, 1.f, 5.f);
                             ImGui::Separator(); ImGui::TextUnformatted("Movement");
                             ImGui::DragFloat("Move speed", &spawner->playerSpeed, 0.1f, 0.f, 1000.f);
                             ImGui::DragFloat("Jump force", &spawner->playerJump, 0.1f, 0.f, 1000.f);
