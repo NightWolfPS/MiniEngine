@@ -96,19 +96,36 @@ inline double polygonAreaVectorLength(const std::vector<Vtx>& vertices) {
 
 enum { COPLANAR = 0, FRONT = 1, BACK = 2, SPANNING = 3 };
 inline void splitPolygon(const V3& pn, double pw, const Poly& poly, Solid& cf, Solid& cb, Solid& front, Solid& back) {
-    int ptype = 0; std::vector<int> types; types.reserve(poly.v.size());
-    for (auto& x : poly.v) { double t = glm::dot(pn, x.p) - pw; int ty = t < -EPS ? BACK : t > EPS ? FRONT : COPLANAR; ptype |= ty; types.push_back(ty); }
+    int ptype = 0;
+    for (const Vtx& x : poly.v) {
+        const double t = glm::dot(pn, x.p) - pw;
+        ptype |= t < -EPS ? BACK : t > EPS ? FRONT : COPLANAR;
+        if (ptype == SPANNING) break;
+    }
     switch (ptype) {
     case COPLANAR: (glm::dot(pn, poly.pn) > 0 ? cf : cb).push_back(poly); break;
     case FRONT: front.push_back(poly); break;
     case BACK: back.push_back(poly); break;
     default: {
-        std::vector<Vtx> f, b; size_t n = poly.v.size();
+        const size_t n = poly.v.size();
+        std::vector<Vtx> f, b;
+        f.reserve(n + 1);
+        b.reserve(n + 1);
         for (size_t i = 0; i < n; i++) {
-            size_t j = (i + 1) % n; int ti = types[i], tj = types[j]; const Vtx& vi = poly.v[i]; const Vtx& vj = poly.v[j];
-            if (ti != BACK) f.push_back(vi);
-            if (ti != FRONT) b.push_back(vi);
-            if ((ti | tj) == SPANNING) { Vtx m = edgePoint(vi, vj, pn, pw); f.push_back(m); b.push_back(m); }
+            const size_t j = (i + 1) % n;
+            const Vtx& vi = poly.v[i];
+            const Vtx& vj = poly.v[j];
+            const double ti = glm::dot(pn, vi.p) - pw;
+            const double tj = glm::dot(pn, vj.p) - pw;
+            const int typeI = ti < -EPS ? BACK : ti > EPS ? FRONT : COPLANAR;
+            const int typeJ = tj < -EPS ? BACK : tj > EPS ? FRONT : COPLANAR;
+            if (typeI != BACK) f.push_back(vi);
+            if (typeI != FRONT) b.push_back(vi);
+            if ((typeI | typeJ) == SPANNING) {
+                Vtx m = edgePoint(vi, vj, pn, pw);
+                f.push_back(m);
+                b.push_back(m);
+            }
         }
         cleanPolygonVertices(f);
         cleanPolygonVertices(b);
@@ -144,8 +161,17 @@ struct Node {
         if (s.size() < 6) return 0; size_t best = 0; double bestCost = 1e300; int cand = 8;
         for (int c = 0; c < cand; c++) {
             size_t k = (s.size() * (size_t)(2 * c + 1)) / (size_t)(2 * cand); int nf = 0, nb = 0, sp = 0;
-            for (auto& p : s) { int ptype = 0; for (auto& x : p.v) { double t = glm::dot(s[k].pn, x.p) - s[k].pw; ptype |= t < -EPS ? BACK : t > EPS ? FRONT : COPLANAR; }
-                if (ptype == SPANNING) sp++; else if (ptype == FRONT) nf++; else if (ptype == BACK) nb++; }
+            for (const auto& p : s) {
+                int ptype = 0;
+                for (const auto& x : p.v) {
+                    const double t = glm::dot(s[k].pn, x.p) - s[k].pw;
+                    ptype |= t < -EPS ? BACK : t > EPS ? FRONT : COPLANAR;
+                    if (ptype == SPANNING) break;
+                }
+                if (ptype == SPANNING) ++sp;
+                else if (ptype == FRONT) ++nf;
+                else if (ptype == BACK) ++nb;
+            }
             double cost = std::abs(nf - nb) + 6.0 * sp; if (cost < bestCost) { bestCost = cost; best = k; }
         }
         return best;
