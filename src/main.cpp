@@ -15,6 +15,9 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include <filesystem>
+#include <fstream>
+#include <ctime>
+#include <iomanip>
 #include <chrono>
 #include <thread>
 #include <memory>
@@ -309,6 +312,75 @@ static bool csgSolidToGeometry(const csg::Solid& solid, std::vector<float>& geom
 }
 
 enum class BooleanOperation { Difference, Union, Intersection };
+
+static const char* booleanOperationName(BooleanOperation operation) {
+    switch (operation) {
+    case BooleanOperation::Difference: return "Difference";
+    case BooleanOperation::Union: return "Union";
+    case BooleanOperation::Intersection: return "Intersection";
+    }
+    return "Unknown";
+}
+
+// Detailed CSG failures are written to a plain-text file so users do not
+// need to copy long topology diagnostics from the editor status area.
+static bool appendCsgErrorLog(const Scene& scene, const std::string& scenePath,
+                              int targetId, const std::vector<int>& operandIds,
+                              BooleanOperation operation, const std::string& error,
+                              std::string& logPath, std::string& writeError) {
+    namespace fs = std::filesystem;
+    const fs::path directory = fs::current_path() / "logs";
+    const fs::path filePath = directory / "csg_errors.log";
+    std::error_code ec;
+    fs::create_directories(directory, ec);
+    if (ec) {
+        writeError = "Cannot create log directory: " + ec.message();
+        return false;
+    }
+
+    std::ofstream file(filePath, std::ios::out | std::ios::app);
+    if (!file) {
+        writeError = "Cannot open " + filePath.string();
+        return false;
+    }
+
+    const std::time_t now = std::time(nullptr);
+    const std::tm* localTime = std::localtime(&now);
+    file << "\n============================================================\n";
+    if (localTime) file << "Time: " << std::put_time(localTime, "%Y-%m-%d %H:%M:%S") << "\n";
+    else file << "Time (unix): " << static_cast<long long>(now) << "\n";
+    file << "Operation: " << booleanOperationName(operation) << "\n";
+    file << "Scene: " << (scenePath.empty() ? "<unsaved>" : scenePath) << "\n";
+
+    auto writeEntity = [&](int id, const char* role) {
+        const Entity* entity = scene.get(id);
+        file << role << " ID: " << id;
+        if (entity) {
+            file << ", name: " << entity->name
+                 << ", type: " << entity->type
+                 << ", mesh: " << entity->mesh
+                 << ", sides: " << entity->sides
+                 << ", rings: " << entity->rings
+                 << ", position: (" << entity->pos.x << ", " << entity->pos.y << ", " << entity->pos.z << ")"
+                 << ", scale: (" << entity->scale.x << ", " << entity->scale.y << ", " << entity->scale.z << ")";
+            if (entity->room) file << ", room: true";
+        } else {
+            file << ", <missing>";
+        }
+        file << "\n";
+    };
+
+    writeEntity(targetId, "Target");
+    for (int id : operandIds) writeEntity(id, "Operand");
+    file << "\nError details:\n" << error << "\n";
+    file.flush();
+    if (!file) {
+        writeError = "Failed while writing " + filePath.string();
+        return false;
+    }
+    logPath = (fs::path("logs") / "csg_errors.log").generic_string();
+    return true;
+}
 
 static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                                       const std::vector<int>& operandIds,
@@ -1519,7 +1591,17 @@ int main(int argc, char** argv) {
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Difference,
                             deleteBooleanOperands, resultMessage);
-                        setStatus(resultMessage);
+                        if (!applied) {
+                            std::string logPath, logWriteError;
+                            if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                    BooleanOperation::Difference, resultMessage,
+                                    logPath, logWriteError))
+                                setStatus("Boolean failed. Details saved to " + logPath + ".");
+                            else
+                                setStatus("Boolean failed; could not write log: " + logWriteError);
+                        } else {
+                            setStatus(resultMessage);
+                        }
                         if (applied) {
                             gizmoDragging = false;
                             selectedEntities.clear();
@@ -1533,7 +1615,17 @@ int main(int argc, char** argv) {
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Union,
                             deleteBooleanOperands, resultMessage);
-                        setStatus(resultMessage);
+                        if (!applied) {
+                            std::string logPath, logWriteError;
+                            if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                    BooleanOperation::Union, resultMessage,
+                                    logPath, logWriteError))
+                                setStatus("Boolean failed. Details saved to " + logPath + ".");
+                            else
+                                setStatus("Boolean failed; could not write log: " + logWriteError);
+                        } else {
+                            setStatus(resultMessage);
+                        }
                         if (applied) {
                             gizmoDragging = false;
                             selectedEntities.clear();
@@ -1547,7 +1639,17 @@ int main(int argc, char** argv) {
                         const bool applied = applyBooleanSceneEntities(
                             edit, sel, operands, BooleanOperation::Intersection,
                             deleteBooleanOperands, resultMessage);
-                        setStatus(resultMessage);
+                        if (!applied) {
+                            std::string logPath, logWriteError;
+                            if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                    BooleanOperation::Intersection, resultMessage,
+                                    logPath, logWriteError))
+                                setStatus("Boolean failed. Details saved to " + logPath + ".");
+                            else
+                                setStatus("Boolean failed; could not write log: " + logWriteError);
+                        } else {
+                            setStatus(resultMessage);
+                        }
                         if (applied) {
                             gizmoDragging = false;
                             selectedEntities.clear();
