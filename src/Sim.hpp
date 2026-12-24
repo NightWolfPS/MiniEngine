@@ -47,6 +47,7 @@ struct Sim {
         return (uint64_t(uint32_t(triggerId)) << 32) | uint32_t(bodyId);
     }
     glm::vec3 nextSpawn();
+    int nextSpawnId();
     void triggers();
     void fire(int tid, int bid);
     void switchScene(const std::string& path);
@@ -208,7 +209,51 @@ LF(l_set_light) {
     }
     return 0;
 }
-LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
+LF(l_spawn_point) {
+    const int spawnId = S->nextSpawnId();
+    const Entity* spawn = S->scene.get(spawnId);
+    const glm::vec3 position = spawn ? glm::vec3(S->scene.world(*spawn)[3]) : glm::vec3(0, 2, 0);
+    pushV(L, position);
+    lua_pushinteger(L, spawnId);
+    return 4;
+}
+LF(l_configure_player) {
+    Entity* player = E_(L, 1);
+    const int spawnId = (int)luaL_checkinteger(L, 2);
+    const int owner = (int)luaL_checkinteger(L, 3);
+    const Entity* spawner = S->scene.get(spawnId);
+    if (!player || !spawner || spawner->type != "spawn") return 0;
+
+    player->mesh = spawner->playerMesh;
+    defaultShape(*player, player->mesh);
+    player->scale = spawner->playerScale;
+    player->color = spawner->playerColor;
+    player->body = spawner->playerBody;
+    player->dynamic = spawner->playerDynamic;
+    player->lockrot = spawner->playerLockrot;
+    player->mass = std::clamp(spawner->playerMass, 0.0001f, 1000000.f);
+    player->owner = owner;
+    player->script = spawner->playerScript;
+
+    for (const PlayerSlot& slot : spawner->playerSlots) {
+        if (!slot.enabled) continue;
+        Entity& item = S->scene.add(slot.name.empty() ? slot.category : slot.name);
+        defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
+        item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
+        item.script = slot.script; item.owner = owner;
+        if (!S->scene.setParent(item.id, player->id))
+            S->scene.remove(item.id);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+LF(l_player_movement) {
+    const Entity* player = E_(L, 1);
+    if (!player) return 0;
+    lua_pushnumber(L, player->playerSpeed);
+    lua_pushnumber(L, player->playerJump);
+    return 2;
+}
 LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
 LF(l_get_name) { auto* e = E_(L, 1); lua_pushstring(L, e ? e->name.c_str() : ""); return 1; }
 LF(l_destroy) { S->removeEntity((int)luaL_checkinteger(L, 1)); return 0; }
@@ -289,6 +334,7 @@ inline void Sim::start() {
     static const luaL_Reg fns[] = {
         {"spawn", l_spawn}, {"subtract", l_subtract}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
         {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
+        {"configure_player", l_configure_player}, {"player_movement", l_player_movement},
         {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
         {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"attach", l_attach},
@@ -309,12 +355,17 @@ inline int Sim::join(int pid) {   // вызывает on_player_join(pid) из g
     int id = (int)lua_tointeger(L, -1); lua_pop(L, 1); return id;
 }
 
-inline glm::vec3 Sim::nextSpawn() {
+inline int Sim::nextSpawnId() {
     std::vector<int> ids;
     for (auto& [k, e] : scene.ents) if (e.type == "spawn") ids.push_back(k);
-    if (ids.empty()) return {0, 2, 0};
+    if (ids.empty()) return -1;
     std::sort(ids.begin(), ids.end());
-    return glm::vec3(scene.world(scene.ents[ids[spawnIdx++ % ids.size()]])[3]);
+    return ids[spawnIdx++ % ids.size()];
+}
+inline glm::vec3 Sim::nextSpawn() {
+    const int id = nextSpawnId();
+    const Entity* spawn = scene.get(id);
+    return spawn ? glm::vec3(scene.world(*spawn)[3]) : glm::vec3(0, 2, 0);
 }
 
 inline void Sim::setScript(int id, const std::string& path) {
