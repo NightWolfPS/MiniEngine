@@ -252,6 +252,33 @@ static bool makeRoomGeometrySolids(const Entity& room, const glm::mat4& toTarget
     return true;
 }
 
+// Validate a BSP result without modifying the geometry that will be committed to the scene.
+static bool validateCsgOutputTopology(const csg::Solid& source, std::string& error) {
+    csg::Solid triangles;
+    size_t triangleCount = 0;
+    for (const csg::Poly& polygon : source) {
+        if (polygon.v.size() < 3) continue;
+        triangleCount += polygon.v.size() - 2;
+    }
+    triangles.reserve(triangleCount);
+    for (const csg::Poly& polygon : source) {
+        for (size_t i = 1; i + 1 < polygon.v.size(); ++i) {
+            csg::Poly triangle;
+            triangle.tag = polygon.tag;
+            triangle.surface = polygon.surface;
+            triangle.v = { polygon.v[0], polygon.v[i], polygon.v[i + 1] };
+            triangle.makePlane();
+            if (glm::length(triangle.pn) > 0.5 && std::isfinite(triangle.pw))
+                triangles.push_back(std::move(triangle));
+        }
+    }
+    if (triangles.empty()) {
+        error = "Topology check: result contains no valid triangles.";
+        return false;
+    }
+    return csg::orientClosedSolid(triangles, error);
+}
+
 static bool csgSolidToGeometry(const csg::Solid& solid, std::vector<float>& geometry,
                                std::array<int, 6>& first, std::array<int, 6>& count,
                                std::string& error) {
@@ -557,6 +584,30 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             }
 
             booleanMs += std::chrono::duration<double, std::milli>(CsgClock::now() - booleanStart).count();
+
+            // Diagnose room shell topology on copies only: never let validation
+            // silently repair or otherwise alter the actual Boolean result.
+            if (operation == BooleanOperation::Difference) {
+                std::string outerTopologyError, innerTopologyError;
+                const auto topologyStart = CsgClock::now();
+                const bool outerTopologyOk = validateCsgOutputTopology(nextOuter, outerTopologyError);
+                const bool innerTopologyOk = validateCsgOutputTopology(nextInner, innerTopologyError);
+                const double topologyMs = std::chrono::duration<double, std::milli>(
+                    CsgClock::now() - topologyStart).count();
+                std::ostringstream topologyLog;
+                topologyLog << "Room CSG topology: outer=" << (outerTopologyOk ? "closed" : "INVALID")
+                    << " (" << nextOuter.size() << " polygons), inner="
+                    << (innerTopologyOk ? "closed" : "INVALID") << " (" << nextInner.size()
+                    << " polygons), validation=" << std::fixed << std::setprecision(2)
+                    << topologyMs << " ms";
+                logMessage((outerTopologyOk && innerTopologyOk) ? "DEBUG" : "ERROR",
+                    topologyLog.str());
+                if (!outerTopologyOk)
+                    logMessage("ERROR", "Room outer topology: " + outerTopologyError);
+                if (!innerTopologyOk)
+                    logMessage("ERROR", "Room inner topology: " + innerTopologyError);
+            }
+
             if (nextOuter.empty() || nextInner.empty()) {
                 message = "The operation would remove the room's usable interior; target was not changed.";
                 return false;
