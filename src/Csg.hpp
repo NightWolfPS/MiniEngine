@@ -309,6 +309,7 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
         }
 
         Vtx center;
+        center.n = V3(0.0);
         for (const Vtx& vertex : poly.v) {
             center.p += vertex.p / 3.0;
             center.n += vertex.n / 3.0;
