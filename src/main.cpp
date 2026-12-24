@@ -1502,8 +1502,22 @@ int main(int argc, char** argv) {
         Scene& view = editing ? edit : sim->scene;
         float cy = glm::radians(editing ? eyaw : yaw), cp = glm::radians(editing ? epitch : pitch);
         glm::vec3 fwd{-std::sin(cy) * std::cos(cp), std::sin(cp), -std::cos(cy) * std::cos(cp)}, eye = ecam;
-        if (!editing) { if (auto* pe = view.get(myEnt)) eye = glm::vec3(view.world(*pe)[3]) + glm::vec3(0, 0.7f, 0); else eye = {0, 5, 12}; }
-        const glm::mat4 view3 = glm::lookAt(eye, eye + fwd, {0, 1, 0});
+        glm::vec3 cameraUp(0.f, 1.f, 0.f);
+        if (!editing) {
+            if (Entity* player = view.get(myEnt)) {
+                if (Entity* pivot = view.get(player->cameraPivotId))
+                    pivot->rot = glm::vec3(pitch, 0.f, 0.f);
+                if (Entity* camera = view.get(player->cameraId)) {
+                    const glm::mat4 cameraWorld = view.world(*camera);
+                    eye = glm::vec3(cameraWorld[3]);
+                    fwd = -glm::normalize(glm::vec3(cameraWorld[2]));
+                    cameraUp = glm::normalize(glm::vec3(cameraWorld[1]));
+                } else {
+                    eye = glm::vec3(view.world(*player)[3]) + glm::vec3(0, 0.7f, 0);
+                }
+            } else eye = {0, 5, 12};
+        }
+        const glm::mat4 view3 = glm::lookAt(eye, eye + fwd, cameraUp);
         if (editing) {
             const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
             const bool leftPressed = leftDown && !leftMousePrev;
