@@ -38,7 +38,9 @@ struct Entity {
     std::string name = "Entity", type = "mesh", mesh = "cube", script, action = "next_level", target;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
-    bool cameraSpace = false; // Рендерится относительно матрицы камеры, независимо от мировой иерархии.
+    bool cameraSpace = false; // Legacy: рендер в camera-space.
+    bool playerCapsule = true; // Форма CharacterVirtual для FPS-персонажа.
+    int cameraPivotId = -1, cameraId = -1; // Runtime-only узлы рига игрока.
     // Player configuration lives on the spawn-point entity and is copied to each spawned player.
     std::string playerMesh = "cube", playerScript = "scripts/player.lua";
     glm::vec3 playerScale{0.8f, 1.8f, 0.8f}, playerColor{0.2f, 0.4f, 0.9f};
@@ -281,7 +283,7 @@ struct Scene {
               << " pmesh=" << enc(e.playerMesh) << " pscript=" << enc(e.playerScript)
               << " pscale=" << s3(e.playerScale) << " pcolor=" << s3(e.playerColor)
               << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
-              << " plockrot=" << (int)e.playerLockrot << " pmass=" << e.playerMass
+              << " plockrot=" << (int)e.playerLockrot << " pcapsule=" << (int)e.playerCapsule << " pmass=" << e.playerMass
               << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
@@ -383,7 +385,7 @@ struct Scene {
                     else if (k == "pmesh") e.playerMesh = dec(v); else if (k == "pscript") e.playerScript = dec(v);
                     else if (k == "pscale") e.playerScale = v3(v); else if (k == "pcolor") e.playerColor = v3(v);
                     else if (k == "pbody") e.playerBody = v == "1"; else if (k == "pdynamic") e.playerDynamic = v == "1";
-                    else if (k == "plockrot") e.playerLockrot = v == "1"; else if (k == "pmass") e.playerMass = std::stof(v);
+                    else if (k == "plockrot") e.playerLockrot = v == "1"; else if (k == "pcapsule") e.playerCapsule = v == "1"; else if (k == "pmass") e.playerMass = std::stof(v);
                     else if (k == "pspeed") e.playerSpeed = std::stof(v); else if (k == "pjump") e.playerJump = std::stof(v);
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
