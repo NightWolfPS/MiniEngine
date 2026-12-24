@@ -643,7 +643,6 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         return false;
     }
 
-    conversionMs = std::chrono::duration<double, std::milli>(CsgClock::now() - conversionStart).count();
     const size_t outputTriangles = (roomTarget ? outerGeometry.size() + innerGeometry.size() : outerGeometry.size()) / (3u * 8u);
 
     target->mesh = "custom";
@@ -668,6 +667,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         target->roomInnerGeometryFirst = {};
         target->roomInnerGeometryCount = {};
     }
+
+    conversionMs = std::chrono::duration<double, std::milli>(CsgClock::now() - conversionStart).count();
 
     if (deleteOperands) {
         for (int id : cutters) scene.remove(id);
