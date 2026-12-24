@@ -488,13 +488,17 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             glm::scale(glm::mat4(1.f), cutter->scale);
         const glm::mat4 cutterToTarget = inverseTarget * cutterModel;
         csg::Solid operand, operandOuter, operandInner;
+        double nestedBooleanMs = 0.0;
         const auto operandPreparationStart = CsgClock::now();
         if (cutter->room) {
             if (!makeRoomGeometrySolids(*cutter, cutterToTarget, operandOuter, operandInner, error)) {
                 message = "Operand " + cutter->name + ": " + error;
                 return false;
             }
+            const auto roomShellStart = CsgClock::now();
             operand = csg::subtract(operandOuter, operandInner);
+            nestedBooleanMs = std::chrono::duration<double, std::milli>(CsgClock::now() - roomShellStart).count();
+            booleanMs += nestedBooleanMs;
             if (operand.empty() || std::abs(csg::volume(operand)) < 1e-8) {
                 message = "Operand " + cutter->name + " has no valid wall volume.";
                 return false;
@@ -518,7 +522,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             }
         }
 
-        preparationMs += std::chrono::duration<double, std::milli>(CsgClock::now() - operandPreparationStart).count();
+        preparationMs += std::max(0.0, std::chrono::duration<double, std::milli>(CsgClock::now() - operandPreparationStart).count() - nestedBooleanMs);
         inputPolygons += operand.size();
         const double operandVolume = std::abs(csg::volume(operand));
         if (roomTarget) {
