@@ -226,26 +226,30 @@ LF(l_configure_player) {
     Entity fallback;
     if (!spawner || spawner->type != "spawn") spawner = &fallback;
 
-    player->mesh = spawner->playerMesh;
+    // Copy the preset before spawning children: inserting into unordered_map may rehash it.
+    const Entity preset = *spawner;
+    const std::array<PlayerSlot, 9> slots = preset.playerSlots;
+    const int playerId = player->id;
+    player->mesh = preset.playerMesh;
     defaultShape(*player, player->mesh);
-    player->scale = spawner->playerScale;
-    player->color = spawner->playerColor;
-    player->body = spawner->playerBody;
-    player->dynamic = spawner->playerDynamic;
-    player->lockrot = spawner->playerLockrot;
-    player->mass = std::clamp(spawner->playerMass, 0.0001f, 1000000.f);
-    player->playerSpeed = std::clamp(spawner->playerSpeed, 0.f, 10000.f);
-    player->playerJump = std::clamp(spawner->playerJump, 0.f, 10000.f);
+    player->scale = preset.playerScale;
+    player->color = preset.playerColor;
+    player->body = preset.playerBody;
+    player->dynamic = preset.playerDynamic;
+    player->lockrot = preset.playerLockrot;
+    player->mass = std::clamp(preset.playerMass, 0.0001f, 1000000.f);
+    player->playerSpeed = std::clamp(preset.playerSpeed, 0.f, 10000.f);
+    player->playerJump = std::clamp(preset.playerJump, 0.f, 10000.f);
     player->owner = owner;
-    player->script = spawner->playerScript;
+    player->script = preset.playerScript;
 
-    for (const PlayerSlot& slot : spawner->playerSlots) {
+    for (const PlayerSlot& slot : slots) {
         if (!slot.enabled) continue;
         Entity& item = S->scene.add(slot.name.empty() ? slot.category : slot.name);
         defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
         item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
         item.script = slot.script; item.owner = owner;
-        if (!S->scene.setParent(item.id, player->id))
+        if (!S->scene.setParent(item.id, playerId))
             S->scene.remove(item.id);
     }
     lua_pushboolean(L, 1);
