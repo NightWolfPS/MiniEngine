@@ -14,6 +14,8 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <sstream>
+#include <iomanip>
 
 namespace csg {
 using V3 = glm::dvec3; using V2 = glm::dvec2;
@@ -273,16 +275,50 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
     }
 
     std::vector<std::vector<std::pair<int, bool>>> adjacency(solid.size());
+    size_t boundaryEdgeCount = 0;
+    size_t nonManifoldEdgeCount = 0;
+    std::ostringstream topologyDetails;
+    topologyDetails << std::fixed << std::setprecision(9);
     for (const auto& [edge, uses] : edges) {
         if (uses.size() != 2) {
-            error = uses.size() < 2
-                ? "Operand is not watertight: an edge has only one adjacent face."
-                : "Operand is non-manifold: an edge has more than two adjacent faces.";
-            return false;
+            if (uses.size() < 2) ++boundaryEdgeCount;
+            else ++nonManifoldEdgeCount;
+
+            // Include a few concrete edge samples in the UI error so we can
+            // identify whether the gap comes from source mesh generation,
+            // triangle extraction, or vertex welding.
+            if ((boundaryEdgeCount + nonManifoldEdgeCount) <= 4) {
+                const V3& a = weldedPositions[(size_t)edge.first];
+                const V3& b = weldedPositions[(size_t)edge.second];
+                topologyDetails << "\\n  edge [" << a.x << ", " << a.y << ", " << a.z
+                    << "] -> [" << b.x << ", " << b.y << ", " << b.z << "]"
+                    << ", length=" << glm::length(b - a)
+                    << ", adjacent_faces=" << uses.size();
+                if (!uses.empty()) {
+                    const Poly& face = solid[(size_t)uses.front().face];
+                    topologyDetails << ", first_face=" << uses.front().face
+                        << ", slot=" << face.tag << ", surface=" << face.surface;
+                }
+            }
+            continue;
         }
         const bool mustFlip = uses[0].direction == uses[1].direction;
         adjacency[uses[0].face].push_back({uses[1].face, mustFlip});
         adjacency[uses[1].face].push_back({uses[0].face, mustFlip});
+    }
+    if (boundaryEdgeCount || nonManifoldEdgeCount) {
+        std::ostringstream summary;
+        summary << (boundaryEdgeCount
+            ? "Operand is not watertight: an edge has only one adjacent face."
+            : "Operand is non-manifold: an edge has more than two adjacent faces.")
+            << " Topology: input_triangles=" << solid.size()
+            << ", welded_vertices=" << weldedPositions.size()
+            << ", unique_edges=" << edges.size()
+            << ", boundary_edges=" << boundaryEdgeCount
+            << ", non_manifold_edges=" << nonManifoldEdgeCount
+            << topologyDetails.str();
+        error = summary.str();
+        return false;
     }
 
     std::vector<int8_t> flip(solid.size(), -1);
