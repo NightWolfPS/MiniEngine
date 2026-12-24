@@ -237,7 +237,7 @@ LF(l_configure_player) {
     player->body = preset.playerBody;
     player->dynamic = preset.playerDynamic;
     player->lockrot = preset.playerLockrot;
-    player->mass = std::clamp(preset.playerMass, 0.0001f, 1000000.f);
+    player->mass = std::clamp(preset.playerMass, 1.f, 5.f);
     player->playerSpeed = std::clamp(preset.playerSpeed, 0.f, 10000.f);
     player->playerJump = std::clamp(preset.playerJump, 0.f, 10000.f);
     player->owner = owner;
