@@ -378,7 +378,7 @@ static bool appendCsgErrorLog(const Scene& scene, const std::string& scenePath,
         writeError = "Failed while writing " + filePath.string();
         return false;
     }
-    logPath = (fs::path("logs") / "csg_errors.log").generic_string();
+    logPath = filePath.string();
     return true;
 }
 
