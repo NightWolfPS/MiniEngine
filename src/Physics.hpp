@@ -17,6 +17,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -215,15 +216,25 @@ class PhysicsWorld {
     bool createBody(Entity& e) {
         if (!ready) return false;
         destroyBody(e.id);
-        if (!e.body || e.parent >= 0 || e.room || e.type == "light" || e.mesh == "none") return false;
+        if (!e.body || e.parent >= 0 || e.room || e.type == "light") return false;
         const bool dynamic = e.dynamic;
-        auto shape = makeShape(e, !dynamic);
+        const bool virtualPlayer = dynamic && e.owner >= 0 && e.playerCapsule;
+        JPH::RefConst<JPH::Shape> shape;
+        if (virtualPlayer) {
+            const float radius = std::clamp(0.5f * std::min(std::abs(e.scale.x), std::abs(e.scale.z)), 0.05f, 2.f);
+            const float halfCylinder = std::max(0.02f, 0.5f * std::abs(e.scale.y) - radius);
+            JPH::CapsuleShapeSettings capsule(halfCylinder, radius);
+            auto result = capsule.Create();
+            if (!result.HasError()) shape = result.Get();
+        } else if (e.mesh != "none") {
+            shape = makeShape(e, !dynamic);
+        }
         if (!shape) return false;
 
         // Player-owned dynamic entities use Jolt's virtual character controller.
         // It performs swept collision resolution/sliding and pushes dynamic bodies
         // through contact impulses instead of behaving like a very heavy rigid body.
-        if (dynamic && e.owner >= 0) {
+        if (virtualPlayer) {
             JPH::CharacterVirtualSettings characterSettings;
             characterSettings.mShape = shape;
             characterSettings.mInnerBodyShape = shape; // keeps raycasts and trigger queries aware of the player
