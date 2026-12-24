@@ -232,6 +232,8 @@ LF(l_configure_player) {
     player->dynamic = spawner->playerDynamic;
     player->lockrot = spawner->playerLockrot;
     player->mass = std::clamp(spawner->playerMass, 0.0001f, 1000000.f);
+    player->playerSpeed = std::clamp(spawner->playerSpeed, 0.f, 10000.f);
+    player->playerJump = std::clamp(spawner->playerJump, 0.f, 10000.f);
     player->owner = owner;
     player->script = spawner->playerScript;
 
