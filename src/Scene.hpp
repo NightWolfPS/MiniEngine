@@ -24,11 +24,11 @@ struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire
 
 struct PlayerSlot {
     bool enabled = false;
-    std::string category = "weapon";
-    std::string name = "Rifle";
+    std::string category = "item";
+    std::string name = "Item";
     std::string mesh = "cube";
-    std::string script = "scripts/weapon.lua";
-    glm::vec3 pos{0.4f, 0.4f, -0.6f}, rot{0.f}, scale{0.12f, 0.12f, 0.8f}, color{0.15f};
+    std::string script;
+    glm::vec3 pos{0.f}, rot{0.f}, scale{0.25f}, color{0.8f};
 };
 
 // type: "mesh" (обычный объект), "light" (точечный свет), "spawn" (точка появления игрока),
@@ -70,7 +70,14 @@ struct Entity {
     std::array<int, 6> roomInnerGeometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
     Entity() {
-        playerSlots[0].enabled = true;
+        PlayerSlot& primary = playerSlots[0];
+        primary.enabled = true;
+        primary.category = "weapon";
+        primary.name = "Rifle";
+        primary.script = "scripts/weapon.lua";
+        primary.pos = {0.4f, 0.4f, -0.6f};
+        primary.scale = {0.12f, 0.12f, 0.8f};
+        primary.color = {0.15f, 0.15f, 0.15f};
     }
 };
 
