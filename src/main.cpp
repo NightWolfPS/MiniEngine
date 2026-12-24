@@ -1643,6 +1643,7 @@ int main(int argc, char** argv) {
                             edit, sel, operands, BooleanOperation::Difference,
                             deleteBooleanOperands, resultMessage);
                         if (!applied) {
+                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
                             if (appendCsgErrorLog(edit, curPath, sel, operands,
                                     BooleanOperation::Difference, resultMessage,
@@ -1667,6 +1668,7 @@ int main(int argc, char** argv) {
                             edit, sel, operands, BooleanOperation::Union,
                             deleteBooleanOperands, resultMessage);
                         if (!applied) {
+                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
                             if (appendCsgErrorLog(edit, curPath, sel, operands,
                                     BooleanOperation::Union, resultMessage,
@@ -1691,6 +1693,7 @@ int main(int argc, char** argv) {
                             edit, sel, operands, BooleanOperation::Intersection,
                             deleteBooleanOperands, resultMessage);
                         if (!applied) {
+                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
                             std::string logPath, logWriteError;
                             if (appendCsgErrorLog(edit, curPath, sel, operands,
                                     BooleanOperation::Intersection, resultMessage,
