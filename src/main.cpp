@@ -1140,6 +1140,8 @@ int main(int argc, char** argv) {
     bool connectedOnce = false;
     int myEnt = -1, sel = -1;
     std::unordered_set<int> selectedEntities;
+    std::vector<Entity> entityClipboard;
+    bool createObjectsOpen = true, booleanWindowOpen = true;
     std::string menu, curGameScene, status; double statusUntil = 0;
     struct ConsoleEntry { double time = 0.0; std::string level, message; };
     std::vector<ConsoleEntry> consoleEntries;
@@ -1325,8 +1327,61 @@ int main(int argc, char** argv) {
         setStatus("Redo");
     };
     resetHistory();
+    auto deleteSelectedEntities = [&]() {
+        if (selectedEntities.empty()) return;
+        flushHistory();
+        std::vector<int> roots;
+        for (int id : selectedEntities) {
+            if (!edit.get(id)) continue;
+            bool coveredBySelectedParent = false;
+            const Entity* current = edit.get(id);
+            std::unordered_set<int> visited;
+            while (current && current->parent >= 0 && visited.insert(current->id).second) {
+                if (selectedEntities.count(current->parent)) { coveredBySelectedParent = true; break; }
+                current = edit.get(current->parent);
+            }
+            if (!coveredBySelectedParent) roots.push_back(id);
+        }
+        for (int id : roots) edit.remove(id);
+        selectedEntities.clear(); selectedSurfaceEntity = selectedSurfaceId = -1;
+        selectedSurfaces.clear(); sel = -1;
+        gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear();
+        setStatus("Deleted selected object(s).");
+    };
+    auto copySelectedEntities = [&]() {
+        entityClipboard.clear();
+        std::vector<int> ids(selectedEntities.begin(), selectedEntities.end());
+        std::sort(ids.begin(), ids.end());
+        for (int id : ids) if (const Entity* e = edit.get(id)) entityClipboard.push_back(*e);
+        if (!entityClipboard.empty()) setStatus("Copied " + std::to_string(entityClipboard.size()) + " object(s).");
+    };
+    auto pasteEntities = [&]() {
+        if (entityClipboard.empty()) return;
+        flushHistory();
+        std::unordered_map<int, int> remap;
+        for (const Entity& source : entityClipboard) remap[source.id] = edit.next++;
+        selectedEntities.clear();
+        for (const Entity& source : entityClipboard) {
+            Entity clone = source;
+            clone.id = remap.at(source.id);
+            auto parent = remap.find(source.parent);
+            clone.parent = parent == remap.end() ? -1 : parent->second;
+            clone.pos += glm::vec3(1.f, 0.f, 0.f);
+            edit.ents[clone.id] = std::move(clone);
+            selectedEntities.insert(remap.at(source.id));
+        }
+        sel = selectedEntities.empty() ? -1 : *std::max_element(selectedEntities.begin(), selectedEntities.end());
+        selectedSurfaceEntity = selectedSurfaceId = -1; selectedSurfaces.clear();
+        gizmoDragging = false; gizmoDragAxis = -1; gizmoSnapshot.clear();
+        setStatus("Pasted " + std::to_string(entityClipboard.size()) + " object(s).");
+    };
+    auto duplicateSelectedEntities = [&]() {
+        if (selectedEntities.empty() && sel >= 0 && edit.get(sel)) selectedEntities.insert(sel);
+        copySelectedEntities(); pasteEntities();
+    };
     auto last = std::chrono::steady_clock::now(); float acc = 0;
     bool prevUndoKey = false, prevRedoKey = false;
+    bool prevDeleteKey = false, prevCopyKey = false, prevPasteKey = false;
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
@@ -1351,6 +1406,17 @@ int main(int argc, char** argv) {
         if (editing && !io.WantCaptureKeyboard) {
             if (undoDown && !prevUndoKey) undoScene();
             else if (redoDown && !prevRedoKey) redoScene();
+            const bool deleteDown = key(GLFW_KEY_DELETE);
+            const bool copyDown = ctrlDown && key(GLFW_KEY_C);
+            const bool pasteDown = ctrlDown && key(GLFW_KEY_V);
+            if (deleteDown && !prevDeleteKey) deleteSelectedEntities();
+            if (copyDown && !prevCopyKey) copySelectedEntities();
+            if (pasteDown && !prevPasteKey) pasteEntities();
+            prevDeleteKey = deleteDown; prevCopyKey = copyDown; prevPasteKey = pasteDown;
+        } else {
+            prevDeleteKey = key(GLFW_KEY_DELETE);
+            prevCopyKey = ctrlDown && key(GLFW_KEY_C);
+            prevPasteKey = ctrlDown && key(GLFW_KEY_V);
         }
         prevUndoKey = undoDown; prevRedoKey = redoDown;
         const bool keyW = key(GLFW_KEY_W), keyE = key(GLFW_KEY_E), keyR = key(GLFW_KEY_R);
@@ -1654,6 +1720,8 @@ int main(int argc, char** argv) {
                 if (ImGui::MenuItem("BUILD GAME (exe)")) doBuild = true;
                 if (ImGui::BeginMenu("Window")) {
                     ImGui::MenuItem("Console", nullptr, &consoleOpen);
+                    ImGui::MenuItem("Create Objects", nullptr, &createObjectsOpen);
+                    ImGui::MenuItem("Boolean Operations", nullptr, &booleanWindowOpen);
                     ImGui::EndMenu();
                 }
                 ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
@@ -1680,20 +1748,10 @@ int main(int argc, char** argv) {
                         selectedSurfaces.clear(); selectedSurfaceEntity = selectedSurfaceId = -1;
                     }
                 }
-                if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
-                    auto& w = edit.add("Weapon"); w.parent = sel; w.pos = {0.4f, 0.4f, -0.6f}; w.scale = {0.12f, 0.12f, 0.8f}; w.script = "scripts/weapon.lua"; w.color = {0.2f, 0.2f, 0.2f}; sel = w.id; }
-                if (ImGui::Button("+ Sphere")) { auto& e = addShape(edit, "Sphere", "sphere", spot); sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Cylinder")) { auto& e = addShape(edit, "Cylinder", "cube", spot, 24); sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Cone")) { auto& e = addShape(edit, "Cone", "cone", spot); sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Torus")) { auto& e = addShape(edit, "Torus", "torus", spot); sel = e.id; }
-                if (ImGui::Button("+ Room")) { auto& e = addShape(edit, "Room", "cube", spot + glm::vec3(0, 1.5f, 0)); e.scale = {8, 4, 8}; e.room = true; e.body = true; e.color = {0.7f, 0.45f, 0.35f}; sel = e.id; }
-                ImGui::SameLine(); if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
-                ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
-                ImGui::SameLine(); if (ImGui::Button("+ Trigger")) sel = addType(edit, "trigger", "Trigger", spot).id;
-                if (ImGui::Button("Delete") && edit.get(sel)) { edit.remove(sel); selectedEntities.erase(sel); sel = selectedEntities.empty() ? -1 : *selectedEntities.begin(); }
-                ImGui::SameLine(); if (ImGui::Button("Duplicate") && edit.get(sel)) { Entity c = *edit.get(sel); auto& n = edit.add(c.name); int id = n.id; n = c; n.id = id; n.pos += glm::vec3(1, 0, 0); sel = id; selectedEntities.clear(); selectedEntities.insert(id); }
+                if (ImGui::Button("Delete selected")) deleteSelectedEntities();
+                ImGui::SameLine(); if (ImGui::Button("Duplicate")) duplicateSelectedEntities();
+                if (ImGui::Button("Copy  (Ctrl+C)")) copySelectedEntities();
+                ImGui::SameLine(); if (ImGui::Button("Paste  (Ctrl+V)")) pasteEntities();
                 ImGui::Separator();
                 ImGui::Text("Selection: %d object(s)", (int)selectedEntities.size());
                 if (ImGui::Button("W  Move")) gizmoMode = GizmoMode::Move;
@@ -1704,114 +1762,6 @@ int main(int argc, char** argv) {
                 ImGui::TextDisabled("Tool: %s | Drag colored handles", modeName);
                 if (ImGui::Button("Clear selection")) { selectedEntities.clear(); sel = -1; }
                 ImGui::SameLine(); ImGui::TextDisabled("Ctrl + LMB: add/remove");
-                if (selectedEntities.size() >= 2 && selectedEntities.count(sel)) {
-                    std::vector<int> operands;
-                    for (int id : selectedEntities) if (id != sel) operands.push_back(id);
-                    std::sort(operands.begin(), operands.end());
-                    static bool deleteBooleanOperands = false;
-                    ImGui::Separator();
-                    ImGui::Text("Boolean operands: %d", (int)operands.size());
-                    ImGui::Checkbox("Delete other selected objects after operation", &deleteBooleanOperands);
-                    if (ImGui::Button("Difference  (active - all others)", ImVec2(-1, 0))) {
-                        std::string resultMessage;
-                        std::vector<std::string> booleanDiagnostics;
-                        const bool applied = applyBooleanSceneEntities(
-                            edit, sel, operands, BooleanOperation::Difference,
-                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
-                        for (const std::string& diagnostic : booleanDiagnostics) {
-                            const size_t separator = diagnostic.find(": ");
-                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
-                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
-                            logMessage(level.c_str(), text);
-                        }
-                        if (!applied) {
-                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
-                            std::string logPath, logWriteError;
-                            if (appendCsgErrorLog(edit, curPath, sel, operands,
-                                    BooleanOperation::Difference, resultMessage,
-                                    logPath, logWriteError))
-                                setStatus("Boolean failed. Details saved to " + logPath + ".");
-                            else
-                                setStatus("Boolean failed; could not write log: " + logWriteError);
-                        } else {
-                            setStatus(resultMessage);
-                        }
-                        if (applied) {
-                            gizmoDragging = false;
-                            selectedEntities.clear();
-                            selectedEntities.insert(sel);
-                            selectedSurfaces.clear();
-                            selectedSurfaceEntity = selectedSurfaceId = -1;
-                        }
-                    }
-                    if (ImGui::Button("Union all", ImVec2(-1, 0))) {
-                        std::string resultMessage;
-                        std::vector<std::string> booleanDiagnostics;
-                        const bool applied = applyBooleanSceneEntities(
-                            edit, sel, operands, BooleanOperation::Union,
-                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
-                        for (const std::string& diagnostic : booleanDiagnostics) {
-                            const size_t separator = diagnostic.find(": ");
-                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
-                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
-                            logMessage(level.c_str(), text);
-                        }
-                        if (!applied) {
-                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
-                            std::string logPath, logWriteError;
-                            if (appendCsgErrorLog(edit, curPath, sel, operands,
-                                    BooleanOperation::Union, resultMessage,
-                                    logPath, logWriteError))
-                                setStatus("Boolean failed. Details saved to " + logPath + ".");
-                            else
-                                setStatus("Boolean failed; could not write log: " + logWriteError);
-                        } else {
-                            setStatus(resultMessage);
-                        }
-                        if (applied) {
-                            gizmoDragging = false;
-                            selectedEntities.clear();
-                            selectedEntities.insert(sel);
-                            selectedSurfaces.clear();
-                            selectedSurfaceEntity = selectedSurfaceId = -1;
-                        }
-                    }
-                    if (ImGui::Button("Intersection all", ImVec2(-1, 0))) {
-                        std::string resultMessage;
-                        std::vector<std::string> booleanDiagnostics;
-                        const bool applied = applyBooleanSceneEntities(
-                            edit, sel, operands, BooleanOperation::Intersection,
-                            deleteBooleanOperands, resultMessage, booleanDiagnostics);
-                        for (const std::string& diagnostic : booleanDiagnostics) {
-                            const size_t separator = diagnostic.find(": ");
-                            const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
-                            const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
-                            logMessage(level.c_str(), text);
-                        }
-                        if (!applied) {
-                            logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
-                            std::string logPath, logWriteError;
-                            if (appendCsgErrorLog(edit, curPath, sel, operands,
-                                    BooleanOperation::Intersection, resultMessage,
-                                    logPath, logWriteError))
-                                setStatus("Boolean failed. Details saved to " + logPath + ".");
-                            else
-                                setStatus("Boolean failed; could not write log: " + logWriteError);
-                        } else {
-                            setStatus(resultMessage);
-                        }
-                        if (applied) {
-                            gizmoDragging = false;
-                            selectedEntities.clear();
-                            selectedEntities.insert(sel);
-                            selectedSurfaces.clear();
-                            selectedSurfaceEntity = selectedSurfaceId = -1;
-                        }
-                    }
-                    if (!status.empty() && glfwGetTime() <= statusUntil)
-                        ImGui::TextWrapped("%s", status.c_str());
-                    ImGui::TextDisabled("Active mesh or room is the target; other selected meshes/rooms are operands in ID order.");
-                }
                 std::vector<int> ids; for (auto& [k, e] : edit.ents) ids.push_back(k); std::sort(ids.begin(), ids.end());
                 for (int id : ids) {
                     auto& e = edit.ents[id];
@@ -1819,6 +1769,143 @@ int main(int argc, char** argv) {
                     if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); if (!polygonPaintMode) { selectedSurfaceEntity = selectedSurfaceId = -1; selectedSurfaces.clear(); } }
                 }
                 ImGui::End();
+
+                if (createObjectsOpen) {
+                    ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(300, 260), ImGuiCond_FirstUseEver);
+                    if (ImGui::Begin("Create Objects", &createObjectsOpen)) {
+                        if (ImGui::Button("+ Cube")) { auto& e = edit.add("Cube"); e.pos = spot; sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Physics box")) { auto& e = edit.add("Box"); e.body = e.dynamic = true; e.pos = spot; sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Weapon child") && edit.get(sel)) {
+                        auto& w = edit.add("Weapon"); w.parent = sel; w.pos = {0.4f, 0.4f, -0.6f}; w.scale = {0.12f, 0.12f, 0.8f}; w.script = "scripts/weapon.lua"; w.color = {0.2f, 0.2f, 0.2f}; sel = w.id; }
+                        if (ImGui::Button("+ Sphere")) { auto& e = addShape(edit, "Sphere", "sphere", spot); sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Cylinder")) { auto& e = addShape(edit, "Cylinder", "cube", spot, 24); sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Cone")) { auto& e = addShape(edit, "Cone", "cone", spot); sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Torus")) { auto& e = addShape(edit, "Torus", "torus", spot); sel = e.id; }
+                        if (ImGui::Button("+ Room")) { auto& e = addShape(edit, "Room", "cube", spot + glm::vec3(0, 1.5f, 0)); e.scale = {8, 4, 8}; e.room = true; e.body = true; e.color = {0.7f, 0.45f, 0.35f}; sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
+                        ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
+                        ImGui::SameLine(); if (ImGui::Button("+ Trigger")) sel = addType(edit, "trigger", "Trigger", spot).id;
+                    }
+                    ImGui::End();
+                }
+
+                if (booleanWindowOpen) {
+                    ImGui::SetNextWindowPos(ImVec2(650, 22), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(330, 390), ImGuiCond_FirstUseEver);
+                    if (ImGui::Begin("Boolean Operations", &booleanWindowOpen)) {
+                                        if (selectedEntities.size() >= 2 && selectedEntities.count(sel)) {
+                                            std::vector<int> operands;
+                                            for (int id : selectedEntities) if (id != sel) operands.push_back(id);
+                                            std::sort(operands.begin(), operands.end());
+                                            static bool deleteBooleanOperands = false;
+                                            ImGui::Separator();
+                                            ImGui::Text("Boolean operands: %d", (int)operands.size());
+                                            ImGui::Checkbox("Delete other selected objects after operation", &deleteBooleanOperands);
+                                            if (ImGui::Button("Difference  (active - all others)", ImVec2(-1, 0))) {
+                                                std::string resultMessage;
+                                                std::vector<std::string> booleanDiagnostics;
+                                                const bool applied = applyBooleanSceneEntities(
+                                                    edit, sel, operands, BooleanOperation::Difference,
+                                                    deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                                                for (const std::string& diagnostic : booleanDiagnostics) {
+                                                    const size_t separator = diagnostic.find(": ");
+                                                    const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                                                    const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                                                    logMessage(level.c_str(), text);
+                                                }
+                                                if (!applied) {
+                                                    logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
+                                                    std::string logPath, logWriteError;
+                                                    if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                                            BooleanOperation::Difference, resultMessage,
+                                                            logPath, logWriteError))
+                                                        setStatus("Boolean failed. Details saved to " + logPath + ".");
+                                                    else
+                                                        setStatus("Boolean failed; could not write log: " + logWriteError);
+                                                } else {
+                                                    setStatus(resultMessage);
+                                                }
+                                                if (applied) {
+                                                    gizmoDragging = false;
+                                                    selectedEntities.clear();
+                                                    selectedEntities.insert(sel);
+                                                    selectedSurfaces.clear();
+                                                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                                                }
+                                            }
+                                            if (ImGui::Button("Union all", ImVec2(-1, 0))) {
+                                                std::string resultMessage;
+                                                std::vector<std::string> booleanDiagnostics;
+                                                const bool applied = applyBooleanSceneEntities(
+                                                    edit, sel, operands, BooleanOperation::Union,
+                                                    deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                                                for (const std::string& diagnostic : booleanDiagnostics) {
+                                                    const size_t separator = diagnostic.find(": ");
+                                                    const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                                                    const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                                                    logMessage(level.c_str(), text);
+                                                }
+                                                if (!applied) {
+                                                    logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
+                                                    std::string logPath, logWriteError;
+                                                    if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                                            BooleanOperation::Union, resultMessage,
+                                                            logPath, logWriteError))
+                                                        setStatus("Boolean failed. Details saved to " + logPath + ".");
+                                                    else
+                                                        setStatus("Boolean failed; could not write log: " + logWriteError);
+                                                } else {
+                                                    setStatus(resultMessage);
+                                                }
+                                                if (applied) {
+                                                    gizmoDragging = false;
+                                                    selectedEntities.clear();
+                                                    selectedEntities.insert(sel);
+                                                    selectedSurfaces.clear();
+                                                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                                                }
+                                            }
+                                            if (ImGui::Button("Intersection all", ImVec2(-1, 0))) {
+                                                std::string resultMessage;
+                                                std::vector<std::string> booleanDiagnostics;
+                                                const bool applied = applyBooleanSceneEntities(
+                                                    edit, sel, operands, BooleanOperation::Intersection,
+                                                    deleteBooleanOperands, resultMessage, booleanDiagnostics);
+                                                for (const std::string& diagnostic : booleanDiagnostics) {
+                                                    const size_t separator = diagnostic.find(": ");
+                                                    const std::string level = separator == std::string::npos ? "DEBUG" : diagnostic.substr(0, separator);
+                                                    const std::string text = separator == std::string::npos ? diagnostic : diagnostic.substr(separator + 2);
+                                                    logMessage(level.c_str(), text);
+                                                }
+                                                if (!applied) {
+                                                    logMessage("ERROR", std::string("Boolean operation failed: ") + resultMessage);
+                                                    std::string logPath, logWriteError;
+                                                    if (appendCsgErrorLog(edit, curPath, sel, operands,
+                                                            BooleanOperation::Intersection, resultMessage,
+                                                            logPath, logWriteError))
+                                                        setStatus("Boolean failed. Details saved to " + logPath + ".");
+                                                    else
+                                                        setStatus("Boolean failed; could not write log: " + logWriteError);
+                                                } else {
+                                                    setStatus(resultMessage);
+                                                }
+                                                if (applied) {
+                                                    gizmoDragging = false;
+                                                    selectedEntities.clear();
+                                                    selectedEntities.insert(sel);
+                                                    selectedSurfaces.clear();
+                                                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                                                }
+                                            }
+                                            if (!status.empty() && glfwGetTime() <= statusUntil)
+                                                ImGui::TextWrapped("%s", status.c_str());
+                                            ImGui::TextDisabled("Active mesh or room is the target; other selected meshes/rooms are operands in ID order.");
+                                        }
+                        
+                    }
+                    ImGui::End();
+                }
 
                 ImGui::SetNextWindowPos(ImVec2(0, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Inspector");
