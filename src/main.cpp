@@ -450,11 +450,11 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     std::string error;
     if (roomTarget) {
         if (!makeRoomGeometrySolids(*target, glm::mat4(1.f), roomOuter, roomInner, error)) {
-            message = error;
+            message = "Target " + target->name + ": " + error;
             return false;
         }
     } else if (!makeCsgSolid(*target, glm::mat4(1.f), result, error)) {
-        message = error;
+        message = "Target " + target->name + ": " + error;
         return false;
     }
 
