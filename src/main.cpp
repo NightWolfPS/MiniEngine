@@ -1291,6 +1291,10 @@ int main(int argc, char** argv) {
             pushUndo(history.pendingBefore);
             history.pending = false;
         }
+        // Start the next edit from the exact state that was just committed.
+        history.baseline = edit;
+        history.baselineState = sceneState();
+        history.lastChange = history.lastProbe = glfwGetTime();
     };
     auto restoreHistorySelection = [&]() {
         for (auto it = selectedEntities.begin(); it != selectedEntities.end();) {
