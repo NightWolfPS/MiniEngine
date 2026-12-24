@@ -22,6 +22,15 @@ using Faces = std::array<std::vector<Layer>, 6>;   // грани: +X, -X, +Y(в�
 
 struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
 
+struct PlayerSlot {
+    bool enabled = false;
+    std::string category = "weapon";
+    std::string name = "Rifle";
+    std::string mesh = "cube";
+    std::string script = "scripts/weapon.lua";
+    glm::vec3 pos{0.4f, 0.4f, -0.6f}, rot{0.f}, scale{0.12f, 0.12f, 0.8f}, color{0.15f};
+};
+
 // type: "mesh" (обычный объект), "light" (точечный свет), "spawn" (точка появления игрока),
 //       "trigger" (зона: action = next_level | respawn | lua, target = путь сцены)
 struct Entity {
@@ -29,6 +38,12 @@ struct Entity {
     std::string name = "Entity", type = "mesh", mesh = "cube", script, action = "next_level", target;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
+    // Player configuration lives on the spawn-point entity and is copied to each spawned player.
+    std::string playerMesh = "cube", playerScript = "scripts/player.lua";
+    glm::vec3 playerScale{0.8f, 1.8f, 0.8f}, playerColor{0.2f, 0.4f, 0.9f};
+    bool playerBody = true, playerDynamic = true, playerLockrot = true;
+    float playerMass = 80.f, playerSpeed = 7.f, playerJump = 9.f;
+    std::array<PlayerSlot, 9> playerSlots{};
     bool shadow = true;                              // mesh: отбрасывает тень; light: лампа создаёт тени
     // Параметры формы (mesh = cube | sphere | cone | torus):
     //   cube : sides = число боковых граней (4 = куб, больше = призма/цилиндр)
@@ -54,6 +69,9 @@ struct Entity {
     std::array<int, 6> roomInnerGeometryFirst{0, 0, 0, 0, 0, 0};
     std::array<int, 6> roomInnerGeometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
+    Entity() {
+        playerSlots[0].enabled = true;
+    }
 };
 
 // Задаёт форму и параметры по умолчанию для типа меша
@@ -251,7 +269,20 @@ struct Scene {
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
               << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " rgeom=" << (int)e.roomBooleanGeometry << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
-              << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth;
+              << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth
+              << " pmesh=" << enc(e.playerMesh) << " pscript=" << enc(e.playerScript)
+              << " pscale=" << s3(e.playerScale) << " pcolor=" << s3(e.playerColor)
+              << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
+              << " plockrot=" << (int)e.playerLockrot << " pmass=" << e.playerMass
+              << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump;
+            for (int i = 0; i < 9; ++i) {
+                const PlayerSlot& slot = e.playerSlots[i];
+                f << "\npslot id=" << e.id << " index=" << i << " enabled=" << (int)slot.enabled
+                  << " category=" << enc(slot.category) << " name=" << enc(slot.name)
+                  << " mesh=" << enc(slot.mesh) << " script=" << enc(slot.script)
+                  << " pos=" << s3(slot.pos) << " rot=" << s3(slot.rot)
+                  << " scale=" << s3(slot.scale) << " color=" << s3(slot.color);
+            }
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
@@ -339,10 +370,35 @@ struct Scene {
                     else if (k == "room") e.room = v == "1"; else if (k == "rgeom") e.roomBooleanGeometry = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
                     else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
                     else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d", &e.sides, &e.rings, &e.inner, &sm); e.smooth = sm != 0; }
+                    else if (k == "pmesh") e.playerMesh = dec(v); else if (k == "pscript") e.playerScript = dec(v);
+                    else if (k == "pscale") e.playerScale = v3(v); else if (k == "pcolor") e.playerColor = v3(v);
+                    else if (k == "pbody") e.playerBody = v == "1"; else if (k == "pdynamic") e.playerDynamic = v == "1";
+                    else if (k == "plockrot") e.playerLockrot = v == "1"; else if (k == "pmass") e.playerMass = std::stof(v);
+                    else if (k == "pspeed") e.playerSpeed = std::stof(v); else if (k == "pjump") e.playerJump = std::stof(v);
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+            else if (t == "pslot") {
+                int id = -1, index = -1; PlayerSlot slot; std::string w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "index") index = std::stoi(v);
+                    else if (k == "enabled") slot.enabled = v == "1";
+                    else if (k == "category") slot.category = dec(v);
+                    else if (k == "name") slot.name = dec(v);
+                    else if (k == "mesh") slot.mesh = dec(v);
+                    else if (k == "script") slot.script = dec(v);
+                    else if (k == "pos") slot.pos = v3(v);
+                    else if (k == "rot") slot.rot = v3(v);
+                    else if (k == "scale") slot.scale = v3(v);
+                    else if (k == "color") slot.color = v3(v);
+                }
+                Entity* e = get(id);
+                if (e && index >= 0 && index < 9) e->playerSlots[index] = std::move(slot);
             }
             else if (t == "sf") {
                 int id = -1; size_t index = 0; std::string layers, w;
