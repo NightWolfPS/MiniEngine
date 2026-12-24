@@ -2,10 +2,12 @@
 local cooldown, RATE, FORCE, RANGE = 0, 0.12, 8, 100
 local flash, flashPower = nil, 0
 local baseX, baseY, baseZ = 0.4, 0.4, -0.6
+local baseRotX, baseRotY, baseRotZ = 0, 0, 0
 local CAMERA_PIVOT_Y = 0.7
 
 function on_start(id)
   baseX, baseY, baseZ = engine.get_pos(id)
+  baseRotX, baseRotY, baseRotZ = engine.get_rot(id)
   flash = engine.spawn_light(0, 0, -0.6, 1.0, 0.75, 0.4, 0, 9)
   engine.attach(flash, id)
 end
@@ -20,7 +22,7 @@ function on_update(id, dt)
   local c, s = math.cos(p), math.sin(p)
   local oy, oz = baseY - CAMERA_PIVOT_Y, baseZ
   engine.set_pos(id, baseX, CAMERA_PIVOT_Y + oy * c - oz * s, oy * s + oz * c)
-  engine.set_rot(id, inp.pitch, 0, 0)
+  engine.set_rot(id, baseRotX + inp.pitch, baseRotY, baseRotZ)
 
   flashPower = math.max(0, flashPower - dt * 25)
   if flash then engine.set_light(flash, flashPower, 9) end
