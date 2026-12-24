@@ -270,6 +270,7 @@ LF(l_set_pos) { if (auto* e = E_(L, 1)) e->pos = V_(L, 2); return 0; }
 LF(l_get_pos) { auto* e = E_(L, 1); return e ? pushV(L, e->pos) : 0; }
 LF(l_world_pos) { auto* e = E_(L, 1); return e ? pushV(L, glm::vec3(S->scene.world(*e)[3])) : 0; }
 LF(l_set_rot) { if (auto* e = E_(L, 1)) e->rot = V_(L, 2); return 0; }
+LF(l_get_rot) { auto* e = E_(L, 1); return e ? pushV(L, e->rot) : 0; }
 LF(l_set_scale) { if (auto* e = E_(L, 1)) e->scale = V_(L, 2); return 0; }
 LF(l_set_color) { if (auto* e = E_(L, 1)) e->color = V_(L, 2); return 0; }
 LF(l_set_vel) { if (auto* e = E_(L, 1)) e->vel = V_(L, 2); return 0; }
@@ -343,7 +344,7 @@ inline void Sim::start() {
         {"spawn", l_spawn}, {"subtract", l_subtract}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
         {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
         {"configure_player", l_configure_player}, {"player_movement", l_player_movement},
-        {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
+        {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot}, {"get_rot", l_get_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
         {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"attach", l_attach},
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
