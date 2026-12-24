@@ -24,7 +24,7 @@ function on_update(id, dt)
     local px, py, pz = engine.get_pos(player)
     local y, p = math.rad(inp.yaw), math.rad(inp.pitch)
     local dx, dy, dz = -math.sin(y) * math.cos(p), math.sin(p), -math.cos(y) * math.cos(p)
-    local hit = engine.raycast(px, py + 0.7, pz, dx, dy, dz, RANGE, player)
+    local hit = engine.raycast(px, py + 1.55, pz, dx, dy, dz, RANGE, player)
     if hit then engine.add_vel(hit, dx * FORCE, dy * FORCE + 1, dz * FORCE) end
   end
 end
