@@ -249,6 +249,7 @@ LF(l_configure_player) {
         defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
         item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
         item.script = slot.script; item.owner = owner;
+        item.cameraSpace = (slot.category == "weapon");
         if (!S->scene.setParent(item.id, playerId))
             S->scene.remove(item.id);
     }
