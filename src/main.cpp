@@ -1505,9 +1505,22 @@ int main(int argc, char** argv) {
         glm::vec3 cameraUp(0.f, 1.f, 0.f);
         if (!editing) {
             if (Entity* player = view.get(myEnt)) {
-                if (Entity* pivot = view.get(player->cameraPivotId))
+                int pivotId = player->cameraPivotId;
+                int cameraId = player->cameraId;
+                // Network snapshots carry hierarchy links but not runtime-only cached IDs.
+                if (pivotId < 0 || cameraId < 0) {
+                    for (const auto& [entityId, entity] : view.ents) {
+                        if (entity.parent == myEnt && entity.name == "CameraPivot") pivotId = entityId;
+                    }
+                    if (pivotId >= 0) {
+                        for (const auto& [entityId, entity] : view.ents) {
+                            if (entity.parent == pivotId && entity.name == "Camera") cameraId = entityId;
+                        }
+                    }
+                }
+                if (Entity* pivot = view.get(pivotId))
                     pivot->rot = glm::vec3(pitch, 0.f, 0.f);
-                if (Entity* camera = view.get(player->cameraId)) {
+                if (Entity* camera = view.get(cameraId)) {
                     const glm::mat4 cameraWorld = view.world(*camera);
                     eye = glm::vec3(cameraWorld[3]);
                     fwd = -glm::normalize(glm::vec3(cameraWorld[2]));
