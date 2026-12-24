@@ -253,7 +253,8 @@ static bool makeRoomGeometrySolids(const Entity& room, const glm::mat4& toTarget
 }
 
 // Validate a BSP result without modifying the geometry that will be committed to the scene.
-static bool validateCsgOutputTopology(const csg::Solid& source, std::string& error) {
+static bool validateCsgOutputTopology(const csg::Solid& source, std::string& error,
+                                        size_t* conformedTriangleCount = nullptr) {
     csg::Solid triangles;
     size_t triangleCount = 0;
     for (const csg::Poly& polygon : source) {
@@ -276,7 +277,12 @@ static bool validateCsgOutputTopology(const csg::Solid& source, std::string& err
         error = "Topology check: result contains no valid triangles.";
         return false;
     }
-    return csg::orientClosedSolid(triangles, error);
+    const bool valid = csg::orientClosedSolid(triangles, error);
+    // orientClosedSolid conforms T-junctions by splitting triangles. Compare
+    // counts to reveal defects that a simple "closed" result would otherwise hide.
+    if (conformedTriangleCount)
+        *conformedTriangleCount = triangles.size() > triangleCount ? triangles.size() - triangleCount : 0;
+    return valid;
 }
 
 static bool csgSolidToGeometry(const csg::Solid& solid, std::vector<float>& geometry,
@@ -590,17 +596,23 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             // silently repair or otherwise alter the actual Boolean result.
             if (operation == BooleanOperation::Difference) {
                 std::string outerTopologyError, innerTopologyError;
+                size_t outerConformedTriangles = 0, innerConformedTriangles = 0;
                 const auto topologyStart = CsgClock::now();
-                const bool outerTopologyOk = validateCsgOutputTopology(nextOuter, outerTopologyError);
-                const bool innerTopologyOk = validateCsgOutputTopology(nextInner, innerTopologyError);
+                const bool outerTopologyOk = validateCsgOutputTopology(
+                    nextOuter, outerTopologyError, &outerConformedTriangles);
+                const bool innerTopologyOk = validateCsgOutputTopology(
+                    nextInner, innerTopologyError, &innerConformedTriangles);
                 const double topologyMs = std::chrono::duration<double, std::milli>(
                     CsgClock::now() - topologyStart).count();
                 std::ostringstream topologyLog;
                 topologyLog << "Room CSG topology: outer=" << (outerTopologyOk ? "closed" : "INVALID")
                     << " (" << nextOuter.size() << " polygons), inner="
                     << (innerTopologyOk ? "closed" : "INVALID") << " (" << nextInner.size()
-                    << " polygons), validation=" << std::fixed << std::setprecision(2)
-                    << topologyMs << " ms";
+                    << " polygons, T-junction splits=" << outerConformedTriangles
+                    << "), inner=" << (innerTopologyOk ? "closed" : "INVALID")
+                    << " (" << nextInner.size() << " polygons, T-junction splits="
+                    << innerConformedTriangles << "), validation=" << std::fixed
+                    << std::setprecision(2) << topologyMs << " ms";
                 diagnostics.push_back(std::string((outerTopologyOk && innerTopologyOk) ? "DEBUG: " : "ERROR: ") + topologyLog.str());
                 if (!outerTopologyOk)
                     diagnostics.push_back("ERROR: Room outer topology: " + outerTopologyError);
