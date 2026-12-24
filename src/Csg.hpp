@@ -202,21 +202,50 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
         return false;
     }
     const double weldTolerance = std::max(1e-9, diagonal * 1e-7);
-    auto vertexKey = [&](const V3& p) -> VertexKey {
+    const double weldTolerance2 = weldTolerance * weldTolerance;
+    auto vertexCell = [&](const V3& p) -> VertexKey {
         return {
-            (int64_t)std::llround(p.x / weldTolerance),
-            (int64_t)std::llround(p.y / weldTolerance),
-            (int64_t)std::llround(p.z / weldTolerance)
+            (int64_t)std::floor(p.x / weldTolerance),
+            (int64_t)std::floor(p.y / weldTolerance),
+            (int64_t)std::floor(p.z / weldTolerance)
         };
     };
 
-    std::map<VertexKey, int> vertexIds;
+    // Quantizing directly to one rounded grid cell can split identical or
+    // near-identical seam vertices when they fall on opposite cell boundaries.
+    // Search the 27 neighbouring cells and weld by actual Euclidean distance.
+    std::map<VertexKey, std::vector<int>> vertexBuckets;
+    std::vector<V3> weldedPositions;
     auto getVertexId = [&](const V3& p) {
-        const VertexKey key = vertexKey(p);
-        auto it = vertexIds.find(key);
-        if (it != vertexIds.end()) return it->second;
-        const int id = (int)vertexIds.size();
-        vertexIds.emplace(key, id);
+        const VertexKey cell = vertexCell(p);
+        int bestId = -1;
+        double bestDistance2 = weldTolerance2;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    const VertexKey neighbour{
+                        std::get<0>(cell) + dx,
+                        std::get<1>(cell) + dy,
+                        std::get<2>(cell) + dz
+                    };
+                    const auto it = vertexBuckets.find(neighbour);
+                    if (it == vertexBuckets.end()) continue;
+                    for (int id : it->second) {
+                        const V3 delta = weldedPositions[(size_t)id] - p;
+                        const double distance2 = glm::dot(delta, delta);
+                        if (distance2 <= bestDistance2 &&
+                            (bestId < 0 || distance2 < bestDistance2 || id < bestId)) {
+                            bestDistance2 = distance2;
+                            bestId = id;
+                        }
+                    }
+                }
+            }
+        }
+        if (bestId >= 0) return bestId;
+        const int id = (int)weldedPositions.size();
+        weldedPositions.push_back(p);
+        vertexBuckets[cell].push_back(id);
         return id;
     };
 
