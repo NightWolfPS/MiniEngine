@@ -448,6 +448,12 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     const bool roomTarget = target->room;
     csg::Solid result, roomOuter, roomInner;
     std::string error;
+    using CsgClock = std::chrono::steady_clock;
+    double preparationMs = 0.0;
+    double booleanMs = 0.0;
+    double conversionMs = 0.0;
+    size_t inputPolygons = 0;
+    const auto preparationStart = CsgClock::now();
     if (roomTarget) {
         if (!makeRoomGeometrySolids(*target, glm::mat4(1.f), roomOuter, roomInner, error)) {
             message = "Target " + target->name + ": " + error;
@@ -461,6 +467,8 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     auto shellVolume = [](const csg::Solid& outer, const csg::Solid& inner) {
         return std::max(0.0, std::abs(csg::volume(outer)) - std::abs(csg::volume(inner)));
     };
+    preparationMs += std::chrono::duration<double, std::milli>(CsgClock::now() - preparationStart).count();
+    inputPolygons += roomTarget ? roomOuter.size() + roomInner.size() : result.size();
     double resultVolume = roomTarget ? shellVolume(roomOuter, roomInner) : std::abs(csg::volume(result));
     const double originalVolume = resultVolume;
     bool changed = false;
@@ -480,6 +488,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             glm::scale(glm::mat4(1.f), cutter->scale);
         const glm::mat4 cutterToTarget = inverseTarget * cutterModel;
         csg::Solid operand, operandOuter, operandInner;
+        const auto operandPreparationStart = CsgClock::now();
         if (cutter->room) {
             if (!makeRoomGeometrySolids(*cutter, cutterToTarget, operandOuter, operandInner, error)) {
                 message = "Operand " + cutter->name + ": " + error;
@@ -509,9 +518,12 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             }
         }
 
+        preparationMs += std::chrono::duration<double, std::milli>(CsgClock::now() - operandPreparationStart).count();
+        inputPolygons += operand.size();
         const double operandVolume = std::abs(csg::volume(operand));
         if (roomTarget) {
             csg::Solid nextOuter, nextInner;
+            const auto booleanStart = CsgClock::now();
             switch (operation) {
             case BooleanOperation::Difference: {
                 // A room is represented by an outer envelope O and an interior I;
@@ -540,6 +552,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
                 break;
             }
 
+            booleanMs += std::chrono::duration<double, std::milli>(CsgClock::now() - booleanStart).count();
             if (nextOuter.empty() || nextInner.empty()) {
                 message = "The operation would remove the room's usable interior; target was not changed.";
                 return false;
@@ -568,11 +581,13 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
             changed = true;
         } else {
             csg::Solid next;
+            const auto booleanStart = CsgClock::now();
             switch (operation) {
             case BooleanOperation::Difference: next = csg::subtract(result, operand); break;
             case BooleanOperation::Union: next = csg::unite(result, operand); break;
             case BooleanOperation::Intersection: next = csg::intersect(result, operand); break;
             }
+            booleanMs += std::chrono::duration<double, std::milli>(CsgClock::now() - booleanStart).count();
             if (next.empty()) {
                 message = operation == BooleanOperation::Intersection
                     ? "Intersection became empty at operand " + cutter->name + "; target was not changed."
@@ -614,6 +629,7 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         return false;
     }
 
+    const auto conversionStart = CsgClock::now();
     std::vector<float> outerGeometry, innerGeometry;
     std::array<int, 6> outerFirst{}, outerCount{}, innerFirst{}, innerCount{};
     if (roomTarget) {
@@ -626,6 +642,9 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
         message = error + " Target was not changed.";
         return false;
     }
+
+    conversionMs = std::chrono::duration<double, std::milli>(CsgClock::now() - conversionStart).count();
+    const size_t outputTriangles = (roomTarget ? outerGeometry.size() + innerGeometry.size() : outerGeometry.size()) / (3u * 8u);
 
     target->mesh = "custom";
     target->geometrySurface = groupCoplanarTriangleSurfaces(outerGeometry);
@@ -656,9 +675,14 @@ static bool applyBooleanSceneEntities(Scene& scene, int targetId,
     const char* operationName =
         operation == BooleanOperation::Difference ? "Difference" :
         operation == BooleanOperation::Union ? "Union" : "Intersection";
+    std::ostringstream profile;
+    profile << std::fixed << std::setprecision(1)
+        << " [CSG " << preparationMs << " ms prep / " << booleanMs
+        << " ms BSP / " << conversionMs << " ms mesh; "
+        << inputPolygons << " input polys -> " << outputTriangles << " output tris]";
     message = std::string(operationName) + " applied to " + target->name +
         (roomTarget ? " (room properties preserved)" : "") +
-        (deleteOperands ? "; operand objects deleted." : "; operand objects kept.");
+        (deleteOperands ? "; operand objects deleted." : "; operand objects kept.") + profile.str();
     return true;
 }
 
