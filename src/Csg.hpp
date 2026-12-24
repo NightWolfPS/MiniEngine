@@ -251,6 +251,83 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
         return id;
     };
 
+    // BSP output can contain T-junctions: one face may have a long edge
+    // while its neighbour represents the same boundary as several shorter
+    // edges. Coincident-vertex welding alone cannot make those edges adjacent.
+    // Collect every source vertex first, then conform triangle boundaries by
+    // inserting all welded vertices that lie on each edge.
+    for (const Poly& poly : solid)
+        for (const Vtx& vertex : poly.v)
+            getVertexId(vertex.p);
+
+    Solid conformed;
+    conformed.reserve(solid.size());
+    for (const Poly& poly : solid) {
+        if (poly.v.size() != 3) {
+            conformed.push_back(poly);
+            continue;
+        }
+
+        std::vector<Vtx> boundary;
+        boundary.reserve(12);
+        bool hasTJunction = false;
+        for (int edgeIndex = 0; edgeIndex < 3; ++edgeIndex) {
+            const Vtx& a = poly.v[(size_t)edgeIndex];
+            const Vtx& b = poly.v[(size_t)((edgeIndex + 1) % 3)];
+            const V3 ab = b.p - a.p;
+            const double length2 = glm::dot(ab, ab);
+            boundary.push_back(a);
+            if (length2 <= weldTolerance2) continue;
+
+            const double length = std::sqrt(length2);
+            const double parameterTolerance = weldTolerance / length;
+            std::vector<std::pair<double, Vtx>> points;
+            for (const V3& candidate : weldedPositions) {
+                const double t = glm::dot(candidate - a.p, ab) / length2;
+                if (t <= parameterTolerance || t >= 1.0 - parameterTolerance)
+                    continue;
+                const V3 projected = a.p + ab * t;
+                const V3 delta = candidate - projected;
+                if (glm::dot(delta, delta) > weldTolerance2 * 4.0)
+                    continue;
+                Vtx point = lerpV(a, b, t);
+                point.p = projected;
+                points.emplace_back(t, std::move(point));
+            }
+            if (!points.empty()) {
+                hasTJunction = true;
+                std::sort(points.begin(), points.end(),
+                    [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+                for (auto& point : points)
+                    boundary.push_back(std::move(point.second));
+            }
+        }
+
+        if (!hasTJunction || boundary.size() == 3) {
+            conformed.push_back(poly);
+            continue;
+        }
+
+        Vtx center;
+        for (const Vtx& vertex : poly.v) {
+            center.p += vertex.p / 3.0;
+            center.n += vertex.n / 3.0;
+            center.uv += vertex.uv / 3.0;
+        }
+        const double normalLength = glm::length(center.n);
+        if (normalLength > 1e-12) center.n /= normalLength;
+        else center.n = poly.pn;
+
+        for (size_t i = 0; i < boundary.size(); ++i) {
+            Poly triangle = poly;
+            triangle.v = { center, boundary[i], boundary[(i + 1) % boundary.size()] };
+            triangle.makePlane();
+            if (glm::length(triangle.pn) > 0.5 && std::isfinite(triangle.pw))
+                conformed.push_back(std::move(triangle));
+        }
+    }
+    solid.swap(conformed);
+
     std::map<EdgeKey, std::vector<EdgeUse>> edges;
     for (size_t face = 0; face < solid.size(); ++face) {
         Poly& poly = solid[face];
