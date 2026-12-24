@@ -1141,7 +1141,7 @@ int main(int argc, char** argv) {
     int myEnt = -1, sel = -1;
     std::unordered_set<int> selectedEntities;
     std::vector<Entity> entityClipboard;
-    bool createObjectsOpen = true, booleanWindowOpen = true;
+    bool createObjectsOpen = true, booleanWindowOpen = true, playerSettingsOpen = false;
     std::string menu, curGameScene, status; double statusUntil = 0;
     struct ConsoleEntry { double time = 0.0; std::string level, message; };
     std::vector<ConsoleEntry> consoleEntries;
@@ -1727,6 +1727,7 @@ int main(int argc, char** argv) {
                     ImGui::MenuItem("Console", nullptr, &consoleOpen);
                     ImGui::MenuItem("Create Objects", nullptr, &createObjectsOpen);
                     ImGui::MenuItem("Boolean Operations", nullptr, &booleanWindowOpen);
+                    ImGui::MenuItem("Player Settings", nullptr, &playerSettingsOpen);
                     ImGui::EndMenu();
                 }
                 ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
@@ -2016,7 +2017,8 @@ int main(int argc, char** argv) {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
                         ImGui::DragFloat("Range", &e->range, 0.2f, 0.5f, 200.f); ImGui::Checkbox("Cast shadows (2 nearest lamps)", &e->shadow);
                     } else if (e->type == "spawn") {
-                        ImGui::TextUnformatted("Player appears here (box = player size).\nPlayers use spawn points in turn.");
+                        ImGui::TextUnformatted("Player appears here. This spawner owns the player preset.");
+                        if (ImGui::Button("Edit Player Settings...")) playerSettingsOpen = true;
                     } else if (e->type == "trigger") {
                         ImGui::DragFloat3("Size", &e->scale.x, 0.05f);
                         strCombo("Action", e->action, {"next_level", "respawn", "lua"});
@@ -2031,6 +2033,56 @@ int main(int argc, char** argv) {
                     }
                 } else ImGui::TextUnformatted("Nothing selected");
                 ImGui::End();
+
+                if (playerSettingsOpen) {
+                    Entity* spawner = edit.get(sel);
+                    if (!spawner || spawner->type != "spawn") {
+                        ImGui::SetNextWindowPos(ImVec2(600, 80), ImGuiCond_FirstUseEver);
+                    }
+                    ImGui::SetNextWindowSize(ImVec2(390, 620), ImGuiCond_FirstUseEver);
+                    if (ImGui::Begin("Player Settings", &playerSettingsOpen)) {
+                        if (!spawner || spawner->type != "spawn") {
+                            ImGui::TextUnformatted("Select a Spawn object in Hierarchy to edit its player preset.");
+                        } else {
+                            ImGui::Text("Spawner: %s (ID %d)", spawner->name.c_str(), spawner->id);
+                            ImGui::Separator();
+                            strCombo("Player mesh", spawner->playerMesh, {"cube", "sphere", "cone", "torus", "none"});
+                            textField("Player script", spawner->playerScript);
+                            ImGui::DragFloat3("Player scale", &spawner->playerScale.x, 0.02f, 0.01f, 100.f);
+                            ImGui::ColorEdit3("Player color", &spawner->playerColor.x);
+                            ImGui::Separator(); ImGui::TextUnformatted("Physics");
+                            ImGui::Checkbox("Physics body", &spawner->playerBody);
+                            ImGui::SameLine(); ImGui::Checkbox("Dynamic", &spawner->playerDynamic);
+                            ImGui::Checkbox("Lock collider rotation", &spawner->playerLockrot);
+                            ImGui::DragFloat("Mass", &spawner->playerMass, 0.5f, 0.01f, 100000.f);
+                            ImGui::Separator(); ImGui::TextUnformatted("Movement");
+                            ImGui::DragFloat("Move speed", &spawner->playerSpeed, 0.1f, 0.f, 1000.f);
+                            ImGui::DragFloat("Jump force", &spawner->playerJump, 0.1f, 0.f, 1000.f);
+                            ImGui::Separator(); ImGui::TextUnformatted("Equipment slots (up to 9)");
+                            static int activePlayerSlot = 0;
+                            char slotLabel[32]; std::snprintf(slotLabel, sizeof(slotLabel), "Slot %d", activePlayerSlot + 1);
+                            if (ImGui::BeginCombo("Equipment slot", slotLabel)) {
+                                for (int i = 0; i < 9; ++i) {
+                                    char label[32]; std::snprintf(label, sizeof(label), "Slot %d%s", i + 1, spawner->playerSlots[i].enabled ? " (enabled)" : "");
+                                    if (ImGui::Selectable(label, activePlayerSlot == i)) activePlayerSlot = i;
+                                }
+                                ImGui::EndCombo();
+                            }
+                            PlayerSlot& slot = spawner->playerSlots[activePlayerSlot];
+                            ImGui::Checkbox("Enabled", &slot.enabled);
+                            strCombo("Category", slot.category, {"weapon", "item", "other"});
+                            textField("Object name", slot.name);
+                            strCombo("Object mesh", slot.mesh, {"cube", "sphere", "cone", "torus", "none"});
+                            textField("Object script", slot.script);
+                            ImGui::DragFloat3("Local position", &slot.pos.x, 0.01f);
+                            ImGui::DragFloat3("Local rotation", &slot.rot.x, 0.5f);
+                            ImGui::DragFloat3("Local scale", &slot.scale.x, 0.01f, 0.001f, 100.f);
+                            ImGui::ColorEdit3("Object color", &slot.color.x);
+                            ImGui::TextDisabled("Enabled slots are spawned as children of the player.");
+                        }
+                    }
+                    ImGui::End();
+                }
 
                 ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Scenes");
