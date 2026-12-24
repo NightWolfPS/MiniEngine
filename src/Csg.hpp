@@ -290,7 +290,7 @@ inline bool orientClosedSolid(Solid& solid, std::string& error) {
             if ((boundaryEdgeCount + nonManifoldEdgeCount) <= 4) {
                 const V3& a = weldedPositions[(size_t)edge.first];
                 const V3& b = weldedPositions[(size_t)edge.second];
-                topologyDetails << "\\n  edge [" << a.x << ", " << a.y << ", " << a.z
+                topologyDetails << "\n  edge [" << a.x << ", " << a.y << ", " << a.z
                     << "] -> [" << b.x << ", " << b.y << ", " << b.z << "]"
                     << ", length=" << glm::length(b - a)
                     << ", adjacent_faces=" << uses.size();
