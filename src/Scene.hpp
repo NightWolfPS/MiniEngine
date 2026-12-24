@@ -42,7 +42,7 @@ struct Entity {
     std::string playerMesh = "cube", playerScript = "scripts/player.lua";
     glm::vec3 playerScale{0.8f, 1.8f, 0.8f}, playerColor{0.2f, 0.4f, 0.9f};
     bool playerBody = true, playerDynamic = true, playerLockrot = true;
-    float playerMass = 80.f, playerSpeed = 7.f, playerJump = 9.f;
+    float playerMass = 5.f, playerSpeed = 7.f, playerJump = 9.f;
     std::array<PlayerSlot, 9> playerSlots{};
     bool shadow = true;                              // mesh: отбрасывает тень; light: лампа создаёт тени
     // Параметры формы (mesh = cube | sphere | cone | torus):
