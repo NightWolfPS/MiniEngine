@@ -3,14 +3,115 @@
 #include <map>
 #include <tuple>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 // Процедурные меши: cube(призма/цилиндр) / cone(пирамида/конус) / sphere / torus.
 // Геометрия строится в «единичном» пространстве (габарит ~ [-0.5, 0.5]) и масштабируется Scale объекта.
 // Для каждой формы материалы разбиты на слоты (0..5), см. slotsOf().
+// Groups triangles into connected coplanar polygon surfaces.
+// Triangles must use the standard 8-float vertex layout.
+inline std::vector<int> groupCoplanarTriangleSurfaces(const std::vector<float>& vertices) {
+    const size_t triangleCount = vertices.size() / 24;
+    std::vector<int> result(triangleCount, -1);
+    if (!triangleCount) return result;
+
+    // A surface is a geometric plane, not merely a pair of triangles sharing
+    // an identical edge. This also joins CSG triangulations, T-junctions and
+    // disconnected coplanar patches into one selectable/material surface.
+    using PlaneKey = std::tuple<int64_t, int64_t, int64_t, int64_t>;
+    constexpr double normalScale = 1000.0;
+    constexpr double distanceScale = 10000.0;
+    constexpr float planeTolerance = 1e-4f;
+    constexpr float normalDotTolerance = 0.9995f;
+
+    struct Plane {
+        glm::vec3 normal{0.f};
+        float distance = 0.f;
+        bool valid = false;
+    };
+    std::vector<Plane> planes(triangleCount);
+    std::map<PlaneKey, std::vector<size_t>> buckets;
+
+    auto keyFor = [&](const glm::vec3& n, float d) -> PlaneKey {
+        return {
+            (int64_t)std::llround(n.x * normalScale),
+            (int64_t)std::llround(n.y * normalScale),
+            (int64_t)std::llround(n.z * normalScale),
+            (int64_t)std::llround(d * distanceScale)
+        };
+    };
+
+    std::vector<size_t> parent(triangleCount);
+    for (size_t i = 0; i < triangleCount; ++i) parent[i] = i;
+    auto findRoot = [&](size_t x) {
+        size_t root = x;
+        while (parent[root] != root) root = parent[root];
+        while (parent[x] != x) {
+            size_t next = parent[x];
+            parent[x] = root;
+            x = next;
+        }
+        return root;
+    };
+
+    for (size_t tri = 0; tri < triangleCount; ++tri) {
+        const size_t i = tri * 24;
+        const glm::vec3 a(vertices[i], vertices[i + 1], vertices[i + 2]);
+        const glm::vec3 b(vertices[i + 8], vertices[i + 9], vertices[i + 10]);
+        const glm::vec3 c(vertices[i + 16], vertices[i + 17], vertices[i + 18]);
+        glm::vec3 n = glm::cross(b - a, c - a);
+        const float len = glm::length(n);
+        if (!std::isfinite(len) || len <= 1e-8f) continue;
+        n /= len;
+
+        // Canonicalize the normal so opposite triangle winding has one plane key.
+        if (n.x < -1e-7f || (std::abs(n.x) <= 1e-7f &&
+            (n.y < -1e-7f || (std::abs(n.y) <= 1e-7f && n.z < 0.f))))
+            n = -n;
+        const float d = glm::dot(n, a);
+        planes[tri] = {n, d, true};
+        const PlaneKey key = keyFor(n, d);
+
+        // Check adjacent quantization buckets too, avoiding splits exactly at
+        // a rounding boundary while keeping the grouping near O(n log n).
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dd = -1; dd <= 1; ++dd) {
+                        PlaneKey candidate{
+                            std::get<0>(key) + dx, std::get<1>(key) + dy,
+                            std::get<2>(key) + dz, std::get<3>(key) + dd
+                        };
+                        auto found = buckets.find(candidate);
+                        if (found == buckets.end()) continue;
+                        for (size_t other : found->second) {
+                            const Plane& p = planes[other];
+                            if (!p.valid || glm::dot(n, p.normal) < normalDotTolerance ||
+                                std::abs(d - p.distance) > planeTolerance) continue;
+                            size_t aRoot = findRoot(tri), bRoot = findRoot(other);
+                            if (aRoot != bRoot) parent[bRoot] = aRoot;
+                        }
+                    }
+        buckets[key].push_back(tri);
+    }
+
+    std::map<size_t, int> ids;
+    int nextId = 0;
+    for (size_t tri = 0; tri < triangleCount; ++tri) {
+        const size_t root = findRoot(tri);
+        auto inserted = ids.emplace(root, nextId);
+        if (inserted.second) ++nextId;
+        result[tri] = inserted.first->second;
+    }
+    return result;
+}
+
 struct MeshData {
     std::string key;
     std::vector<float> v;                     // вершины: pos(3) normal(3) uv(2); каждые 3 вершины = треугольник
     int first[6] = {0, 0, 0, 0, 0, 0}, count[6] = {0, 0, 0, 0, 0, 0};   // диапазон вершин каждого слота
+    std::vector<int> triangleSurface;           // surface id for each triangle, in vertex-array order
     glm::vec3 wU[6], wV[6];                   // размер грани в метрах = dot(abs(scale), wU/wV) (для "Tile per meter")
     std::vector<glm::vec3> hull;              // вершины для коллайдера
     float bound = 0.9f;                       // радиус описанной сферы (единичное пространство)
@@ -32,13 +133,34 @@ inline std::vector<std::pair<int, const char*>> slotsOf(const Entity& e) {
 namespace meshgen {
 struct Vtx { glm::vec3 p, n; glm::vec2 uv; };
 struct Builder {
-    std::vector<float> slot[6]; bool flat = true;
-    void tri(int sl, Vtx a, Vtx b, Vtx c, glm::vec3 outFrom = glm::vec3(0)) {
-        if (flat) {
-            glm::vec3 fn = glm::cross(b.p - a.p, c.p - a.p); float l = glm::length(fn);
-            if (l > 1e-9f) { fn /= l; if (glm::dot(fn, (a.p + b.p + c.p) / 3.f - outFrom) < 0) fn = -fn; a.n = b.n = c.n = fn; }
+    std::vector<float> slot[6];
+    std::vector<int> surface[6];
+    int nextSurface = 0;
+    bool flat = true;
+    void tri(int sl, Vtx a, Vtx b, Vtx c, glm::vec3 outFrom = glm::vec3(0), int surfaceId = -1) {
+        if (surfaceId < 0) surfaceId = nextSurface++;
+        else nextSurface = std::max(nextSurface, surfaceId + 1);
+
+        // Keep triangle winding consistent with the supplied interior/reference
+        // point. Normals alone are not enough: BSP CSG determines inside/outside
+        // from polygon winding. Several generated caps (cone/prism) previously
+        // had outward normals but inward vertex order.
+        glm::vec3 fn = glm::cross(b.p - a.p, c.p - a.p);
+        const glm::vec3 outward = (a.p + b.p + c.p) / 3.f - outFrom;
+        if (glm::dot(fn, outward) < 0.f) {
+            std::swap(b, c);
+            fn = -fn;
         }
-        for (Vtx* q : {&a, &b, &c}) slot[sl].insert(slot[sl].end(), {q->p.x, q->p.y, q->p.z, q->n.x, q->n.y, q->n.z, q->uv.x, q->uv.y});
+        if (flat) {
+            const float l = glm::length(fn);
+            if (l > 1e-9f) {
+                fn /= l;
+                a.n = b.n = c.n = fn;
+            }
+        }
+        for (Vtx* q : {&a, &b, &c})
+            slot[sl].insert(slot[sl].end(), {q->p.x, q->p.y, q->p.z, q->n.x, q->n.y, q->n.z, q->uv.x, q->uv.y});
+        surface[sl].push_back(surfaceId);
     }
 };
 }
@@ -47,6 +169,38 @@ inline MeshData buildMesh(const Entity& e) {
     using namespace meshgen;
     MeshData m; Builder B; B.flat = !e.smooth;
     const float PI = 3.14159265358979f;
+    if (e.mesh == "custom" && !e.geometry.empty()) {
+        for (int i = 0; i < 6; ++i) {
+            m.wU[i] = glm::vec3(1, 0, 0);
+            m.wV[i] = glm::vec3(0, 1, 0);
+        }
+        m.v = e.geometry;
+        for (int i = 0; i < 6; ++i) {
+            m.first[i] = e.geometryFirst[i];
+            m.count[i] = e.geometryCount[i];
+        }
+        const size_t triangleCount = m.v.size() / 24;
+        m.triangleSurface.resize(triangleCount);
+        if (!e.geometrySurface.empty()) {
+            for (size_t tri = 0; tri < triangleCount; ++tri)
+                m.triangleSurface[tri] = tri < e.geometrySurface.size() ? e.geometrySurface[tri] : static_cast<int>(tri);
+        } else {
+            // Always derive geometric plane IDs, including old scenes that still
+            // contain legacy per-triangle material entries.
+            m.triangleSurface = groupCoplanarTriangleSurfaces(m.v);
+        }
+        std::map<std::tuple<int, int, int>, int> seen;
+        m.bound = 0.f;
+        for (size_t i = 0; i + 7 < m.v.size(); i += 8) {
+            glm::vec3 p(m.v[i], m.v[i + 1], m.v[i + 2]);
+            m.bound = std::max(m.bound, glm::length(p));
+            auto key = std::make_tuple((int)std::lround(p.x * 100000),
+                                       (int)std::lround(p.y * 100000),
+                                       (int)std::lround(p.z * 100000));
+            if (seen.emplace(key, 1).second) m.hull.push_back(p);
+        }
+        return m;
+    }
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
     for (int i = 0; i < 6; i++) { m.wU[i] = glm::vec3(1, 0, 0); m.wV[i] = glm::vec3(0, 1, 0); }
 
@@ -83,9 +237,9 @@ inline MeshData buildMesh(const Entity& e) {
         auto Nrm = [&](float ph) { return glm::normalize(glm::vec3(std::sin(ph), rc, std::cos(ph))); };
         for (int f = 0; f < N; f++) {
             float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
-            if (e.smooth) B.tri(0, Vtx{apex, Nrm(pc), {(f + 0.5f) / N, 0}}, Vtx{Pb(a), Nrm(a), {f / (float)N, 1}}, Vtx{Pb(b), Nrm(b), {(f + 1) / (float)N, 1}});
-            else B.tri(0, Vtx{apex, {}, {0.5f, 0}}, Vtx{Pb(a), {}, {0, 1}}, Vtx{Pb(b), {}, {1, 1}});
-            B.tri(3, Vtx{glm::vec3(0, -0.5f, 0), {0, -1, 0}, {0.5f, 0.5f}}, Vtx{Pb(a), {0, -1, 0}, {Pb(a).x + 0.5f, 0.5f - Pb(a).z}}, Vtx{Pb(b), {0, -1, 0}, {Pb(b).x + 0.5f, 0.5f - Pb(b).z}});
+            if (e.smooth) B.tri(0, Vtx{apex, Nrm(pc), {(f + 0.5f) / N, 0}}, Vtx{Pb(a), Nrm(a), {f / (float)N, 1}}, Vtx{Pb(b), Nrm(b), {(f + 1) / (float)N, 1}}, glm::vec3(0), f);
+            else B.tri(0, Vtx{apex, {}, {0.5f, 0}}, Vtx{Pb(a), {}, {0, 1}}, Vtx{Pb(b), {}, {1, 1}}, glm::vec3(0), f);
+            B.tri(3, Vtx{glm::vec3(0, -0.5f, 0), {0, -1, 0}, {0.5f, 0.5f}}, Vtx{Pb(a), {0, -1, 0}, {Pb(a).x + 0.5f, 0.5f - Pb(a).z}}, Vtx{Pb(b), {0, -1, 0}, {Pb(b).x + 0.5f, 0.5f - Pb(b).z}}, glm::vec3(0), N);
         }
         m.hull.push_back(apex); for (int f = 0; f < N; f++) m.hull.push_back(Pb(2 * PI * f / N - PI / N));
         float kk = e.smooth ? N * k : k; m.wU[0] = glm::vec3(kk, 0, kk); m.wU[3] = glm::vec3(1, 0, 0); m.wV[3] = glm::vec3(0, 0, 1);
@@ -98,9 +252,9 @@ inline MeshData buildMesh(const Entity& e) {
             float pc = 2 * PI * f / N, a = 2 * PI * (f % N) / N - PI / N, b = 2 * PI * ((f + 1) % N) / N - PI / N;
             float ua = e.smooth ? f / (float)N : 0.f, ub = e.smooth ? (f + 1) / (float)N : 1.f;
             Vtx at{P(a, .5f), Nrm(a), {ua, 0}}, bt{P(b, .5f), Nrm(b), {ub, 0}}, bb{P(b, -.5f), Nrm(b), {ub, 1}}, ab{P(a, -.5f), Nrm(a), {ua, 1}};
-            B.tri(0, at, bt, bb); B.tri(0, at, bb, ab);
-            B.tri(2, Vtx{glm::vec3(0, .5f, 0), {0, 1, 0}, {.5f, .5f}}, Vtx{at.p, {0, 1, 0}, {at.p.x + .5f, at.p.z + .5f}}, Vtx{bt.p, {0, 1, 0}, {bt.p.x + .5f, bt.p.z + .5f}});
-            B.tri(3, Vtx{glm::vec3(0, -.5f, 0), {0, -1, 0}, {.5f, .5f}}, Vtx{ab.p, {0, -1, 0}, {ab.p.x + .5f, .5f - ab.p.z}}, Vtx{bb.p, {0, -1, 0}, {bb.p.x + .5f, .5f - bb.p.z}});
+            B.tri(0, at, bt, bb, glm::vec3(0), f); B.tri(0, at, bb, ab, glm::vec3(0), f);
+            B.tri(2, Vtx{glm::vec3(0, .5f, 0), {0, 1, 0}, {.5f, .5f}}, Vtx{at.p, {0, 1, 0}, {at.p.x + .5f, at.p.z + .5f}}, Vtx{bt.p, {0, 1, 0}, {bt.p.x + .5f, bt.p.z + .5f}}, glm::vec3(0), N);
+            B.tri(3, Vtx{glm::vec3(0, -.5f, 0), {0, -1, 0}, {.5f, .5f}}, Vtx{ab.p, {0, -1, 0}, {ab.p.x + .5f, .5f - ab.p.z}}, Vtx{bb.p, {0, -1, 0}, {bb.p.x + .5f, .5f - bb.p.z}}, glm::vec3(0), N + 1);
             m.hull.push_back(at.p); m.hull.push_back(ab.p);
         }
         float kk = e.smooth ? N * k : k; m.wU[0] = glm::vec3(kk, 0, kk);
@@ -115,13 +269,21 @@ inline MeshData buildMesh(const Entity& e) {
             glm::vec3 U = std::abs(n.y) > 0.5f ? glm::vec3(0, 0, n.y > 0 ? -1.f : 1.f) : glm::vec3(0, 1, 0);
             glm::vec3 R = glm::cross(U, n); m.wU[f] = glm::abs(R); m.wV[f] = glm::abs(U);
             glm::vec3 c[4] = {n*.5f - R*.5f - U*.5f, n*.5f + R*.5f - U*.5f, n*.5f + R*.5f + U*.5f, n*.5f - R*.5f + U*.5f};
-            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[1], n, uv[1]}, Vtx{c[2], n, uv[2]});
-            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[2], n, uv[2]}, Vtx{c[3], n, uv[3]});
+            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[1], n, uv[1]}, Vtx{c[2], n, uv[2]}, glm::vec3(0), f);
+            B.tri(f, Vtx{c[0], n, uv[0]}, Vtx{c[2], n, uv[2]}, Vtx{c[3], n, uv[3]}, glm::vec3(0), f);
         }
         for (int x = -1; x <= 1; x += 2) for (int y = -1; y <= 1; y += 2) for (int z = -1; z <= 1; z += 2) m.hull.push_back(glm::vec3(x, y, z) * 0.5f);
     }
     // склеиваем слоты в один массив
-    for (int i = 0; i < 6; i++) { m.first[i] = (int)m.v.size() / 8; m.count[i] = (int)B.slot[i].size() / 8; m.v.insert(m.v.end(), B.slot[i].begin(), B.slot[i].end()); }
+    for (int i = 0; i < 6; i++) {
+        m.first[i] = (int)m.v.size() / 8; m.count[i] = (int)B.slot[i].size() / 8;
+        m.v.insert(m.v.end(), B.slot[i].begin(), B.slot[i].end());
+        m.triangleSurface.insert(m.triangleSurface.end(), B.surface[i].begin(), B.surface[i].end());
+    }
+    // Re-group the final, slot-concatenated geometry as a whole. Builder IDs
+    // are useful while generating primitives, but the final surface identity
+    // must be determined by the actual planes, including across split quads.
+    m.triangleSurface = groupCoplanarTriangleSurfaces(m.v);
     float bd = 0.f; for (size_t i = 0; i + 2 < m.v.size(); i += 8) bd = std::max(bd, glm::length(glm::vec3(m.v[i], m.v[i + 1], m.v[i + 2])));
     m.bound = bd;
     if (m.hull.empty()) {   // уникальные вершины меша (для выпуклой оболочки коллайдера)
@@ -138,7 +300,25 @@ inline MeshData buildMesh(const Entity& e) {
 inline const MeshData& getMesh(const Entity& e) {
     static std::map<std::string, MeshData> cache;
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
-    char key[160]; std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f", e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+    char key[160];
+    if (e.mesh == "custom" && !e.geometry.empty()) {
+        uint64_t hash = 1469598103934665603ull;
+        for (float value : e.geometry) {
+            uint32_t bits = 0; std::memcpy(&bits, &value, sizeof(bits));
+            hash ^= bits; hash *= 1099511628211ull;
+        }
+        for (int i = 0; i < 6; ++i) {
+            hash ^= static_cast<uint32_t>(e.geometryFirst[i]); hash *= 1099511628211ull;
+            hash ^= static_cast<uint32_t>(e.geometryCount[i]); hash *= 1099511628211ull;
+        }
+        for (int surface : e.geometrySurface) {
+            hash ^= static_cast<uint32_t>(surface); hash *= 1099511628211ull;
+        }
+        std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
+    } else {
+        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f",
+                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+    }
     auto it = cache.find(key);
     if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
     return it->second;

@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <algorithm>
 #include <glm/gtc/matrix_transform.hpp>
 #include <unordered_map>
 #include <unordered_set>
@@ -7,6 +8,7 @@
 #include <vector>
 #include <fstream>
 #include <sstream>
+#include <iomanip>
 #include <cstdio>
 #include <cmath>
 #include "Vfs.hpp"
@@ -15,7 +17,7 @@
 
 // Слой материала на грани: текстура (пусто = сплошной цвет tint), тайлинг, смещение, прозрачность, режим смешивания.
 // mode: 0 = mix (обычное наложение), 1 = multiply (умножение), 2 = add (сложение). world = тайлинг "на метр" вместо "на грань".
-struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; };
+struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; float rotation = 0.f; };
 using Faces = std::array<std::vector<Layer>, 6>;   // грани: +X, -X, +Y(верх), -Y(низ), +Z, -Z; слои снизу вверх
 
 struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
@@ -39,6 +41,18 @@ struct Entity {
     bool room = false, stitch = true; float wall = 0.3f; glm::vec3 innerColor{0.85f, 0.85f, 0.8f};   // smooth = сглаженные нормали
     Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf); у комнаты — наружная поверхность
     Faces innerFaces;                                // материалы внутренней поверхности комнаты
+    std::vector<std::vector<Layer>> surfaceFaces;     // индивидуальные материалы полигональных поверхностей меша
+    // Geometry produced by Boolean operations; vertex layout: pos(3), normal(3), uv(2).
+    std::vector<float> geometry;
+    std::vector<int> geometrySurface;                 // surface id per triangle for custom geometry
+    std::array<int, 6> geometryFirst{0, 0, 0, 0, 0, 0};
+    std::array<int, 6> geometryCount{0, 0, 0, 0, 0, 0};
+    // Boolean-edited rooms keep their outer shell in geometry and their cavity separately.
+    bool roomBooleanGeometry = false;
+    std::vector<float> roomInnerGeometry;
+    std::vector<int> roomInnerGeometrySurface;
+    std::array<int, 6> roomInnerGeometryFirst{0, 0, 0, 0, 0, 0};
+    std::array<int, 6> roomInnerGeometryCount{0, 0, 0, 0, 0, 0};
     bool grounded = false;                           // не сохраняется
 };
 
@@ -71,6 +85,7 @@ struct Scene {
 
     Entity& add(const std::string& n) { Entity e; e.id = next++; e.name = n; return ents[e.id] = e; }
     Entity* get(int id) { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
+    const Entity* get(int id) const { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
     // Удаление поддерева без рекурсии: повреждённые циклические связи не приводят к stack overflow.
     void remove(int id) {
         if (!get(id)) return;
@@ -150,6 +165,39 @@ struct Scene {
         return result;
     }
 
+    // Быстрый путь для типичных неглубоких иерархий: цепочка хранится
+    // в стеке, поэтому вычисление мировой матрицы не выделяет память.
+    // Для глубокой иерархии используется исходный безопасный алгоритм.
+    glm::mat4 worldNoAlloc(const Entity& e) {
+        std::array<const Entity*, 64> chain{};
+        size_t count = 0;
+        const Entity* current = &e;
+        bool overflow = false;
+        while (current) {
+            bool seen = false;
+            for (size_t i = 0; i < count; ++i) {
+                if (chain[i]->id == current->id) { seen = true; break; }
+            }
+            if (seen) break;
+            if (count == chain.size()) { overflow = true; break; }
+            chain[count++] = current;
+            if (current->parent < 0) break;
+            current = get(current->parent);
+        }
+        if (overflow) return world(e);
+
+        glm::mat4 result(1.f);
+        while (count) {
+            const Entity& part = *chain[--count];
+            glm::mat4 local = glm::translate(glm::mat4(1.f), part.pos);
+            local = glm::rotate(local, glm::radians(part.rot.y), {0, 1, 0});
+            local = glm::rotate(local, glm::radians(part.rot.x), {1, 0, 0});
+            local = glm::rotate(local, glm::radians(part.rot.z), {0, 0, 1});
+            result *= local;
+        }
+        return result;
+    }
+
     static std::string enc(const std::string& s) {      // безопасная запись путей (пробелы и спецсимволы -> %XX)
         if (s.empty()) return "-";
         std::string r; char b[8];
@@ -169,7 +217,7 @@ struct Scene {
         std::string r;
         for (size_t i = 0; i < L.size(); i++) {
             auto& l = L[i]; char b[256];
-            std::snprintf(b, sizeof b, "|%g,%g,%g|%g,%g|%g,%g|%g|%d|%d", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world);
+            std::snprintf(b, sizeof b, "|%.9g,%.9g,%.9g|%.9g,%.9g|%.9g,%.9g|%.9g|%d|%d|%.9g", l.tint.x, l.tint.y, l.tint.z, l.scale.x, l.scale.y, l.offset.x, l.offset.y, l.opacity, l.mode, (int)l.world, l.rotation);
             if (i) r += ';'; r += enc(l.tex) + b;
         }
         return r;
@@ -180,29 +228,90 @@ struct Scene {
             auto p = split(ls, '|'); if (p.size() < 7) continue;
             Layer l; l.tex = dec(p[0]); l.tint = v3(p[1]);
             std::sscanf(p[2].c_str(), "%f,%f", &l.scale.x, &l.scale.y); std::sscanf(p[3].c_str(), "%f,%f", &l.offset.x, &l.offset.y);
-            l.opacity = std::stof(p[4]); l.mode = std::stoi(p[5]); l.world = p[6] == "1"; out.push_back(l);
+            l.opacity = std::stof(p[4]); l.mode = std::stoi(p[5]); l.world = p[6] == "1"; if (p.size() > 7) l.rotation = std::stof(p[7]); out.push_back(l);
         }
         return out;
     }
 
     static std::string tok(std::string s) { if (s.empty()) return "-"; for (auto& c : s) if (c == ' ') c = '_'; return s; }
     static std::string untok(const std::string& s) { return s == "-" ? "" : s; }
-    static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%g,%g,%g", v.x, v.y, v.z); return b; }
+    static std::string s3(glm::vec3 v) { char b[96]; std::snprintf(b, sizeof b, "%.9g,%.9g,%.9g", v.x, v.y, v.z); return b; }
     static glm::vec3 v3(const std::string& s) { glm::vec3 r(0); std::sscanf(s.c_str(), "%f,%f,%f", &r.x, &r.y, &r.z); return r; }
 
-    void save(const std::string& path) {
-        std::ofstream f(path);
+    std::string serialize() const {
+        std::ostringstream f;
+        f << std::setprecision(9);
         f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\n";
-        for (auto& [k, e] : ents) {
+        std::vector<int> ids; ids.reserve(ents.size());
+        for (const auto& item : ents) ids.push_back(item.first);
+        std::sort(ids.begin(), ids.end());
+        for (int k : ids) {
+            const Entity& e = ents.at(k);
             f << "e id=" << e.id << " parent=" << e.parent << " owner=" << e.owner << " name=" << tok(e.name) << " type=" << tok(e.type)
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
-              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
+              << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " rgeom=" << (int)e.roomBooleanGeometry << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
               << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
+            for (size_t surface = 0; surface < e.surfaceFaces.size(); ++surface)
+                if (!e.surfaceFaces[surface].empty())
+                    f << "sf id=" << e.id << " index=" << surface << " layers=" << layersStr(e.surfaceFaces[surface]) << "\n";
+            if (!e.geometry.empty()) {
+                f << "g id=" << e.id << " slots=";
+                for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.geometryFirst[i] << "," << e.geometryCount[i]; }
+                f << "\n";
+                if (!e.geometrySurface.empty()) {
+                    constexpr size_t SURFACE_CHUNK = 192;
+                    for (size_t offset = 0; offset < e.geometrySurface.size(); offset += SURFACE_CHUNK) {
+                        const size_t end = std::min(e.geometrySurface.size(), offset + SURFACE_CHUNK);
+                        f << "gs id=" << e.id << " offset=" << offset << " data=";
+                        for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.geometrySurface[i]; }
+                        f << "\n";
+                    }
+                }
+                constexpr size_t CHUNK = 192;
+                for (size_t offset = 0; offset < e.geometry.size(); offset += CHUNK) {
+                    const size_t end = std::min(e.geometry.size(), offset + CHUNK);
+                    f << "g id=" << e.id << " offset=" << offset << " data=";
+                    for (size_t i = offset; i < end; ++i) {
+                        if (i != offset) f << ",";
+                        char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.geometry[i]); f << number;
+                    }
+                    f << "\n";
+                }
+            }
+            if (e.roomBooleanGeometry) {
+                f << "rg id=" << e.id << " slots=";
+                for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.roomInnerGeometryFirst[i] << "," << e.roomInnerGeometryCount[i]; }
+                f << "\n";
+                if (!e.roomInnerGeometrySurface.empty()) {
+                    constexpr size_t SURFACE_CHUNK = 192;
+                    for (size_t offset = 0; offset < e.roomInnerGeometrySurface.size(); offset += SURFACE_CHUNK) {
+                        const size_t end = std::min(e.roomInnerGeometrySurface.size(), offset + SURFACE_CHUNK);
+                        f << "rgs id=" << e.id << " offset=" << offset << " data=";
+                        for (size_t i = offset; i < end; ++i) { if (i != offset) f << ","; f << e.roomInnerGeometrySurface[i]; }
+                        f << "\n";
+                    }
+                }
+                constexpr size_t CHUNK = 192;
+                for (size_t offset = 0; offset < e.roomInnerGeometry.size(); offset += CHUNK) {
+                    const size_t end = std::min(e.roomInnerGeometry.size(), offset + CHUNK);
+                    f << "rg id=" << e.id << " offset=" << offset << " data=";
+                    for (size_t i = offset; i < end; ++i) {
+                        if (i != offset) f << ",";
+                        char number[32]; std::snprintf(number, sizeof(number), "%.9g", e.roomInnerGeometry[i]); f << number;
+                    }
+                    f << "\n";
+                }
+            }
         }
+        return f.str();
+    }
+    void save(const std::string& path) const {
+        std::ofstream f(path);
+        f << serialize();
     }
     bool load(const std::string& path) {
         std::string data; if (!vfs::read(path, data)) return false;   // с диска или из архива внутри exe
@@ -227,13 +336,115 @@ struct Scene {
                     else if (k == "script") e.script = untok(v); else if (k == "action") e.action = untok(v); else if (k == "target") e.target = untok(v);
                     else if (k == "pos") e.pos = v3(v); else if (k == "rot") e.rot = v3(v); else if (k == "scale") e.scale = v3(v); else if (k == "color") e.color = v3(v);
                     else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1";
-                    else if (k == "room") e.room = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
+                    else if (k == "room") e.room = v == "1"; else if (k == "rgeom") e.roomBooleanGeometry = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
                     else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
                     else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d", &e.sides, &e.rings, &e.inner, &sm); e.smooth = sm != 0; }
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
                 ents[e.id] = e; if (e.id >= next) next = e.id + 1;
+            }
+            else if (t == "sf") {
+                int id = -1; size_t index = 0; std::string layers, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "index") index = static_cast<size_t>(std::stoull(v));
+                    else if (k == "layers") layers = v;
+                }
+                Entity* e = get(id);
+                if (e && index < 1000000u && !layers.empty()) {
+                    if (e->surfaceFaces.size() <= index) e->surfaceFaces.resize(index + 1);
+                    e->surfaceFaces[index] = parseLayers(layers);
+                }
+            }
+            else if (t == "gs") {
+                int id = -1; size_t offset = 0; std::string values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id);
+                if (e && !values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() <= 10000000u) {
+                        if (e->geometrySurface.size() < offset + parts.size()) e->geometrySurface.resize(offset + parts.size());
+                        for (size_t i = 0; i < parts.size(); ++i) e->geometrySurface[offset + i] = std::stoi(parts[i]);
+                    }
+                }
+            }
+            else if (t == "rgs") {
+                int id = -1; size_t offset = 0; std::string values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id);
+                if (e && !values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() <= 10000000u) {
+                        if (e->roomInnerGeometrySurface.size() < offset + parts.size()) e->roomInnerGeometrySurface.resize(offset + parts.size());
+                        for (size_t i = 0; i < parts.size(); ++i) e->roomInnerGeometrySurface[offset + i] = std::stoi(parts[i]);
+                    }
+                }
+            }
+            else if (t == "rg") {
+                int id = -1; size_t offset = 0; std::string slots, values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = static_cast<size_t>(std::stoull(v));
+                    else if (k == "slots") slots = v;
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id); if (!e) continue;
+                e->roomBooleanGeometry = true;
+                if (!slots.empty()) {
+                    auto parts = split(slots, ',');
+                    if (parts.size() == 12) for (int i = 0; i < 6; ++i) {
+                        e->roomInnerGeometryFirst[i] = std::stoi(parts[i * 2]);
+                        e->roomInnerGeometryCount[i] = std::stoi(parts[i * 2 + 1]);
+                    }
+                }
+                if (!values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() > 10000000u) continue;
+                    if (e->roomInnerGeometry.size() < offset + parts.size()) e->roomInnerGeometry.resize(offset + parts.size());
+                    for (size_t i = 0; i < parts.size(); ++i) e->roomInnerGeometry[offset + i] = std::stof(parts[i]);
+                }
+            }
+            else if (t == "g") {
+                int id = -1; size_t offset = 0; std::string slots, values, w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "offset") offset = (size_t)std::stoull(v);
+                    else if (k == "slots") slots = v;
+                    else if (k == "data") values = v;
+                }
+                Entity* e = get(id); if (!e) continue;
+                if (!slots.empty()) {
+                    auto parts = split(slots, ',');
+                    if (parts.size() == 12) for (int i = 0; i < 6; ++i) {
+                        e->geometryFirst[i] = std::stoi(parts[i * 2]);
+                        e->geometryCount[i] = std::stoi(parts[i * 2 + 1]);
+                    }
+                }
+                if (!values.empty()) {
+                    auto parts = split(values, ',');
+                    if (offset + parts.size() > 10000000u) continue;
+                    if (e->geometry.size() < offset + parts.size()) e->geometry.resize(offset + parts.size());
+                    for (size_t i = 0; i < parts.size(); ++i) e->geometry[offset + i] = std::stof(parts[i]);
+                }
             }
             else if (t == "entity") {   // старый формат (v1) — чтобы не потерять прежние сцены
                 Entity e; std::string n, m, sc;
