@@ -278,6 +278,7 @@ LF(l_configure_player) {
         defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
         item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
         item.script = slot.script; item.owner = owner;
+        if (slot.category == "weapon") item.shadow = false;
         const int parentId = slot.category == "weapon" ? weaponAnchorId : playerId;
         if (!S->scene.setParent(item.id, parentId))
             S->scene.remove(item.id);
