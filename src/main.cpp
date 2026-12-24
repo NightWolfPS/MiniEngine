@@ -1366,7 +1366,8 @@ int main(int argc, char** argv) {
             clone.id = remap.at(source.id);
             auto parent = remap.find(source.parent);
             clone.parent = parent == remap.end() ? -1 : parent->second;
-            clone.pos += glm::vec3(1.f, 0.f, 0.f);
+            // Offset only copied roots; children keep their local transforms.
+            if (parent == remap.end()) clone.pos += glm::vec3(1.f, 0.f, 0.f);
             edit.ents[clone.id] = std::move(clone);
             selectedEntities.insert(remap.at(source.id));
         }
