@@ -241,7 +241,7 @@ void main(){
             auto drawCasters = [&](const glm::mat4& vpm, const glm::vec3* lightPos, float lightRange) {
                 glUniformMatrix4fv(uniform(depthProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vpm));
                 for (auto& [k, e] : s.ents) {
-                    if (e.type != "mesh" || e.mesh == "none" || !e.shadow || e.room || e.cameraSpace) continue;
+                    if (e.type != "mesh" || e.mesh == "none" || !e.shadow || e.room || e.cameraSpace || (skipId >= 0 && e.parent == skipId && e.name == "PlayerModel")) continue;
                     const MeshData& md = getMesh(e); glm::mat4 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
                     if (lightPos) {   // у лампы: пропускаем объекты вне её радиуса
                         float rad = md.bound * std::max(e.scale.x, std::max(e.scale.y, e.scale.z));
@@ -321,7 +321,7 @@ void main(){
         };
 
         for (auto& [k, e] : s.ents) {
-            if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room) continue;
+            if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room || (skipId >= 0 && e.parent == skipId && e.name == "PlayerModel")) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
             glm::mat4 m;
             if (e.cameraSpace) {
