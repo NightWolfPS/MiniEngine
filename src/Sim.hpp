@@ -264,6 +264,7 @@ LF(l_configure_player) {
     Entity& weaponAnchor = S->scene.add("WeaponAnchor");
     weaponAnchor.mesh = "none"; weaponAnchor.owner = owner;
     S->scene.setParent(weaponAnchor.id, cameraId);
+    const int weaponAnchorId = weaponAnchor.id;
 
     // Store rig handles only on the root; they are runtime-only and are rebuilt on join.
     if (Entity* root = S->scene.get(playerId)) {
@@ -277,7 +278,7 @@ LF(l_configure_player) {
         defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
         item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
         item.script = slot.script; item.owner = owner;
-        const int parentId = slot.category == "weapon" ? weaponAnchor.id : playerId;
+        const int parentId = slot.category == "weapon" ? weaponAnchorId : playerId;
         if (!S->scene.setParent(item.id, parentId))
             S->scene.remove(item.id);
     }
