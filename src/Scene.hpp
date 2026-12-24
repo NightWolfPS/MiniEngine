@@ -85,6 +85,7 @@ struct Scene {
 
     Entity& add(const std::string& n) { Entity e; e.id = next++; e.name = n; return ents[e.id] = e; }
     Entity* get(int id) { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
+    const Entity* get(int id) const { auto it = ents.find(id); return it == ents.end() ? nullptr : &it->second; }
     // Удаление поддерева без рекурсии: повреждённые циклические связи не приводят к stack overflow.
     void remove(int id) {
         if (!get(id)) return;
