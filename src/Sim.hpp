@@ -222,7 +222,9 @@ LF(l_configure_player) {
     const int spawnId = (int)luaL_checkinteger(L, 2);
     const int owner = (int)luaL_checkinteger(L, 3);
     const Entity* spawner = S->scene.get(spawnId);
-    if (!player || !spawner || spawner->type != "spawn") return 0;
+    if (!player) return 0;
+    Entity fallback;
+    if (!spawner || spawner->type != "spawn") spawner = &fallback;
 
     player->mesh = spawner->playerMesh;
     defaultShape(*player, player->mesh);
