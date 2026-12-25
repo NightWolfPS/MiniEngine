@@ -101,7 +101,7 @@ uniform sampler2D uDisplacementMap; uniform float uHasDisplacementMap; uniform f
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 out vec3 vN; out vec3 vP; out vec2 vUV;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p= uSurfaceUVScale*0.5 + r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
-void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*((h-0.5)*2.0*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
+void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*(h*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
         const char* fs = R"(#version 330 core
 in vec3 vN; in vec3 vP; in vec2 vUV; out vec4 o;
 uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
@@ -140,8 +140,8 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 }
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
-uniform sampler2D uNormalMap; uniform sampler2D uRoughnessMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
-uniform float uHasNormalMap; uniform float uHasRoughnessMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap;
+uniform sampler2D uNormalMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
+uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
 uniform int uNLay; uniform vec3 uLTint[4]; uniform vec2 uLScale[4]; uniform vec2 uLOff[4];
@@ -180,7 +180,7 @@ void main(){
       N = normalize(mat3(T, B, N)*mapped);
     }
   }
-  float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, surfaceUV).r, 0.04, 1.0) : 0.65;
+  float roughness = clamp(uRoughness, 0.04, 1.0);
   float specPower = mix(128.0, 4.0, roughness*roughness);
   float specStrength = mix(0.45, 0.015, roughness);
   float specularMask = uHasSpecularMap > 0.5 ? texture(uSpecularMap, surfaceUV).r : 1.0;
@@ -332,20 +332,18 @@ void main(){
         // Карты поверхности: 9 normal, 10 roughness, 11 displacement, 12 specular, 13 ambient.
         auto setSurfaceMaps = [&](const SurfaceProperties* properties) {
             const GLuint normal = properties && !properties->normalMap.empty() ? texture(properties->normalMap) : 0;
-            const GLuint roughness = properties && !properties->roughnessMap.empty() ? texture(properties->roughnessMap) : 0;
             const GLuint displacement = properties && !properties->displacementMap.empty() ? texture(properties->displacementMap) : 0;
             const GLuint specular = properties && !properties->specularMap.empty() ? texture(properties->specularMap) : 0;
             const GLuint ambient = properties && !properties->ambientMap.empty() ? texture(properties->ambientMap) : 0;
             glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, normal);
-            glActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D, roughness);
             glActiveTexture(GL_TEXTURE11); glBindTexture(GL_TEXTURE_2D, displacement);
             glActiveTexture(GL_TEXTURE12); glBindTexture(GL_TEXTURE_2D, specular);
             glActiveTexture(GL_TEXTURE13); glBindTexture(GL_TEXTURE_2D, ambient);
             glActiveTexture(GL_TEXTURE0);
-            glUniform1i(U("uNormalMap"), 9); glUniform1i(U("uRoughnessMap"), 10);
+            glUniform1i(U("uNormalMap"), 9);
             glUniform1i(U("uDisplacementMap"), 11); glUniform1i(U("uSpecularMap"), 12); glUniform1i(U("uAmbientMap"), 13);
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
-            glUniform1f(U("uHasRoughnessMap"), roughness ? 1.f : 0.f);
+            glUniform1f(U("uRoughness"), properties ? properties->roughness : 0.65f);
             glUniform1f(U("uHasDisplacementMap"), displacement ? 1.f : 0.f);
             glUniform1f(U("uHasSpecularMap"), specular ? 1.f : 0.f);
             glUniform1f(U("uHasAmbientMap"), ambient ? 1.f : 0.f);
@@ -401,7 +399,7 @@ void main(){
             const bool hasSurfacePbrProperties = !e.surfaceProperties.empty() &&
                 std::any_of(e.surfaceProperties.begin(), e.surfaceProperties.end(), [](const SurfaceProperties& properties) {
                     return properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
-                        !properties.normalMap.empty() || !properties.roughnessMap.empty() ||
+                        !properties.normalMap.empty() || !properties.roughnessMap.empty() || std::abs(properties.roughness - 0.65f) > 1e-6f ||
                         !properties.displacementMap.empty() || !properties.specularMap.empty() ||
                         !properties.ambientMap.empty();
                 });
