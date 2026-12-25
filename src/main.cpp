@@ -2037,7 +2037,7 @@ int main(int argc, char** argv) {
                             ImGui::BeginGroup();
                             const bool textureEdited = texCombo("Texture", l.tex, texFiles);
                             if (textureEdited) applySurfaceTextureEdit(i, l.tex);
-                            const bool tintEdited = ImGui::ColorEdit3("Tint", &l.tint.x);
+                            ImGui::ColorEdit3("Tint", &l.tint.x);
                             
                             ImGui::EndGroup();
                             ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f);
