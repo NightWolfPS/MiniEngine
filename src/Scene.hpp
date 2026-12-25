@@ -321,7 +321,7 @@ struct Scene {
                     f << "sp id=" << e.id << " index=" << surface
                       << " type=" << enc(properties.type) << " friction=" << properties.friction
                       << " normal=" << enc(properties.normalMap)
-                      << " roughness=" << enc(properties.roughnessMap) << "\\n";
+                      << " roughness=" << enc(properties.roughnessMap) << "\n";
             }
             if (!e.geometry.empty()) {
                 f << "g id=" << e.id << " slots=";
