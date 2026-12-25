@@ -287,6 +287,7 @@ uniform sampler2D uReflectionData;
 uniform sampler2D uSceneDepth;
 uniform mat4 uInvVP;
 uniform mat4 uVP;
+uniform mat4 uView;
 uniform vec3 uCam;
 uniform vec2 uResolution;
 
@@ -316,13 +317,17 @@ void main() {
     vec3 rayDir = normalize(reflect(V, N));
     if (dot(rayDir, N) <= 0.015) { o = vec4(base, 1.0); return; }
 
-    vec3 origin = worldPos + N * 0.035 + rayDir * 0.06;
+    vec3 origin = worldPos + N * 0.08 + rayDir * 0.06;
     vec2 hitUV = vec2(0.0);
     float hitDistance = 0.0;
     bool hit = false;
-    for (int i = 0; i < 32; ++i) {
+    float previousT = 0.0;
+    float previousDelta = -1e6;
+    // Compare linear view-space depth, not radial camera distance. Radial distance
+    // gives false intersections for oblique rays and often samples the source surface.
+    for (int i = 0; i < 48; ++i) {
         float fi = float(i);
-        float t = 0.10 + fi * 0.14 + fi * fi * 0.012;
+        float t = 0.08 + fi * 0.10 + fi * fi * 0.008;
         vec3 rayPos = origin + rayDir * t;
         vec4 clipPos = uVP * vec4(rayPos, 1.0);
         if (clipPos.w <= 0.0001) break;
@@ -331,22 +336,62 @@ void main() {
         if (ndc.z < -1.0 || ndc.z > 1.0 ||
             sampleUV.x < 0.002 || sampleUV.x > 0.998 ||
             sampleUV.y < 0.002 || sampleUV.y > 0.998) break;
-        if (distance(sampleUV, uv) < 2.0 / max(uResolution.x, uResolution.y)) continue;
+        if (distance(sampleUV, uv) < 3.0 / max(uResolution.x, uResolution.y)) {
+            previousT = t;
+            continue;
+        }
 
         float sceneDepth = texture(uSceneDepth, sampleUV).r;
-        if (sceneDepth < 0.999999) {
-            vec3 scenePos = reconstructWorld(sampleUV, sceneDepth);
-            float rayDistance = length(rayPos - uCam);
-            float sceneDistance = length(scenePos - uCam);
-            float delta = rayDistance - sceneDistance;
-            float thickness = 0.10 + rayDistance * 0.012;
-            if (delta >= 0.0 && delta < thickness) {
+        if (sceneDepth >= 0.999999) {
+            previousT = t;
+            previousDelta = -1e6;
+            continue;
+        }
+
+        vec3 scenePos = reconstructWorld(sampleUV, sceneDepth);
+        float rayDepth = -(uView * vec4(rayPos, 1.0)).z;
+        float sceneLinearDepth = -(uView * vec4(scenePos, 1.0)).z;
+        float delta = rayDepth - sceneLinearDepth;
+        float thickness = 0.06 + rayDepth * 0.008;
+
+        if (delta >= 0.0 && (previousDelta < 0.0 || delta < thickness)) {
+            float lo = previousT;
+            float hi = t;
+            vec2 refinedUV = sampleUV;
+            float refinedDelta = delta;
+            // Binary refinement reduces missed thin objects between ray steps.
+            for (int refine = 0; refine < 5; ++refine) {
+                float mid = (lo + hi) * 0.5;
+                vec3 midPos = origin + rayDir * mid;
+                vec4 midClip = uVP * vec4(midPos, 1.0);
+                if (midClip.w <= 0.0001) break;
+                vec3 midNdc = midClip.xyz / midClip.w;
+                vec2 midUV = midNdc.xy * 0.5 + 0.5;
+                if (midUV.x < 0.002 || midUV.x > 0.998 ||
+                    midUV.y < 0.002 || midUV.y > 0.998 ||
+                    midNdc.z < -1.0 || midNdc.z > 1.0) break;
+                float midSceneDepth = texture(uSceneDepth, midUV).r;
+                if (midSceneDepth >= 0.999999) { lo = mid; continue; }
+                vec3 midScenePos = reconstructWorld(midUV, midSceneDepth);
+                float midRayDepth = -(uView * vec4(midPos, 1.0)).z;
+                float midSurfaceDepth = -(uView * vec4(midScenePos, 1.0)).z;
+                float midDelta = midRayDepth - midSurfaceDepth;
+                if (midDelta >= 0.0) { hi = mid; refinedUV = midUV; refinedDelta = midDelta; }
+                else lo = mid;
+            }
+            vec3 refinedPos = origin + rayDir * hi;
+            float refinedRayDepth = -(uView * vec4(refinedPos, 1.0)).z;
+            float refinedThickness = 0.08 + refinedRayDepth * 0.01;
+            if (refinedDelta < refinedThickness) {
                 hit = true;
-                hitUV = sampleUV;
-                hitDistance = t;
+                hitUV = refinedUV;
+                hitDistance = hi;
                 break;
             }
         }
+
+        previousT = t;
+        previousDelta = delta;
     }
 
     if (!hit) { o = vec4(base, 1.0); return; }
@@ -730,6 +775,7 @@ void main() {
             const glm::mat4 invVP = glm::inverse(vp);
             glUniformMatrix4fv(glGetUniformLocation(reflectionProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vp));
             glUniformMatrix4fv(glGetUniformLocation(reflectionProg, "uInvVP"), 1, GL_FALSE, glm::value_ptr(invVP));
+            glUniformMatrix4fv(glGetUniformLocation(reflectionProg, "uView"), 1, GL_FALSE, glm::value_ptr(view));
             glUniform3fv(glGetUniformLocation(reflectionProg, "uCam"), 1, glm::value_ptr(cam));
             glUniform2f(glGetUniformLocation(reflectionProg, "uResolution"), (float)reflectionWidth, (float)reflectionHeight);
             glBindVertexArray(reflectionVao);
