@@ -27,6 +27,10 @@ struct SurfaceProperties {
     float friction = 1.f;
     std::string normalMap;
     std::string roughnessMap;
+    std::string displacementMap;
+    std::string specularMap;
+    std::string ambientMap;
+    float displacementScale = 0.05f;
 };
 
 struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
@@ -317,11 +321,17 @@ struct Scene {
             for (size_t surface = 0; surface < e.surfaceProperties.size(); ++surface) {
                 const SurfaceProperties& properties = e.surfaceProperties[surface];
                 if (properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
-                    !properties.normalMap.empty() || !properties.roughnessMap.empty())
+                    !properties.normalMap.empty() || !properties.roughnessMap.empty() ||
+                    !properties.displacementMap.empty() || !properties.specularMap.empty() ||
+                    !properties.ambientMap.empty() || std::abs(properties.displacementScale - 0.05f) > 1e-6f)
                     f << "sp id=" << e.id << " index=" << surface
                       << " type=" << enc(properties.type) << " friction=" << properties.friction
                       << " normal=" << enc(properties.normalMap)
-                      << " roughness=" << enc(properties.roughnessMap) << "\n";
+                      << " roughness=" << enc(properties.roughnessMap)
+                      << " displacement=" << enc(properties.displacementMap)
+                      << " specular=" << enc(properties.specularMap)
+                      << " ambient=" << enc(properties.ambientMap)
+                      << " displacementScale=" << properties.displacementScale << "\n";
             }
             if (!e.geometry.empty()) {
                 f << "g id=" << e.id << " slots=";
@@ -460,6 +470,10 @@ struct Scene {
                     else if (k == "friction") properties.friction = std::clamp(std::stof(v), 0.f, 4.f);
                     else if (k == "normal") properties.normalMap = dec(v);
                     else if (k == "roughness") properties.roughnessMap = dec(v);
+                    else if (k == "displacement") properties.displacementMap = dec(v);
+                    else if (k == "specular") properties.specularMap = dec(v);
+                    else if (k == "ambient") properties.ambientMap = dec(v);
+                    else if (k == "displacementScale") properties.displacementScale = std::clamp(std::stof(v), 0.f, 2.f);
                 }
                 Entity* e = get(id);
                 if (e && index < 1000000u) {
