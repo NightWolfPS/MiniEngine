@@ -930,6 +930,7 @@ static void shapeUI(Entity& e) {
     else if (e.mesh == "stairs") {
         e.stairSteps = std::clamp(e.stairSteps, 1, 64);
         ImGui::SliderInt("Step count", &e.stairSteps, 1, 64);
+        e.stairStepHeight = std::clamp(e.stairStepHeight, 0.005f, 1.f / (float)e.stairSteps);
         ImGui::SliderFloat("Step rise", &e.stairStepHeight, 0.005f, 1.f / (float)e.stairSteps, "%.3f");
         ImGui::TextDisabled("The complete stair profile fits the object's vertical scale.");
     }
