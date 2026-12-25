@@ -12,6 +12,9 @@
 
 struct Renderer {
     GLuint prog = 0, depthProg = 0;
+    GLuint reflectionFbo = 0, reflectionColor = 0, reflectionData = 0, reflectionDepth = 0;
+    GLuint reflectionProg = 0, reflectionVao = 0;
+    int reflectionWidth = 0, reflectionHeight = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
@@ -93,6 +96,56 @@ struct Renderer {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
+
+    // Half-resolution is not required for the first SSR implementation: the scene
+    // targets match the viewport, while the ray marcher is bounded to 32 samples.
+    void ensureReflectionTargets(int width, int height) {
+        width = std::max(1, width); height = std::max(1, height);
+        if (reflectionFbo && width == reflectionWidth && height == reflectionHeight) return;
+        if (reflectionColor) glDeleteTextures(1, &reflectionColor);
+        if (reflectionData) glDeleteTextures(1, &reflectionData);
+        if (reflectionDepth) glDeleteTextures(1, &reflectionDepth);
+        if (reflectionFbo) glDeleteFramebuffers(1, &reflectionFbo);
+        reflectionColor = reflectionData = reflectionDepth = reflectionFbo = 0;
+        reflectionWidth = width; reflectionHeight = height;
+
+        glGenFramebuffers(1, &reflectionFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, reflectionFbo);
+        glGenTextures(1, &reflectionColor);
+        glBindTexture(GL_TEXTURE_2D, reflectionColor);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 6);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectionColor, 0);
+
+        glGenTextures(1, &reflectionData);
+        glBindTexture(GL_TEXTURE_2D, reflectionData);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, reflectionData, 0);
+
+        glGenTextures(1, &reflectionDepth);
+        glBindTexture(GL_TEXTURE_2D, reflectionDepth);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, reflectionDepth, 0);
+
+        const GLenum attachments[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+        glDrawBuffers(2, attachments);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            std::fprintf(stderr, "[gl] reflection framebuffer incomplete\\n");
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
     void init() {
         const char* vs = R"(#version 330 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN; layout(location=2) in vec2 aUV;
@@ -103,7 +156,7 @@ out vec3 vN; out vec3 vP; out vec2 vUV;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p= uSurfaceUVScale*0.5 + r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
 void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*(h*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
         const char* fs = R"(#version 330 core
-in vec3 vN; in vec3 vP; in vec2 vUV; out vec4 o;
+in vec3 vN; in vec3 vP; in vec2 vUV; layout(location=0) out vec4 o; layout(location=1) out vec4 oReflectionData;
 uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
 uniform vec3 uAmbient; uniform float uSun;
 uniform int uNL; uniform vec3 uLP[8]; uniform vec3 uLC[8]; uniform float uLR[8];
@@ -141,7 +194,7 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uNormalMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
-uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness;
+uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness; uniform float uReflectionStrength;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
 uniform int uNLay; uniform vec3 uLTint[4]; uniform vec2 uLScale[4]; uniform vec2 uLOff[4];
@@ -202,7 +255,11 @@ void main(){
   vec3 c = base*light+spec;
   if(uUnlit>0.5) c = uColor;
   c = mix(c, vec3(1.0,0.7,0.1), uHL*0.5);
-  o = vec4(c,1.0); })";
+  vec2 octN = N.xy / (abs(N.x) + abs(N.y) + abs(N.z));
+  if(N.z < 0.0) octN = (1.0 - abs(octN.yx)) * sign(octN.xy);
+  o = vec4(c,1.0);
+  oReflectionData = vec4(octN * 0.5 + 0.5, clamp(uReflectionStrength,0.0,1.0), roughness);
+})";
         prog = glCreateProgram();
         GLuint a = compile(GL_VERTEX_SHADER, vs), b = compile(GL_FRAGMENT_SHADER, fs);
         glAttachShader(prog, a); glAttachShader(prog, b); glLinkProgram(prog);
@@ -214,6 +271,103 @@ void main(){
         const char* dfs = "#version 330 core\nvoid main(){}";
         depthProg = glCreateProgram(); GLuint da = compile(GL_VERTEX_SHADER, dvs), db = compile(GL_FRAGMENT_SHADER, dfs);
         glAttachShader(depthProg, da); glAttachShader(depthProg, db); glLinkProgram(depthProg);
+
+        const char* rvs = R"(#version 330 core
+out vec2 vUV;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    vUV = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+        const char* rfs = R"(#version 330 core
+in vec2 vUV;
+out vec4 o;
+uniform sampler2D uSceneColor;
+uniform sampler2D uReflectionData;
+uniform sampler2D uSceneDepth;
+uniform mat4 uInvVP;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec2 uResolution;
+
+vec3 decodeOctahedron(vec2 e) {
+    vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * sign(n.xy);
+    return normalize(n);
+}
+vec3 reconstructWorld(vec2 uv, float depth) {
+    vec4 p = uInvVP * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return p.xyz / max(abs(p.w), 1e-6) * sign(p.w);
+}
+void main() {
+    vec2 uv = vUV;
+    vec3 base = texture(uSceneColor, uv).rgb;
+    float depth = texture(uSceneDepth, uv).r;
+    if (depth >= 0.999999) { o = vec4(base, 1.0); return; }
+
+    vec4 material = texture(uReflectionData, uv);
+    float strength = material.b;
+    float roughness = material.a;
+    if (strength <= 0.003 || roughness >= 0.995) { o = vec4(base, 1.0); return; }
+
+    vec3 worldPos = reconstructWorld(uv, depth);
+    vec3 N = decodeOctahedron(material.rg);
+    vec3 V = normalize(worldPos - uCam);
+    vec3 rayDir = normalize(reflect(V, N));
+    if (dot(rayDir, N) <= 0.015) { o = vec4(base, 1.0); return; }
+
+    vec3 origin = worldPos + N * 0.035 + rayDir * 0.06;
+    vec2 hitUV = vec2(0.0);
+    float hitDistance = 0.0;
+    bool hit = false;
+    for (int i = 0; i < 32; ++i) {
+        float fi = float(i);
+        float t = 0.10 + fi * 0.14 + fi * fi * 0.012;
+        vec3 rayPos = origin + rayDir * t;
+        vec4 clipPos = uVP * vec4(rayPos, 1.0);
+        if (clipPos.w <= 0.0001) break;
+        vec3 ndc = clipPos.xyz / clipPos.w;
+        vec2 sampleUV = ndc.xy * 0.5 + 0.5;
+        if (ndc.z < -1.0 || ndc.z > 1.0 ||
+            sampleUV.x < 0.002 || sampleUV.x > 0.998 ||
+            sampleUV.y < 0.002 || sampleUV.y > 0.998) break;
+        if (distance(sampleUV, uv) < 2.0 / max(uResolution.x, uResolution.y)) continue;
+
+        float sceneDepth = texture(uSceneDepth, sampleUV).r;
+        if (sceneDepth < 0.999999) {
+            vec3 scenePos = reconstructWorld(sampleUV, sceneDepth);
+            float rayDistance = length(rayPos - uCam);
+            float sceneDistance = length(scenePos - uCam);
+            float delta = rayDistance - sceneDistance;
+            float thickness = 0.10 + rayDistance * 0.012;
+            if (delta >= 0.0 && delta < thickness) {
+                hit = true;
+                hitUV = sampleUV;
+                hitDistance = t;
+                break;
+            }
+        }
+    }
+
+    if (!hit) { o = vec4(base, 1.0); return; }
+    float edge = min(min(hitUV.x, 1.0 - hitUV.x), min(hitUV.y, 1.0 - hitUV.y));
+    float edgeFade = smoothstep(0.0, 0.08, edge);
+    float distanceFade = 1.0 - smoothstep(8.0, 20.0, hitDistance);
+    float confidence = edgeFade * distanceFade;
+    float lod = roughness * 6.0;
+    vec3 reflected = textureLod(uSceneColor, hitUV, lod).rgb;
+    float amount = clamp(strength * confidence, 0.0, 1.0);
+    o = vec4(mix(base, reflected, amount), 1.0);
+})";
+        reflectionProg = glCreateProgram();
+        GLuint rva = compile(GL_VERTEX_SHADER, rvs), rfa = compile(GL_FRAGMENT_SHADER, rfs);
+        glAttachShader(reflectionProg, rva); glAttachShader(reflectionProg, rfa); glLinkProgram(reflectionProg);
+        glUseProgram(reflectionProg);
+        glUniform1i(glGetUniformLocation(reflectionProg, "uSceneColor"), 0);
+        glUniform1i(glGetUniformLocation(reflectionProg, "uReflectionData"), 1);
+        glUniform1i(glGetUniformLocation(reflectionProg, "uSceneDepth"), 2);
+        glGenVertexArrays(1, &reflectionVao);
+
         glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 
         glEnable(GL_DEPTH_TEST);
@@ -221,8 +375,12 @@ void main(){
 
     void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_map<int, std::unordered_set<int>>* selectedSurfaces = nullptr) {
         resources.beginFrame();
+        const bool renderReflections = std::any_of(s.ents.begin(), s.ents.end(), [](const auto& entry) {
+            return std::any_of(entry.second.surfaceProperties.begin(), entry.second.surfaceProperties.end(),
+                [](const SurfaceProperties& p) { return p.reflectionStrength > 0.003f; });
+        });
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (!renderReflections) glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(prog);
         auto U = [&](const char* n) { return uniform(prog, n); };
         // World matrices are computed at most once per entity during this frame,
@@ -323,6 +481,16 @@ void main(){
             glActiveTexture(GL_TEXTURE0);
         }
 
+        if (renderReflections) {
+            ensureReflectionTargets(vpOld[2], vpOld[3]);
+            glBindFramebuffer(GL_FRAMEBUFFER, reflectionFbo);
+            glViewport(0, 0, reflectionWidth, reflectionHeight);
+            const GLenum attachments[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+            glDrawBuffers(2, attachments);
+            glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+
         auto drawRange = [&](const glm::mat4& m, glm::vec3 color, float hl, float unlit, int first, int count) {
             glm::mat3 n = glm::mat3(glm::transpose(glm::inverse(m)));
             glUniformMatrix4fv(U("uM"), 1, GL_FALSE, glm::value_ptr(m)); glUniformMatrix3fv(U("uN"), 1, GL_FALSE, glm::value_ptr(n));
@@ -344,6 +512,7 @@ void main(){
             glUniform1i(U("uDisplacementMap"), 11); glUniform1i(U("uSpecularMap"), 12); glUniform1i(U("uAmbientMap"), 13);
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
             glUniform1f(U("uRoughness"), properties ? properties->roughness : 0.65f);
+            glUniform1f(U("uReflectionStrength"), properties ? properties->reflectionStrength : 0.f);
             glUniform1f(U("uHasDisplacementMap"), displacement ? 1.f : 0.f);
             glUniform1f(U("uHasSpecularMap"), specular ? 1.f : 0.f);
             glUniform1f(U("uHasAmbientMap"), ambient ? 1.f : 0.f);
@@ -399,7 +568,7 @@ void main(){
             const bool hasSurfacePbrProperties = !e.surfaceProperties.empty() &&
                 std::any_of(e.surfaceProperties.begin(), e.surfaceProperties.end(), [](const SurfaceProperties& properties) {
                     return properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
-                        !properties.normalMap.empty() || !properties.roughnessMap.empty() || std::abs(properties.roughness - 0.65f) > 1e-6f ||
+                        !properties.normalMap.empty() || !properties.roughnessMap.empty() || std::abs(properties.roughness - 0.65f) > 1e-6f || std::abs(properties.reflectionStrength) > 1e-6f ||
                         !properties.displacementMap.empty() || !properties.specularMap.empty() ||
                         !properties.ambientMap.empty();
                 });
@@ -545,6 +714,32 @@ void main(){
             }
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
+        if (renderReflections) {
+            glBindTexture(GL_TEXTURE_2D, reflectionColor);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(vpOld[0], vpOld[1], vpOld[2], vpOld[3]);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glUseProgram(reflectionProg);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, reflectionColor);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, reflectionData);
+            glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, reflectionDepth);
+            const glm::mat4 vp = proj * view;
+            const glm::mat4 invVP = glm::inverse(vp);
+            glUniformMatrix4fv(glGetUniformLocation(reflectionProg, "uVP"), 1, GL_FALSE, glm::value_ptr(vp));
+            glUniformMatrix4fv(glGetUniformLocation(reflectionProg, "uInvVP"), 1, GL_FALSE, glm::value_ptr(invVP));
+            glUniform3fv(glGetUniformLocation(reflectionProg, "uCam"), 1, glm::value_ptr(cam));
+            glUniform2f(glGetUniformLocation(reflectionProg, "uResolution"), (float)reflectionWidth, (float)reflectionHeight);
+            glBindVertexArray(reflectionVao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_DEPTH_TEST);
+            glUseProgram(prog);
+            glActiveTexture(GL_TEXTURE0);
+        }
+
         const uint64_t activeRoomVersion = s.rooms ? s.rooms->version : 0;
         for (auto it = roomGL.begin(); it != roomGL.end();) {
             if (it->second.lastSeen != activeRoomVersion) {
@@ -570,9 +765,17 @@ void main(){
         if (pCube[0] || pCube[1] || pCube[2] || pCube[3]) glDeleteTextures(4, pCube);
         if (sunFbo) glDeleteFramebuffers(1, &sunFbo);
         if (pFbo) glDeleteFramebuffers(1, &pFbo);
+        if (reflectionColor) glDeleteTextures(1, &reflectionColor);
+        if (reflectionData) glDeleteTextures(1, &reflectionData);
+        if (reflectionDepth) glDeleteTextures(1, &reflectionDepth);
+        if (reflectionFbo) glDeleteFramebuffers(1, &reflectionFbo);
+        if (reflectionVao) glDeleteVertexArrays(1, &reflectionVao);
+        if (reflectionProg) glDeleteProgram(reflectionProg);
         if (prog) glDeleteProgram(prog);
         if (depthProg) glDeleteProgram(depthProg);
         sunTex = sunFbo = pFbo = prog = depthProg = 0;
+        reflectionColor = reflectionData = reflectionDepth = reflectionFbo = reflectionProg = reflectionVao = 0;
+        reflectionWidth = reflectionHeight = 0;
         pCube[0] = pCube[1] = pCube[2] = pCube[3] = 0;
         sunRes = 0; uniformCache.clear();
     }
