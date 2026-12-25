@@ -352,6 +352,7 @@ void main(){
             glUniform1f(U("uDisplacementScale"), properties ? properties->displacementScale : 0.05f);
         };
         // слои одной грани -> uniform'ы и текстурные юниты 0..3
+        static const std::vector<Layer> noLayers;
         auto setLayers = [&](const std::vector<Layer>& L, glm::vec2 faceSize) {
             int n = (int)std::min<size_t>(4, L.size());
             glm::vec3 tint[4]; glm::vec2 sc[4], of[4]; float op[4] = {}, md[4] = {}, wd[4] = {}, hs[4] = {}, rot[4] = {};
@@ -400,7 +401,9 @@ void main(){
             const bool hasSurfacePbrProperties = !e.surfaceProperties.empty() &&
                 std::any_of(e.surfaceProperties.begin(), e.surfaceProperties.end(), [](const SurfaceProperties& properties) {
                     return properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
-                        !properties.normalMap.empty() || !properties.roughnessMap.empty();
+                        !properties.normalMap.empty() || !properties.roughnessMap.empty() ||
+                        !properties.displacementMap.empty() || !properties.specularMap.empty() ||
+                        !properties.ambientMap.empty();
                 });
             const bool hasSurfaceMaterials = hasSurfaceLayerMaterials || hasSurfacePbrProperties;
             const float objectHighlight = surfaceMode ? 0.f : (objectSelected ? 1.f : 0.f);
@@ -482,8 +485,9 @@ void main(){
                         ++end;
                     }
 
-                    if (layers) setLayers(*layers, glm::vec2(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot])));
-                    else glUniform1i(U("uNLay"), 0);
+                    const glm::vec2 faceSize(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot]));
+                    if (layers) setLayers(*layers, faceSize);
+                    else setLayers(noLayers, faceSize);
                     const SurfaceProperties* surfaceProperties =
                         sid >= 0 && static_cast<size_t>(sid) < e.surfaceProperties.size()
                             ? &e.surfaceProperties[static_cast<size_t>(sid)] : nullptr;
@@ -509,8 +513,10 @@ void main(){
             if (roomLayers) {
                 const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale);
                 setLayers(*roomLayers, glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot])));
-            } else if (FS[b.slot].empty()) glUniform1i(U("uNLay"), 0);
-            else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
+            } else if (FS[b.slot].empty()) {
+                const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale);
+                setLayers(noLayers, glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot])));
+            } else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
             const auto roomSelectionIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(b.ent) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
             const bool roomSurfaceSelected = surfaceMode && selectedSurfaces && roomSelectionIt != selectedSurfaces->end() ? roomSelectionIt->second.count(b.surface) != 0 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
             const float roomHighlight = surfaceMode
