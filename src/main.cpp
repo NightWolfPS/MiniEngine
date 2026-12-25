@@ -1836,12 +1836,13 @@ int main(int argc, char** argv) {
                         }
                         ImGui::SliderFloat("Friction", &properties.friction, 0.f, 2.f, "%.2f");
                         ImGui::Separator(); ImGui::TextUnformatted("Surface maps");
-                        textField("Normal map", properties.normalMap);
+                        texCombo("Normal map", properties.normalMap, texFiles);
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
-                        textField("Displacement map", properties.displacementMap);
+                        texCombo("Displacement map", properties.displacementMap, texFiles);
                         ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
-                        textField("Specular map", properties.specularMap);
-                        textField("Ambient map", properties.ambientMap);
+                        texCombo("Specular map", properties.specularMap, texFiles);
+                        texCombo("Ambient map", properties.ambientMap, texFiles);
+                        ImGui::TextDisabled("Choose maps from the project textures/ folder; import files in the Textures window.");
                         ImGui::TextDisabled("Maps use the first albedo layer's Tile scale, offset and rotation.");
                         ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
                         ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
