@@ -1823,7 +1823,7 @@ int main(int argc, char** argv) {
                             surfaceEntity->surfaceProperties.resize(sid + 1);
                         SurfaceProperties& properties = surfaceEntity->surfaceProperties[sid];
                         ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowSize(ImVec2(360, 470), ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowSize(ImVec2(360, 500), ImGuiCond_FirstUseEver);
                         ImGui::Begin("Surface Properties");
                         ImGui::Text("%s / surface %d", surfaceEntity->name.c_str(), selectedSurfaceId);
                         if (strCombo("Surface type", properties.type,
@@ -1838,6 +1838,7 @@ int main(int argc, char** argv) {
                         ImGui::Separator(); ImGui::TextUnformatted("Surface maps");
                         texCombo("Normal map", properties.normalMap, texFiles);
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
+                        ImGui::SliderFloat("Reflection strength", &properties.reflectionStrength, 0.f, 1.f, "%.2f");
                         texCombo("Displacement map", properties.displacementMap, texFiles);
                         ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
                         texCombo("Specular map", properties.specularMap, texFiles);
@@ -1845,6 +1846,7 @@ int main(int argc, char** argv) {
                         ImGui::TextDisabled("Choose maps from the project textures/ folder; import files in the Textures window.");
                         ImGui::TextDisabled("Maps use the first albedo layer's Tile scale, offset and rotation.");
                         ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
+                        ImGui::TextDisabled("Reflections: screen-space; higher values make the surface more reflective.");
                         ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
                         ImGui::TextDisabled("Vertex displacement needs subdivided geometry for fine detail.");
                         size_t applyCount = 0;
