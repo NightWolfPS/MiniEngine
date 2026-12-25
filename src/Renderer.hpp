@@ -166,10 +166,13 @@ void main(){
   if(uHasNormalMap > 0.5){
     vec3 dp1 = dFdx(vP), dp2 = dFdy(vP);
     vec2 duv1 = dFdx(vUV), duv2 = dFdy(vUV);
-    vec3 T = normalize(dp1*duv2.y - dp2*duv1.y);
-    vec3 B = normalize(-dp1*duv2.x + dp2*duv1.x);
-    vec3 mapped = texture(uNormalMap, vUV).xyz*2.0-1.0;
-    N = normalize(mat3(T, B, N)*mapped);
+    vec3 T = dp1*duv2.y - dp2*duv1.y;
+    vec3 B = -dp1*duv2.x + dp2*duv1.x;
+    if(dot(T,T) > 1e-12 && dot(B,B) > 1e-12){
+      T = normalize(T); B = normalize(B);
+      vec3 mapped = texture(uNormalMap, vUV).xyz*2.0-1.0;
+      N = normalize(mat3(T, B, N)*mapped);
+    }
   }
   float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, vUV).r, 0.04, 1.0) : 0.65;
   float specPower = mix(128.0, 4.0, roughness*roughness);
