@@ -1848,8 +1848,9 @@ int main(int argc, char** argv) {
                         texCombo("Normal map", properties.normalMap, texFiles);
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
                         ImGui::SliderFloat("Reflection strength", &properties.reflectionStrength, 0.f, 1.f, "%.2f");
-                        strCombo("Reflection mode", properties.reflectionMode == 1 ? *new std::string("Cubemap (HDRI)") : *new std::string("Screen-space"), {"Screen-space", "Cubemap (HDRI)"});
-                        properties.reflectionMode = properties.reflectionMode == 1 ? 1 : 0;
+                        std::string reflectionModeLabel = properties.reflectionMode == 1 ? "Cubemap (HDRI)" : "Screen-space";
+                        if (strCombo("Reflection mode", reflectionModeLabel, {"Screen-space", "Cubemap (HDRI)"}))
+                            properties.reflectionMode = reflectionModeLabel == "Cubemap (HDRI)" ? 1 : 0;
                         if (properties.reflectionMode == 1) {
                             if (ImGui::BeginCombo("HDRI panorama", properties.reflectionHdri.empty() ? "(none)" : properties.reflectionHdri.c_str())) {
                                 if (ImGui::Selectable("(none)", properties.reflectionHdri.empty())) properties.reflectionHdri.clear();
