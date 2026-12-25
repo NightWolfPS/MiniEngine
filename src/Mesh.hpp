@@ -247,6 +247,12 @@ inline MeshData buildMesh(const Entity& e) {
             const glm::vec3 rampNormal = glm::normalize(glm::vec3(0.f, 1.f, -slope));
             addQuad({-0.5f, baseY + rise, -0.5f}, {0.5f, baseY + rise, -0.5f},
                     {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, rampNormal, {1.f, 1.f});
+            // The ramp replaces the individual risers, but its front end still
+            // needs a vertical cap connecting the ramp surface to the underside.
+            // Without this face the solid has four boundary edges along its front.
+            addQuad({-0.5f, baseY, -0.5f}, {0.5f, baseY, -0.5f},
+                    {0.5f, baseY + rise, -0.5f}, {-0.5f, baseY + rise, -0.5f},
+                    {0.f, 0.f, -1.f}, {1.f, rise});
         } else {
             // Горизонтальные проступи.
             for (int i = 0; i < steps; ++i) {
