@@ -101,7 +101,7 @@ uniform sampler2D uDisplacementMap; uniform float uHasDisplacementMap; uniform f
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 out vec3 vN; out vec3 vP; out vec2 vUV;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p= uSurfaceUVScale*0.5 + r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
-void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=texture(uDisplacementMap,materialUV(aUV)).r; localPos += normalize(aN)*((h-0.5)*2.0*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
+void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*((h-0.5)*2.0*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
         const char* fs = R"(#version 330 core
 in vec3 vN; in vec3 vP; in vec2 vUV; out vec4 o;
 uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
@@ -183,7 +183,7 @@ void main(){
   float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, surfaceUV).r, 0.04, 1.0) : 0.65;
   float specPower = mix(128.0, 4.0, roughness*roughness);
   float specStrength = mix(0.45, 0.015, roughness);
-  vec3 specularMask = uHasSpecularMap > 0.5 ? texture(uSpecularMap, surfaceUV).rgb : vec3(1.0);
+  float specularMask = uHasSpecularMap > 0.5 ? texture(uSpecularMap, surfaceUV).r : 1.0;
   float ambientMask = uHasAmbientMap > 0.5 ? texture(uAmbientMap, surfaceUV).r : 1.0;
   vec3 V = normalize(uCam-vP);
   vec3 Ls = uSunDir;
