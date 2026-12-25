@@ -932,7 +932,9 @@ static void shapeUI(Entity& e) {
         ImGui::SliderInt("Step count", &e.stairSteps, 1, 64);
         e.stairStepHeight = std::clamp(e.stairStepHeight, 0.005f, 1.f / (float)e.stairSteps);
         ImGui::SliderFloat("Step rise", &e.stairStepHeight, 0.005f, 1.f / (float)e.stairSteps, "%.3f");
-        ImGui::TextDisabled("The complete stair profile fits the object's vertical scale.");
+        ImGui::Checkbox("Full-width ramp surface", &e.stairRamp);
+        ImGui::Checkbox("Slanted underside", &e.stairSlantedUnderside);
+        ImGui::TextDisabled("Ramp replaces the stepped top with one continuous walkable slope.");
     }
     if (e.mesh != "none" && e.mesh != "stairs" && !(e.mesh == "cube" && e.sides == 4))
         ImGui::Checkbox("Smooth shading (off = faceted low-poly)", &e.smooth);
@@ -1959,11 +1961,14 @@ int main(int argc, char** argv) {
                         const int previousSides = e->sides, previousRings = e->rings;
                         const int previousStairSteps = e->stairSteps;
                         const float previousStairStepHeight = e->stairStepHeight;
+                        const bool previousStairRamp = e->stairRamp;
+                        const bool previousStairSlantedUnderside = e->stairSlantedUnderside;
                         const bool previousSmooth = e->smooth;
                         shapeUI(*e);
                         if (e->mesh != previousMesh || e->sides != previousSides ||
                             e->rings != previousRings || e->smooth != previousSmooth ||
-                            e->stairSteps != previousStairSteps || e->stairStepHeight != previousStairStepHeight) {
+                            e->stairSteps != previousStairSteps || e->stairStepHeight != previousStairStepHeight ||
+                            e->stairRamp != previousStairRamp || e->stairSlantedUnderside != previousStairSlantedUnderside) {
                             e->surfaceFaces.clear();
                             selectedSurfaceEntity = selectedSurfaceId = -1;
                             selectedSurfaces.clear();
