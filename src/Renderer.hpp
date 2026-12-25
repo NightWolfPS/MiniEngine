@@ -345,7 +345,7 @@ void main(){
   vec2 octN = N.xy / (abs(N.x) + abs(N.y) + abs(N.z));
   if(N.z < 0.0) octN = (1.0 - abs(octN.yx)) * sign(octN.xy);
   o = vec4(c,1.0);
-  oReflectionData = vec4(octN * 0.5 + 0.5, uReflectionMode < 0.5 ? clamp(uReflectionStrength,0.0,1.0) : 0.0, roughness);
+  oReflectionData = vec4(octN * 0.5 + 0.5, (uPlanarEnabled < 0.5 && uReflectionMode < 0.5) ? clamp(uReflectionStrength,0.0,1.0) : 0.0, roughness);
 })";
         prog = glCreateProgram();
         GLuint a = compile(GL_VERTEX_SHADER, vs), b = compile(GL_FRAGMENT_SHADER, fs);
@@ -636,6 +636,8 @@ void main() {
             for (const auto& [key, sourcePlane] : planarPlanes) {
                 const int resolution = planarResolutions[key];
                 PlanarTarget& target = planarTargets[key];
+                GLint allocationFramebuffer = 0;
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &allocationFramebuffer);
                 if (target.width != resolution || target.height != resolution || !target.fbo) {
                     if (target.color) glDeleteTextures(1, &target.color);
                     if (target.depth) glDeleteTextures(1, &target.depth);
@@ -662,6 +664,7 @@ void main() {
                     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                         std::fprintf(stderr, "[reflection] planar framebuffer incomplete for plane %llu\\n", (unsigned long long)key);
                 }
+                glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)allocationFramebuffer);
 
                 glm::vec4 plane = sourcePlane;
                 glm::vec3 n(plane);
