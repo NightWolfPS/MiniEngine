@@ -137,6 +137,8 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 }
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
+uniform sampler2D uNormalMap; uniform sampler2D uRoughnessMap;
+uniform float uHasNormalMap; uniform float uHasRoughnessMap;
 uniform int uNLay; uniform vec3 uLTint[4]; uniform vec2 uLScale[4]; uniform vec2 uLOff[4];
 uniform float uLOp[4]; uniform float uLMode[4]; uniform float uLWorld[4]; uniform float uLHas[4]; uniform float uLRot[4]; uniform vec2 uFaceSize;
 vec4 samp(int i, vec2 uv){ if(i==0) return texture(uTex0,uv); if(i==1) return texture(uTex1,uv); if(i==2) return texture(uTex2,uv); return texture(uTex3,uv); }
@@ -160,11 +162,23 @@ void main(){
     else if(uLMode[i]<1.5) base = mix(base, base*lc, a);
     else base += lc*a;
   }
-  vec3 N = normalize(vN); vec3 V = normalize(uCam-vP);
+  vec3 N = normalize(vN);
+  if(uHasNormalMap > 0.5){
+    vec3 dp1 = dFdx(vP), dp2 = dFdy(vP);
+    vec2 duv1 = dFdx(vUV), duv2 = dFdy(vUV);
+    vec3 T = normalize(dp1*duv2.y - dp2*duv1.y);
+    vec3 B = normalize(-dp1*duv2.x + dp2*duv1.x);
+    vec3 mapped = texture(uNormalMap, vUV).xyz*2.0-1.0;
+    N = normalize(mat3(T, B, N)*mapped);
+  }
+  float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, vUV).r, 0.04, 1.0) : 0.65;
+  float specPower = mix(128.0, 4.0, roughness*roughness);
+  float specStrength = mix(0.45, 0.015, roughness);
+  vec3 V = normalize(uCam-vP);
   vec3 Ls = uSunDir;
   float sv = (uZone == 0) ? sunShadow(N) : 0.0;                 // солнце светит только снаружи: внутри комнат его нет
   vec3 light = uAmbient*(uZone != 0 ? uRoomAmb : 1.0) + vec3(uSun*max(dot(N,Ls),0.0)*sv);
-  vec3 spec = vec3(pow(max(dot(N,normalize(Ls+V)),0.0),32.0)*0.25*uSun*sv);
+  vec3 spec = vec3(pow(max(dot(N,normalize(Ls+V)),0.0),specPower)*specStrength*uSun*sv);
   for(int i=0;i<uNL;i++){
     if(uLZone[i] != uZone) continue;                            // свет не проходит сквозь стены комнат ни внутрь, ни наружу
     vec3 Lv = uLP[i]-vP; float dist = length(Lv); vec3 Ld = Lv/max(dist,1e-4);
@@ -172,7 +186,7 @@ void main(){
     float vis = 1.0;
     if(uLSh[i] > -0.5){ int k = int(uLSh[i]+0.5); vis = pointShadow(k, uLP[i], uLFar[k], N); }
     light += uLC[i]*max(dot(N,Ld),0.0)*a*vis;
-    spec  += uLC[i]*pow(max(dot(N,normalize(Ld+V)),0.0),32.0)*0.25*a*vis;
+    spec  += uLC[i]*pow(max(dot(N,normalize(Ld+V)),0.0),specPower)*specStrength*a*vis;
   }
   vec3 c = base*light+spec;
   if(uUnlit>0.5) c = uColor;
@@ -250,7 +264,8 @@ void main(){
                     GLMesh& g = gl(md); glBindVertexArray(g.vao);
                     glUniformMatrix4fv(uniform(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(m)); glDrawArrays(GL_TRIANGLES, 0, g.verts);
                 }
-                if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
+                setSurfaceMaps(nullptr);
+        if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
                     const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re || !re->shadow) continue;
                     if (lightPos) { glm::vec3 c = (b.lo + b.hi) * 0.5f; if (glm::length(c - *lightPos) > lightRange + glm::length(b.hi - b.lo) * 0.5f) continue; }
                     GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
@@ -304,6 +319,17 @@ void main(){
             glUniform3fv(U("uColor"), 1, glm::value_ptr(color)); glUniform1f(U("uHL"), hl); glUniform1f(U("uUnlit"), unlit);
             glDrawArrays(GL_TRIANGLES, first, count);
         };
+        // Карты поверхности используют отдельные юниты 9 и 10 (0..3 = albedo, 4..8 = shadow).
+        auto setSurfaceMaps = [&](const SurfaceProperties* properties) {
+            const GLuint normal = properties && !properties->normalMap.empty() ? texture(properties->normalMap) : 0;
+            const GLuint roughness = properties && !properties->roughnessMap.empty() ? texture(properties->roughnessMap) : 0;
+            glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, normal);
+            glActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D, roughness);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(U("uNormalMap"), 9); glUniform1i(U("uRoughnessMap"), 10);
+            glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
+            glUniform1f(U("uHasRoughnessMap"), roughness ? 1.f : 0.f);
+        };
         // слои одной грани -> uniform'ы и текстурные юниты 0..3
         auto setLayers = [&](const std::vector<Layer>& L, glm::vec2 faceSize) {
             int n = (int)std::min<size_t>(4, L.size());
@@ -321,6 +347,7 @@ void main(){
         };
 
         for (auto& [k, e] : s.ents) {
+            setSurfaceMaps(nullptr);
             if (e.type != "mesh" || e.mesh == "none" || k == skipId || e.room || (skipId >= 0 && e.parent == skipId && e.name == "PlayerModel")) continue;
             const MeshData& md = getMesh(e); GLMesh& g = gl(md); glBindVertexArray(g.vao);
             glm::mat4 m;
@@ -419,6 +446,10 @@ void main(){
 
                     if (layers) setLayers(*layers, glm::vec2(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot])));
                     else glUniform1i(U("uNLay"), 0);
+                    const SurfaceProperties* surfaceProperties =
+                        sid >= 0 && static_cast<size_t>(sid) < e.surfaceProperties.size()
+                            ? &e.surfaceProperties[static_cast<size_t>(sid)] : nullptr;
+                    setSurfaceMaps(surfaceProperties);
                     const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
                     const bool faceSelected = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end() ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                     drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
