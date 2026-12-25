@@ -1848,9 +1848,12 @@ int main(int argc, char** argv) {
                         texCombo("Normal map", properties.normalMap, texFiles);
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
                         ImGui::SliderFloat("Reflection strength", &properties.reflectionStrength, 0.f, 1.f, "%.2f");
-                        std::string reflectionModeLabel = properties.reflectionMode == 1 ? "Cubemap (HDRI)" : "Screen-space";
-                        if (strCombo("Reflection mode", reflectionModeLabel, {"Screen-space", "Cubemap (HDRI)"}))
-                            properties.reflectionMode = reflectionModeLabel == "Cubemap (HDRI)" ? 1 : 0;
+                        std::string reflectionModeLabel = properties.reflectionMode == 1 ? "Cubemap (HDRI)" :
+                            (properties.reflectionMode == 2 ? "Planar (camera)" : "Screen-space (SSR)");
+                        if (strCombo("Reflection mode", reflectionModeLabel,
+                            {"Screen-space (SSR)", "Cubemap (HDRI)", "Planar (camera)"}))
+                            properties.reflectionMode = reflectionModeLabel == "Cubemap (HDRI)" ? 1 :
+                                (reflectionModeLabel == "Planar (camera)" ? 2 : 0);
                         if (properties.reflectionMode == 1) {
                             if (ImGui::BeginCombo("HDRI panorama", properties.reflectionHdri.empty() ? "(none)" : properties.reflectionHdri.c_str())) {
                                 if (ImGui::Selectable("(none)", properties.reflectionHdri.empty())) properties.reflectionHdri.clear();
@@ -1858,6 +1861,17 @@ int main(int argc, char** argv) {
                                 ImGui::EndCombo();
                             }
                             ImGui::TextDisabled("Use an equirectangular .hdr panorama (2:1 recommended).");
+                        } else if (properties.reflectionMode == 2) {
+                            const char* quality[] = {"128 x 128", "256 x 256", "512 x 512", "1024 x 1024"};
+                            int qualityIndex = properties.reflectionResolution <= 128 ? 0 :
+                                properties.reflectionResolution <= 256 ? 1 :
+                                properties.reflectionResolution <= 512 ? 2 : 3;
+                            if (ImGui::Combo("Reflection resolution", &qualityIndex, quality, 4))
+                                properties.reflectionResolution = 128 << qualityIndex;
+                            ImGui::SliderFloat("Reflection blur", &properties.reflectionBlur, 0.f, 1.f, "%.2f");
+                            ImGui::DragFloat("Clip bias", &properties.reflectionClipBias, 0.001f, 0.f, 0.25f, "%.3f");
+                            ImGui::TextDisabled("A reflected camera renders the scene across this surface plane.");
+                            ImGui::TextDisabled("Coplanar surfaces share one reflection capture.");
                         }
                         texCombo("Displacement map", properties.displacementMap, texFiles);
                         ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
@@ -1866,7 +1880,9 @@ int main(int argc, char** argv) {
                         ImGui::TextDisabled("Choose maps from the project textures/ folder; import files in the Textures window.");
                         ImGui::TextDisabled("Maps use the first albedo layer's Tile scale, offset and rotation.");
                         ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
-                        ImGui::TextDisabled(properties.reflectionMode == 1 ? "Cubemap reflections use the selected HDRI panorama." : "Screen-space reflections use visible scene pixels.");
+                        ImGui::TextDisabled(properties.reflectionMode == 1 ? "Cubemap reflections use the selected HDRI panorama." :
+                            (properties.reflectionMode == 2 ? "Planar reflections use a virtual camera and a clipped scene pass." :
+                                "Screen-space reflections use visible scene pixels."));
                         ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
                         ImGui::TextDisabled("Vertex displacement needs subdivided geometry for fine detail.");
                         size_t applyCount = 0;
