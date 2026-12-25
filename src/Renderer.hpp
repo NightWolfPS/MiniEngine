@@ -15,6 +15,7 @@ struct Renderer {
     GLuint reflectionFbo = 0, reflectionColor = 0, reflectionData = 0, reflectionDepth = 0;
     GLuint reflectionProg = 0, reflectionVao = 0;
     int reflectionWidth = 0, reflectionHeight = 0;
+    std::unordered_map<std::string, GLuint> environmentCubemaps;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
@@ -65,6 +66,65 @@ struct Renderer {
         return inserted.first->second.mesh;
     }
     void reload(const std::string& path) { resources.reload(path); }
+
+    // Convert one equirectangular HDR/LDR panorama into a filtered OpenGL cubemap.
+    GLuint environmentCubemap(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        auto found = environmentCubemaps.find(key);
+        if (found != environmentCubemaps.end()) return found->second;
+        std::string bytes;
+        if (!vfs::read(key, bytes) || bytes.empty() || bytes.size() > (size_t)0x7fffffff) {
+            std::fprintf(stderr, "[reflection] cannot read HDRI: %s\\n", key.c_str()); return 0;
+        }
+        int w = 0, h = 0, channels = 0;
+        float* pixels = stbi_loadf_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &w, &h, &channels, 3);
+        if (!pixels || w < 4 || h < 2) {
+            if (pixels) stbi_image_free(pixels);
+            std::fprintf(stderr, "[reflection] invalid panorama: %s\\n", key.c_str()); return 0;
+        }
+        constexpr int faceSize = 256;
+        GLuint cube = 0; glGenTextures(1, &cube); glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+        auto sample = [&](float u, float v, int channel) -> float {
+            u -= std::floor(u); v = std::clamp(v, 0.f, 1.f);
+            const float fx = u * (float)(w - 1), fy = (1.f - v) * (float)(h - 1);
+            const int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+            const int x1 = (x0 + 1) % w, y1 = std::min(y0 + 1, h - 1);
+            const float tx = fx - x0, ty = fy - y0;
+            auto at = [&](int x, int y) { return pixels[((size_t)y * w + x) * 3 + channel]; };
+            return (at(x0,y0)*(1.f-tx)+at(x1,y0)*tx)*(1.f-ty) + (at(x0,y1)*(1.f-tx)+at(x1,y1)*tx)*ty;
+        };
+        for (int face = 0; face < 6; ++face) {
+            std::vector<float> facePixels((size_t)faceSize * faceSize * 3);
+            for (int y = 0; y < faceSize; ++y) for (int x = 0; x < faceSize; ++x) {
+                const float u = 2.f * ((x + 0.5f) / faceSize) - 1.f;
+                const float v = 2.f * ((y + 0.5f) / faceSize) - 1.f;
+                glm::vec3 d;
+                switch (face) {
+                    case 0: d = { 1.f, -v, -u}; break;
+                    case 1: d = {-1.f, -v,  u}; break;
+                    case 2: d = { u,  1.f,  v}; break;
+                    case 3: d = { u, -1.f, -v}; break;
+                    case 4: d = { u, -v,  1.f}; break;
+                    default:d = {-u, -v, -1.f}; break;
+                }
+                d = glm::normalize(d);
+                const float pu = std::atan2(d.z, d.x) * 0.15915494309189535f + 0.5f;
+                const float pv = std::asin(std::clamp(d.y, -1.f, 1.f)) * 0.3183098861837907f + 0.5f;
+                const size_t index = ((size_t)y * faceSize + x) * 3;
+                for (int c = 0; c < 3; ++c) facePixels[index + c] = sample(pu, pv, c);
+            }
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB16F, faceSize, faceSize, 0, GL_RGB, GL_FLOAT, facePixels.data());
+        }
+        stbi_image_free(pixels);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+        environmentCubemaps.emplace(key, cube);
+        return cube;
+    }
 
     // Создаёт/пересоздаёт карты теней нужного разрешения
     void ensureShadowMaps(int res) {
@@ -194,6 +254,7 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uNormalMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
+uniform samplerCube uEnvironment; uniform float uReflectionMode;
 uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness; uniform float uReflectionStrength;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
@@ -253,12 +314,17 @@ void main(){
     spec  += uLC[i]*pow(max(dot(N,normalize(Ld+V)),0.0),specPower)*specStrength*a*vis*specularMask;
   }
   vec3 c = base*light+spec;
+  if(uReflectionMode > 0.5){
+    vec3 reflectedDir = reflect(-V, N);
+    vec3 env = textureLod(uEnvironment, reflectedDir, roughness * 8.0).rgb;
+    c = mix(c, env, clamp(uReflectionStrength, 0.0, 1.0));
+  }
   if(uUnlit>0.5) c = uColor;
   c = mix(c, vec3(1.0,0.7,0.1), uHL*0.5);
   vec2 octN = N.xy / (abs(N.x) + abs(N.y) + abs(N.z));
   if(N.z < 0.0) octN = (1.0 - abs(octN.yx)) * sign(octN.xy);
   o = vec4(c,1.0);
-  oReflectionData = vec4(octN * 0.5 + 0.5, clamp(uReflectionStrength,0.0,1.0), roughness);
+  oReflectionData = vec4(octN * 0.5 + 0.5, uReflectionMode < 0.5 ? clamp(uReflectionStrength,0.0,1.0) : 0.0, roughness);
 })";
         prog = glCreateProgram();
         GLuint a = compile(GL_VERTEX_SHADER, vs), b = compile(GL_FRAGMENT_SHADER, fs);
@@ -266,6 +332,7 @@ void main(){
         glUseProgram(prog);
         for (int i = 0; i < 4; i++) glUniform1i(uniform(prog, ("uTex" + std::to_string(i)).c_str()), i);
         glUniform1i(uniform(prog, "uSunShadow"), 4); glUniform1i(uniform(prog, "uPCube0"), 5); glUniform1i(uniform(prog, "uPCube1"), 6); glUniform1i(uniform(prog, "uPCube2"), 7); glUniform1i(uniform(prog, "uPCube3"), 8);
+        glUniform1i(uniform(prog, "uEnvironment"), 14);
         // шейдер прохода теней: только глубина
         const char* dvs = "#version 330 core\nlayout(location=0) in vec3 aPos; uniform mat4 uM; uniform mat4 uVP; void main(){ gl_Position = uVP*uM*vec4(aPos,1.0); }";
         const char* dfs = "#version 330 core\nvoid main(){}";
@@ -445,7 +512,7 @@ void main() {
         resources.beginFrame();
         const bool renderReflections = std::any_of(s.ents.begin(), s.ents.end(), [](const auto& entry) {
             return std::any_of(entry.second.surfaceProperties.begin(), entry.second.surfaceProperties.end(),
-                [](const SurfaceProperties& p) { return p.reflectionStrength > 0.003f; });
+                [](const SurfaceProperties& p) { return p.reflectionStrength > 0.003f && p.reflectionMode == 0; });
         });
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         if (!renderReflections) glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -581,6 +648,10 @@ void main() {
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
             glUniform1f(U("uRoughness"), properties ? properties->roughness : 0.65f);
             glUniform1f(U("uReflectionStrength"), properties ? properties->reflectionStrength : 0.f);
+            const int reflectionMode = properties ? properties->reflectionMode : 0;
+            const GLuint environment = properties && reflectionMode == 1 && !properties->reflectionHdri.empty() ? environmentCubemap(properties->reflectionHdri) : 0;
+            glActiveTexture(GL_TEXTURE14); glBindTexture(GL_TEXTURE_CUBE_MAP, environment);
+            glUniform1f(U("uReflectionMode"), environment ? (float)reflectionMode : 0.f);
             glUniform1f(U("uHasDisplacementMap"), displacement ? 1.f : 0.f);
             glUniform1f(U("uHasSpecularMap"), specular ? 1.f : 0.f);
             glUniform1f(U("uHasAmbientMap"), ambient ? 1.f : 0.f);
@@ -826,6 +897,8 @@ void main() {
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
+        for (auto& entry : environmentCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
+        environmentCubemaps.clear();
         for (auto& [key, entry] : roomGL) {
             if (entry.mesh.vbo) glDeleteBuffers(1, &entry.mesh.vbo);
             if (entry.mesh.vao) glDeleteVertexArrays(1, &entry.mesh.vao);
