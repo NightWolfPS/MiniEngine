@@ -26,7 +26,8 @@ struct SurfaceProperties {
     std::string type = "concrete";
     float friction = 1.f;
     std::string normalMap;
-    std::string roughnessMap;
+    std::string roughnessMap; // Legacy scene compatibility; roughness is now a numeric value.
+    float roughness = 0.65f;
     std::string displacementMap;
     std::string specularMap;
     std::string ambientMap;
@@ -322,12 +323,13 @@ struct Scene {
                 const SurfaceProperties& properties = e.surfaceProperties[surface];
                 if (properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
                     !properties.normalMap.empty() || !properties.roughnessMap.empty() ||
-                    !properties.displacementMap.empty() || !properties.specularMap.empty() ||
+                    std::abs(properties.roughness - 0.65f) > 1e-6f || !properties.displacementMap.empty() || !properties.specularMap.empty() ||
                     !properties.ambientMap.empty() || std::abs(properties.displacementScale - 0.05f) > 1e-6f)
                     f << "sp id=" << e.id << " index=" << surface
                       << " type=" << enc(properties.type) << " friction=" << properties.friction
                       << " normal=" << enc(properties.normalMap)
                       << " roughness=" << enc(properties.roughnessMap)
+                      << " roughnessValue=" << properties.roughness
                       << " displacement=" << enc(properties.displacementMap)
                       << " specular=" << enc(properties.specularMap)
                       << " ambient=" << enc(properties.ambientMap)
@@ -469,7 +471,8 @@ struct Scene {
                     else if (k == "type") properties.type = dec(v);
                     else if (k == "friction") properties.friction = std::clamp(std::stof(v), 0.f, 4.f);
                     else if (k == "normal") properties.normalMap = dec(v);
-                    else if (k == "roughness") properties.roughnessMap = dec(v);
+                    else if (k == "roughness") properties.roughnessMap = dec(v); // Legacy path, ignored by renderer.
+                    else if (k == "roughnessValue") properties.roughness = std::clamp(std::stof(v), 0.04f, 1.f);
                     else if (k == "displacement") properties.displacementMap = dec(v);
                     else if (k == "specular") properties.specularMap = dec(v);
                     else if (k == "ambient") properties.ambientMap = dec(v);
