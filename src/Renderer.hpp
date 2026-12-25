@@ -65,7 +65,12 @@ struct Renderer {
         auto inserted = roomGL.emplace(b.cacheKey, RoomGpuEntry{g, b.geometryHash, rd.version});
         return inserted.first->second.mesh;
     }
-    void reload(const std::string& path) { resources.reload(path); }
+    void reload(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        resources.reload(key);
+        auto it = environmentCubemaps.find(key);
+        if (it != environmentCubemaps.end()) { if (it->second) glDeleteTextures(1, &it->second); environmentCubemaps.erase(it); }
+    }
 
     // Convert one equirectangular HDR/LDR panorama into a filtered OpenGL cubemap.
     GLuint environmentCubemap(const std::string& path) {
