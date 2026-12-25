@@ -449,8 +449,12 @@ inline const MeshData& getMesh(const Entity& e) {
         }
         std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
     } else {
-        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f|%d|%.5f",
-                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR, e.stairSteps, e.stairStepHeight);
+        // Every parameter that changes generated stair geometry must participate
+        // in the cache key; otherwise toggling either option reuses the old mesh.
+        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f|%d|%.5f|%d|%d",
+                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR,
+                      e.stairSteps, e.stairStepHeight,
+                      (int)e.stairRamp, (int)e.stairSlantedUnderside);
     }
     auto it = cache.find(key);
     if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
