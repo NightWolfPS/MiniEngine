@@ -707,6 +707,15 @@ void main() {
                     it = planarTargets.erase(it);
                 } else ++it;
             }
+            // A nested capture changes the active camera uniforms; restore the
+            // editor/game camera before the regular color pass begins.
+            glUseProgram(prog);
+            glUniformMatrix4fv(U("uVP"), 1, GL_FALSE, glm::value_ptr(proj * view));
+            glUniform3fv(U("uCam"), 1, glm::value_ptr(cam));
+            glUniform1f(U("uClipEnabled"), 0.f);
+            glUniform4f(U("uClipPlane"), 0.f, 0.f, 0.f, 0.f);
+            glUniform3fv(U("uAmbient"), 1, glm::value_ptr(s.ambient));
+            glUniform1f(U("uSun"), s.sun);
         }
         const bool iso = s.lightIsolation && s.rooms;   // изоляция света включена и комнаты есть
         // до 8 ближайших к камере источников света
