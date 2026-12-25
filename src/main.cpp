@@ -1823,7 +1823,7 @@ int main(int argc, char** argv) {
                             surfaceEntity->surfaceProperties.resize(sid + 1);
                         SurfaceProperties& properties = surfaceEntity->surfaceProperties[sid];
                         ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowSize(ImVec2(330, 300), ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowSize(ImVec2(360, 470), ImGuiCond_FirstUseEver);
                         ImGui::Begin("Surface Properties");
                         ImGui::Text("%s / surface %d", surfaceEntity->name.c_str(), selectedSurfaceId);
                         if (strCombo("Surface type", properties.type,
@@ -1835,9 +1835,16 @@ int main(int argc, char** argv) {
                             else properties.friction = 1.f;
                         }
                         ImGui::SliderFloat("Friction", &properties.friction, 0.f, 2.f, "%.2f");
+                        ImGui::Separator(); ImGui::TextUnformatted("Surface maps");
                         textField("Normal map", properties.normalMap);
                         textField("Roughness map", properties.roughnessMap);
-                        ImGui::TextDisabled("Normal: tangent-space RGB. Roughness: grayscale, read from R. Paths are project-relative.");
+                        textField("Displacement map", properties.displacementMap);
+                        ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
+                        textField("Specular map", properties.specularMap);
+                        textField("Ambient map", properties.ambientMap);
+                        ImGui::TextDisabled("All maps use the first albedo layer's Tile scale, offset and rotation.");
+                        ImGui::TextDisabled("Normal: tangent RGB; Roughness / Specular / Ambient: R channel.");
+                        ImGui::TextDisabled("Displacement: centered height (0.5 = no offset), vertex-based.");
                         size_t applyCount = 0;
                         for (const auto& entry : selectedSurfaces) applyCount += entry.second.size();
                         if (applyCount > 1 && ImGui::Button("Apply to all selected surfaces")) {
