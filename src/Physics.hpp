@@ -118,6 +118,8 @@ class PhysicsWorld {
         mix(static_cast<uint64_t>(e.rings));
         mix(std::hash<float>{}(e.inner));
         mix(static_cast<uint64_t>(e.smooth));
+        mix(static_cast<uint64_t>(e.stairSteps));
+        mix(std::hash<float>{}(e.stairStepHeight));
         for (float value : e.geometry) mix(std::hash<float>{}(value));
         return h;
     }
@@ -217,7 +219,7 @@ class PhysicsWorld {
         if (!ready) return false;
         destroyBody(e.id);
         if (!e.body || e.parent >= 0 || e.room || e.type == "light") return false;
-        const bool dynamic = e.dynamic;
+        const bool dynamic = e.dynamic && e.mesh != "stairs"; // лестницы используют статический triangle mesh collider
         const bool virtualPlayer = dynamic && e.owner >= 0 && e.playerCapsule;
         JPH::RefConst<JPH::Shape> shape;
         if (virtualPlayer) {
