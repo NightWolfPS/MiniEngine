@@ -20,6 +20,15 @@
 struct Layer { std::string tex; glm::vec3 tint{1.f}; glm::vec2 scale{1.f}, offset{0.f}; float opacity = 1.f; int mode = 0; bool world = false; float rotation = 0.f; };
 using Faces = std::array<std::vector<Layer>, 6>;   // грани: +X, -X, +Y(верх), -Y(низ), +Z, -Z; слои снизу вверх
 
+// Физические и дополнительные визуальные свойства отдельной полигональной поверхности.
+// Тип поверхности не зависит от albedo-слоёв: один и тот же материал можно использовать с разными текстурами.
+struct SurfaceProperties {
+    std::string type = "concrete";
+    float friction = 1.f;
+    std::string normalMap;
+    std::string roughnessMap;
+};
+
 struct Input { float fx = 0, fz = 0, yaw = 0, pitch = 0; bool jump = false, fire = false; };
 
 struct PlayerSlot {
@@ -62,6 +71,7 @@ struct Entity {
     Faces faces;                                     // материалы (слоты зависят от формы, см. slotsOf); у комнаты — наружная поверхность
     Faces innerFaces;                                // материалы внутренней поверхности комнаты
     std::vector<std::vector<Layer>> surfaceFaces;     // индивидуальные материалы полигональных поверхностей меша
+    std::vector<SurfaceProperties> surfaceProperties; // физический тип и PBR-карты по surface id
     // Geometry produced by Boolean operations; vertex layout: pos(3), normal(3), uv(2).
     std::vector<float> geometry;
     std::vector<int> geometrySurface;                 // surface id per triangle for custom geometry
@@ -304,6 +314,15 @@ struct Scene {
             for (size_t surface = 0; surface < e.surfaceFaces.size(); ++surface)
                 if (!e.surfaceFaces[surface].empty())
                     f << "sf id=" << e.id << " index=" << surface << " layers=" << layersStr(e.surfaceFaces[surface]) << "\n";
+            for (size_t surface = 0; surface < e.surfaceProperties.size(); ++surface) {
+                const SurfaceProperties& properties = e.surfaceProperties[surface];
+                if (properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
+                    !properties.normalMap.empty() || !properties.roughnessMap.empty())
+                    f << "sp id=" << e.id << " index=" << surface
+                      << " type=" << enc(properties.type) << " friction=" << properties.friction
+                      << " normal=" << enc(properties.normalMap)
+                      << " roughness=" << enc(properties.roughnessMap) << "\\n";
+            }
             if (!e.geometry.empty()) {
                 f << "g id=" << e.id << " slots=";
                 for (int i = 0; i < 6; ++i) { if (i) f << ","; f << e.geometryFirst[i] << "," << e.geometryCount[i]; }
@@ -428,6 +447,24 @@ struct Scene {
                 if (e && index < 1000000u && !layers.empty()) {
                     if (e->surfaceFaces.size() <= index) e->surfaceFaces.resize(index + 1);
                     e->surfaceFaces[index] = parseLayers(layers);
+                }
+            }
+            else if (t == "sp") {
+                int id = -1; size_t index = 0; SurfaceProperties properties; std::string w;
+                while (s >> w) {
+                    auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "id") id = std::stoi(v);
+                    else if (k == "index") index = static_cast<size_t>(std::stoull(v));
+                    else if (k == "type") properties.type = dec(v);
+                    else if (k == "friction") properties.friction = std::clamp(std::stof(v), 0.f, 4.f);
+                    else if (k == "normal") properties.normalMap = dec(v);
+                    else if (k == "roughness") properties.roughnessMap = dec(v);
+                }
+                Entity* e = get(id);
+                if (e && index < 1000000u) {
+                    if (e->surfaceProperties.size() <= index) e->surfaceProperties.resize(index + 1);
+                    e->surfaceProperties[index] = std::move(properties);
                 }
             }
             else if (t == "gs") {
