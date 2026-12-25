@@ -2004,7 +2004,7 @@ int main(int argc, char** argv) {
                             size_t selectedSurfaceCount = 0; for (const auto& entry : selectedSurfaces) selectedSurfaceCount += entry.second.size();
                             if (e->surfaceFaces.size() <= (size_t)selectedSurfaceId) e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
                             ImGui::Text("Active surface: %d (object %d) | Shared group: %d", selectedSurfaceId, e->id, (int)selectedSurfaceCount);
-                            ImGui::TextDisabled("Texture selection and edited material values apply to the selected group.");
+                            ImGui::TextDisabled("Changing the texture manually applies it to every selected surface. Other material settings stay local.");
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
@@ -2017,7 +2017,7 @@ int main(int argc, char** argv) {
                             }
                         }
                         auto& L = *activeLayers; int rm = -1, mv = -1, mvd = 0;
-                        auto applySurfaceLayerEdit = [&](size_t layerIndex, auto editLayer) {
+                        auto applySurfaceTextureEdit = [&](size_t layerIndex, const std::string& texture) {
                             if (!surfaceMaterial) return;
                             for (const auto& entry : selectedSurfaces) {
                                 Entity* target = edit.get(entry.first); if (!target) continue;
@@ -2027,7 +2027,7 @@ int main(int argc, char** argv) {
                                         target->surfaceFaces.resize((size_t)surfaceId + 1);
                                     auto& targetLayers = target->surfaceFaces[(size_t)surfaceId];
                                     if (targetLayers.size() <= layerIndex) targetLayers.resize(layerIndex + 1);
-                                    editLayer(targetLayers[layerIndex]);
+                                    targetLayers[layerIndex].tex = texture;
                                 }
                             }
                         };
@@ -2036,18 +2036,14 @@ int main(int argc, char** argv) {
                             if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
                             ImGui::BeginGroup();
                             const bool textureEdited = texCombo("Texture", l.tex, texFiles);
-                            if (textureEdited) applySurfaceLayerEdit(i, [&](Layer& dst) { dst.tex = l.tex; });
+                            if (textureEdited) applySurfaceTextureEdit(i, l.tex);
                             const bool tintEdited = ImGui::ColorEdit3("Tint", &l.tint.x);
-                            if (tintEdited) applySurfaceLayerEdit(i, [&](Layer& dst) { dst.tint = l.tint; });
+                            
                             ImGui::EndGroup();
-                            if (ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f))
-                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.scale = l.scale; });
-                            if (ImGui::DragFloat2("Offset", &l.offset.x, 0.01f))
-                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.offset = l.offset; });
-                            if (ImGui::DragFloat("UV rotation (degrees)", &l.rotation, 1.f, -360.f, 360.f))
-                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.rotation = l.rotation; });
-                            if (ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f))
-                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.opacity = l.opacity; });
+                            ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f);
+                            ImGui::DragFloat2("Offset", &l.offset.x, 0.01f);
+                            ImGui::DragFloat("UV rotation (degrees)", &l.rotation, 1.f, -360.f, 360.f);
+                            ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f);
                             ImGui::Combo("Blend", &l.mode, "Mix\0Multiply\0Add\0");
                             ImGui::Checkbox("Tile per meter (world size)", &l.world);
                             if (ImGui::SmallButton("Raise") && i + 1 < L.size()) { mv = (int)i; mvd = 1; }
