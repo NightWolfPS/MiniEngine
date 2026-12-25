@@ -1999,6 +1999,7 @@ int main(int argc, char** argv) {
                             size_t selectedSurfaceCount = 0; for (const auto& entry : selectedSurfaces) selectedSurfaceCount += entry.second.size();
                             if (e->surfaceFaces.size() <= (size_t)selectedSurfaceId) e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
                             ImGui::Text("Active surface: %d (object %d) | Shared group: %d", selectedSurfaceId, e->id, (int)selectedSurfaceCount);
+                            ImGui::TextDisabled("Texture selection and edited material values apply to the selected group.");
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
