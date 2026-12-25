@@ -97,8 +97,11 @@ struct Renderer {
         const char* vs = R"(#version 330 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN; layout(location=2) in vec2 aUV;
 uniform mat4 uM; uniform mat3 uN; uniform mat4 uVP;
+uniform sampler2D uDisplacementMap; uniform float uHasDisplacementMap; uniform float uDisplacementScale;
+uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 out vec3 vN; out vec3 vP; out vec2 vUV;
-void main(){ vec4 w = uM*vec4(aPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
+vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p= uSurfaceUVScale*0.5 + r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
+void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=texture(uDisplacementMap,materialUV(aUV)).r; localPos += normalize(aN)*((h-0.5)*2.0*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
         const char* fs = R"(#version 330 core
 in vec3 vN; in vec3 vP; in vec2 vUV; out vec4 o;
 uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
@@ -137,8 +140,10 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 }
 // слои материала грани (до 4)
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
-uniform sampler2D uNormalMap; uniform sampler2D uRoughnessMap;
-uniform float uHasNormalMap; uniform float uHasRoughnessMap;
+uniform sampler2D uNormalMap; uniform sampler2D uRoughnessMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
+uniform float uHasNormalMap; uniform float uHasRoughnessMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap;
+uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
+vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
 uniform int uNLay; uniform vec3 uLTint[4]; uniform vec2 uLScale[4]; uniform vec2 uLOff[4];
 uniform float uLOp[4]; uniform float uLMode[4]; uniform float uLWorld[4]; uniform float uLHas[4]; uniform float uLRot[4]; uniform vec2 uFaceSize;
 vec4 samp(int i, vec2 uv){ if(i==0) return texture(uTex0,uv); if(i==1) return texture(uTex1,uv); if(i==2) return texture(uTex2,uv); return texture(uTex3,uv); }
@@ -162,26 +167,29 @@ void main(){
     else if(uLMode[i]<1.5) base = mix(base, base*lc, a);
     else base += lc*a;
   }
+  vec2 surfaceUV = materialUV(vUV);
   vec3 N = normalize(vN);
   if(uHasNormalMap > 0.5){
     vec3 dp1 = dFdx(vP), dp2 = dFdy(vP);
-    vec2 duv1 = dFdx(vUV), duv2 = dFdy(vUV);
+    vec2 duv1 = dFdx(surfaceUV), duv2 = dFdy(surfaceUV);
     vec3 T = dp1*duv2.y - dp2*duv1.y;
     vec3 B = -dp1*duv2.x + dp2*duv1.x;
     if(dot(T,T) > 1e-12 && dot(B,B) > 1e-12){
       T = normalize(T); B = normalize(B);
-      vec3 mapped = texture(uNormalMap, vUV).xyz*2.0-1.0;
+      vec3 mapped = texture(uNormalMap, surfaceUV).xyz*2.0-1.0;
       N = normalize(mat3(T, B, N)*mapped);
     }
   }
-  float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, vUV).r, 0.04, 1.0) : 0.65;
+  float roughness = uHasRoughnessMap > 0.5 ? clamp(texture(uRoughnessMap, surfaceUV).r, 0.04, 1.0) : 0.65;
   float specPower = mix(128.0, 4.0, roughness*roughness);
   float specStrength = mix(0.45, 0.015, roughness);
+  vec3 specularMask = uHasSpecularMap > 0.5 ? texture(uSpecularMap, surfaceUV).rgb : vec3(1.0);
+  float ambientMask = uHasAmbientMap > 0.5 ? texture(uAmbientMap, surfaceUV).r : 1.0;
   vec3 V = normalize(uCam-vP);
   vec3 Ls = uSunDir;
   float sv = (uZone == 0) ? sunShadow(N) : 0.0;                 // солнце светит только снаружи: внутри комнат его нет
-  vec3 light = uAmbient*(uZone != 0 ? uRoomAmb : 1.0) + vec3(uSun*max(dot(N,Ls),0.0)*sv);
-  vec3 spec = vec3(pow(max(dot(N,normalize(Ls+V)),0.0),specPower)*specStrength*uSun*sv);
+  vec3 light = uAmbient*ambientMask*(uZone != 0 ? uRoomAmb : 1.0) + vec3(uSun*max(dot(N,Ls),0.0)*sv);
+  vec3 spec = vec3(pow(max(dot(N,normalize(Ls+V)),0.0),specPower)*specStrength*uSun*sv)*specularMask;
   for(int i=0;i<uNL;i++){
     if(uLZone[i] != uZone) continue;                            // свет не проходит сквозь стены комнат ни внутрь, ни наружу
     vec3 Lv = uLP[i]-vP; float dist = length(Lv); vec3 Ld = Lv/max(dist,1e-4);
@@ -189,7 +197,7 @@ void main(){
     float vis = 1.0;
     if(uLSh[i] > -0.5){ int k = int(uLSh[i]+0.5); vis = pointShadow(k, uLP[i], uLFar[k], N); }
     light += uLC[i]*max(dot(N,Ld),0.0)*a*vis;
-    spec  += uLC[i]*pow(max(dot(N,normalize(Ld+V)),0.0),specPower)*specStrength*a*vis;
+    spec  += uLC[i]*pow(max(dot(N,normalize(Ld+V)),0.0),specPower)*specStrength*a*vis*specularMask;
   }
   vec3 c = base*light+spec;
   if(uUnlit>0.5) c = uColor;
@@ -321,16 +329,27 @@ void main(){
             glUniform3fv(U("uColor"), 1, glm::value_ptr(color)); glUniform1f(U("uHL"), hl); glUniform1f(U("uUnlit"), unlit);
             glDrawArrays(GL_TRIANGLES, first, count);
         };
-        // Карты поверхности используют отдельные юниты 9 и 10 (0..3 = albedo, 4..8 = shadow).
+        // Карты поверхности: 9 normal, 10 roughness, 11 displacement, 12 specular, 13 ambient.
         auto setSurfaceMaps = [&](const SurfaceProperties* properties) {
             const GLuint normal = properties && !properties->normalMap.empty() ? texture(properties->normalMap) : 0;
             const GLuint roughness = properties && !properties->roughnessMap.empty() ? texture(properties->roughnessMap) : 0;
+            const GLuint displacement = properties && !properties->displacementMap.empty() ? texture(properties->displacementMap) : 0;
+            const GLuint specular = properties && !properties->specularMap.empty() ? texture(properties->specularMap) : 0;
+            const GLuint ambient = properties && !properties->ambientMap.empty() ? texture(properties->ambientMap) : 0;
             glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, normal);
             glActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D, roughness);
+            glActiveTexture(GL_TEXTURE11); glBindTexture(GL_TEXTURE_2D, displacement);
+            glActiveTexture(GL_TEXTURE12); glBindTexture(GL_TEXTURE_2D, specular);
+            glActiveTexture(GL_TEXTURE13); glBindTexture(GL_TEXTURE_2D, ambient);
             glActiveTexture(GL_TEXTURE0);
             glUniform1i(U("uNormalMap"), 9); glUniform1i(U("uRoughnessMap"), 10);
+            glUniform1i(U("uDisplacementMap"), 11); glUniform1i(U("uSpecularMap"), 12); glUniform1i(U("uAmbientMap"), 13);
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
             glUniform1f(U("uHasRoughnessMap"), roughness ? 1.f : 0.f);
+            glUniform1f(U("uHasDisplacementMap"), displacement ? 1.f : 0.f);
+            glUniform1f(U("uHasSpecularMap"), specular ? 1.f : 0.f);
+            glUniform1f(U("uHasAmbientMap"), ambient ? 1.f : 0.f);
+            glUniform1f(U("uDisplacementScale"), properties ? properties->displacementScale : 0.05f);
         };
         // слои одной грани -> uniform'ы и текстурные юниты 0..3
         auto setLayers = [&](const std::vector<Layer>& L, glm::vec2 faceSize) {
@@ -344,6 +363,17 @@ void main(){
             }
             glActiveTexture(GL_TEXTURE0);
             glUniform1i(U("uNLay"), n); glUniform2f(U("uFaceSize"), faceSize.x, faceSize.y);
+            if (n > 0) {
+                const Layer& mainLayer = L[0];
+                const glm::vec2 uvScale = (mainLayer.world ? faceSize : glm::vec2(1.f)) * mainLayer.scale;
+                glUniform2f(U("uSurfaceUVScale"), uvScale.x, uvScale.y);
+                glUniform2f(U("uSurfaceUVOffset"), mainLayer.offset.x, mainLayer.offset.y);
+                glUniform1f(U("uSurfaceUVRotation"), mainLayer.rotation);
+            } else {
+                glUniform2f(U("uSurfaceUVScale"), 1.f, 1.f);
+                glUniform2f(U("uSurfaceUVOffset"), 0.f, 0.f);
+                glUniform1f(U("uSurfaceUVRotation"), 0.f);
+            }
             glUniform3fv(U("uLTint"), 4, &tint[0].x); glUniform2fv(U("uLScale"), 4, &sc[0].x); glUniform2fv(U("uLOff"), 4, &of[0].x);
             glUniform1fv(U("uLOp"), 4, op); glUniform1fv(U("uLMode"), 4, md); glUniform1fv(U("uLWorld"), 4, wd); glUniform1fv(U("uLHas"), 4, hs); glUniform1fv(U("uLRot"), 4, rot);
         };
