@@ -1837,14 +1837,15 @@ int main(int argc, char** argv) {
                         ImGui::SliderFloat("Friction", &properties.friction, 0.f, 2.f, "%.2f");
                         ImGui::Separator(); ImGui::TextUnformatted("Surface maps");
                         textField("Normal map", properties.normalMap);
-                        textField("Roughness map", properties.roughnessMap);
+                        ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
                         textField("Displacement map", properties.displacementMap);
                         ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
                         textField("Specular map", properties.specularMap);
                         textField("Ambient map", properties.ambientMap);
-                        ImGui::TextDisabled("All maps use the first albedo layer's Tile scale, offset and rotation.");
-                        ImGui::TextDisabled("Normal: tangent RGB; Roughness / Specular / Ambient: R channel.");
-                        ImGui::TextDisabled("Displacement: centered height (0.5 = no offset), vertex-based.");
+                        ImGui::TextDisabled("Maps use the first albedo layer's Tile scale, offset and rotation.");
+                        ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
+                        ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
+                        ImGui::TextDisabled("Vertex displacement needs subdivided geometry for fine detail.");
                         size_t applyCount = 0;
                         for (const auto& entry : selectedSurfaces) applyCount += entry.second.size();
                         if (applyCount > 1 && ImGui::Button("Apply to all selected surfaces")) {
