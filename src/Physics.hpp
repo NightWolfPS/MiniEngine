@@ -143,13 +143,13 @@ class PhysicsWorld {
 
     JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) {
         const glm::vec3 scale = glm::max(glm::abs(e.scale), glm::vec3(1e-3f));
-        if (e.mesh == "sphere") {
+        if (e.mesh == "sphere" && (!forceStatic || e.surfaceProperties.empty())) {
             JPH::SphereShapeSettings settings(0.5f * std::max(scale.x, std::max(scale.y, scale.z)));
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
         }
-        if (e.mesh == "cube" || e.mesh == "none") {
+        if (e.mesh == "none" || (e.mesh == "cube" && (!forceStatic || e.surfaceProperties.empty()))) {
             const float convexRadius = std::min(0.02f, 0.49f * std::min(scale.x, std::min(scale.y, scale.z)));
             JPH::BoxShapeSettings settings(jvec(scale * 0.5f), convexRadius);
             auto result = settings.Create();
