@@ -363,8 +363,14 @@ void main(){
                 m = worldOf(e) * glm::scale(glm::mat4(1), e.scale);
             }
             const bool objectSelected = k == selected || (selectedMany && selectedMany->count(k));
-            const bool hasSurfaceMaterials = !e.surfaceFaces.empty() &&
+            const bool hasSurfaceLayerMaterials = !e.surfaceFaces.empty() &&
                 std::any_of(e.surfaceFaces.begin(), e.surfaceFaces.end(), [](const auto& layers) { return !layers.empty(); });
+            const bool hasSurfacePbrProperties = !e.surfaceProperties.empty() &&
+                std::any_of(e.surfaceProperties.begin(), e.surfaceProperties.end(), [](const SurfaceProperties& properties) {
+                    return properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
+                        !properties.normalMap.empty() || !properties.roughnessMap.empty();
+                });
+            const bool hasSurfaceMaterials = hasSurfaceLayerMaterials || hasSurfacePbrProperties;
             const float objectHighlight = surfaceMode ? 0.f : (objectSelected ? 1.f : 0.f);
             glUniform1i(U("uZone"), iso ? s.rooms->zoneAt(glm::vec3(m[3])) : 0);
             bool anyFaceLayers = false;
