@@ -703,6 +703,7 @@ void main() {
         }
         glUniform1i(U("uZone"), 0);
         glUniform1i(U("uNLay"), 0);
+        setSurfaceMaps(nullptr); // Gizmos must not inherit the last room surface reflection/material state.
         if (gizmos) {   // каркасы для света / спавна / триггеров (только в редакторе)
             static Entity boxEnt; const MeshData& bm = getMesh(boxEnt); GLMesh& bg = gl(bm); glBindVertexArray(bg.vao);
             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
