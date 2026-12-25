@@ -16,6 +16,9 @@ struct Renderer {
     GLuint reflectionProg = 0, reflectionVao = 0;
     int reflectionWidth = 0, reflectionHeight = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
+    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0; };
+    std::unordered_map<uint64_t, PlanarTarget> planarTargets;
+    uint64_t planarFrame = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
@@ -214,12 +217,12 @@ struct Renderer {
     void init() {
         const char* vs = R"(#version 330 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN; layout(location=2) in vec2 aUV;
-uniform mat4 uM; uniform mat3 uN; uniform mat4 uVP;
+uniform mat4 uM; uniform mat3 uN; uniform mat4 uVP; uniform vec4 uClipPlane; uniform float uClipEnabled;
 uniform sampler2D uDisplacementMap; uniform float uHasDisplacementMap; uniform float uDisplacementScale;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 out vec3 vN; out vec3 vP; out vec2 vUV;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p= uSurfaceUVScale*0.5 + r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
-void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*(h*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_Position=uVP*w; })";
+void main(){ vec3 localPos=aPos; if(uHasDisplacementMap>0.5){ float h=textureLod(uDisplacementMap,materialUV(aUV),0.0).r; localPos += normalize(aN)*(h*uDisplacementScale); } vec4 w=uM*vec4(localPos,1); vP=w.xyz; vN=normalize(uN*aN); vUV=aUV; gl_ClipDistance[0] = uClipEnabled > 0.5 ? dot(w, uClipPlane) : 1.0; gl_Position=uVP*w; })";
         const char* fs = R"(#version 330 core
 in vec3 vN; in vec3 vP; in vec2 vUV; layout(location=0) out vec4 o; layout(location=1) out vec4 oReflectionData;
 uniform vec3 uColor; uniform float uHL; uniform vec3 uCam; uniform float uUnlit;
@@ -260,6 +263,7 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uNormalMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
 uniform samplerCube uEnvironment; uniform float uReflectionMode;
+uniform sampler2D uPlanarReflection; uniform mat4 uPlanarVP; uniform float uPlanarEnabled;
 uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness; uniform float uReflectionStrength;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
@@ -324,6 +328,18 @@ void main(){
     vec3 env = textureLod(uEnvironment, reflectedDir, roughness * 8.0).rgb;
     c = mix(c, env, clamp(uReflectionStrength, 0.0, 1.0));
   }
+  if(uPlanarEnabled > 0.5){
+    vec4 planarClip = uPlanarVP * vec4(vP, 1.0);
+    if(planarClip.w > 1e-5){
+      vec2 planarUV = planarClip.xy / planarClip.w * 0.5 + 0.5;
+      if(planarUV.x >= 0.0 && planarUV.x <= 1.0 && planarUV.y >= 0.0 && planarUV.y <= 1.0){
+        vec2 planarSize = vec2(textureSize(uPlanarReflection, 0));
+        float maxLod = floor(log2(max(planarSize.x, planarSize.y)));
+        vec3 planar = textureLod(uPlanarReflection, planarUV, roughness * maxLod).rgb;
+        c = mix(c, planar, clamp(uReflectionStrength, 0.0, 1.0));
+      }
+    }
+  }
   if(uUnlit>0.5) c = uColor;
   c = mix(c, vec3(1.0,0.7,0.1), uHL*0.5);
   vec2 octN = N.xy / (abs(N.x) + abs(N.y) + abs(N.z));
@@ -338,6 +354,7 @@ void main(){
         for (int i = 0; i < 4; i++) glUniform1i(uniform(prog, ("uTex" + std::to_string(i)).c_str()), i);
         glUniform1i(uniform(prog, "uSunShadow"), 4); glUniform1i(uniform(prog, "uPCube0"), 5); glUniform1i(uniform(prog, "uPCube1"), 6); glUniform1i(uniform(prog, "uPCube2"), 7); glUniform1i(uniform(prog, "uPCube3"), 8);
         glUniform1i(uniform(prog, "uEnvironment"), 14);
+        glUniform1i(uniform(prog, "uPlanarReflection"), 15);
         // шейдер прохода теней: только глубина
         const char* dvs = "#version 330 core\nlayout(location=0) in vec3 aPos; uniform mat4 uM; uniform mat4 uVP; void main(){ gl_Position = uVP*uM*vec4(aPos,1.0); }";
         const char* dfs = "#version 330 core\nvoid main(){}";
@@ -513,9 +530,9 @@ void main() {
         glEnable(GL_DEPTH_TEST);
     }
 
-    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_map<int, std::unordered_set<int>>* selectedSurfaces = nullptr) {
-        resources.beginFrame();
-        const bool renderReflections = std::any_of(s.ents.begin(), s.ents.end(), [](const auto& entry) {
+    void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos, const std::unordered_set<int>* selectedMany = nullptr, bool surfaceMode = false, int surfaceEntity = -1, int surfaceId = -1, const std::unordered_map<int, std::unordered_set<int>>* selectedSurfaces = nullptr, bool planarCapture = false, glm::vec4 captureClipPlane = glm::vec4(0.f)) {
+        if (!planarCapture) resources.beginFrame();
+        const bool renderReflections = !planarCapture && std::any_of(s.ents.begin(), s.ents.end(), [](const auto& entry) {
             return std::any_of(entry.second.surfaceProperties.begin(), entry.second.surfaceProperties.end(),
                 [](const SurfaceProperties& p) { return p.reflectionStrength > 0.003f && p.reflectionMode == 0; });
         });
@@ -533,6 +550,8 @@ void main() {
             return worldCache.emplace(e.id, s.world(e)).first->second;
         };
         glUniformMatrix4fv(U("uVP"), 1, GL_FALSE, glm::value_ptr(proj * view));
+        glUniform1f(U("uClipEnabled"), planarCapture ? 1.f : 0.f);
+        glUniform4fv(U("uClipPlane"), 1, glm::value_ptr(captureClipPlane));
         glUniform3fv(U("uCam"), 1, glm::value_ptr(cam));
         glUniform3fv(U("uAmbient"), 1, glm::value_ptr(s.ambient)); glUniform1f(U("uSun"), s.sun);
 
@@ -557,7 +576,8 @@ void main() {
         for (size_t i = 0; i < ls.size(); i++) lzone[i] = ls[i].zone;
         glm::mat4 sunVP(1.f); float sunTexel = 0.1f; bool sunOn = false;
         GLint vpOld[4]; glGetIntegerv(GL_VIEWPORT, vpOld);
-        if (s.shadows) {
+        GLint framebufferOld = 0; glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebufferOld);
+        if (s.shadows && !planarCapture) {
             ensureShadowMaps(std::max(512, std::min(4096, s.shadowRes)));
             glUseProgram(depthProg);
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.f, 4.f);
@@ -606,7 +626,7 @@ void main() {
                 }
                 k++;
             }
-            glDisable(GL_POLYGON_OFFSET_FILL); glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(vpOld[0], vpOld[1], vpOld[2], vpOld[3]);
+            glDisable(GL_POLYGON_OFFSET_FILL); glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebufferOld); glViewport(vpOld[0], vpOld[1], vpOld[2], vpOld[3]);
             glUseProgram(prog);
         }
         glUniformMatrix4fv(U("uSunVP"), 1, GL_FALSE, glm::value_ptr(sunVP)); glUniform3fv(U("uSunDir"), 1, glm::value_ptr(s.sunDir()));
@@ -652,9 +672,12 @@ void main() {
             glUniform1i(U("uDisplacementMap"), 11); glUniform1i(U("uSpecularMap"), 12); glUniform1i(U("uAmbientMap"), 13);
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
             glUniform1f(U("uRoughness"), properties ? properties->roughness : 0.65f);
-            glUniform1f(U("uReflectionStrength"), properties ? properties->reflectionStrength : 0.f);
-            const int reflectionMode = properties ? properties->reflectionMode : 0;
-            const GLuint environment = properties && reflectionMode == 1 && !properties->reflectionHdri.empty() ? environmentCubemap(properties->reflectionHdri) : 0;
+            glUniform1f(U("uReflectionStrength"), properties && !planarCapture ? properties->reflectionStrength : 0.f);
+            const int reflectionMode = properties && !planarCapture ? properties->reflectionMode : 0;
+            const GLuint environment = properties && !planarCapture && reflectionMode == 1 && !properties->reflectionHdri.empty() ? environmentCubemap(properties->reflectionHdri) : 0;
+            glActiveTexture(GL_TEXTURE15); glBindTexture(GL_TEXTURE_2D, 0);
+            glUniform1f(U("uPlanarEnabled"), 0.f);
+            glUniformMatrix4fv(U("uPlanarVP"), 1, GL_FALSE, glm::value_ptr(glm::mat4(1.f)));
             glActiveTexture(GL_TEXTURE14); glBindTexture(GL_TEXTURE_CUBE_MAP, environment);
             glUniform1f(U("uReflectionMode"), environment ? (float)reflectionMode : 0.f);
             glUniform1f(U("uHasDisplacementMap"), displacement ? 1.f : 0.f);
@@ -664,6 +687,19 @@ void main() {
         };
         // слои одной грани -> uniform'ы и текстурные юниты 0..3
         static const std::vector<Layer> noLayers;
+        auto setPlanarSurface = [&](const SurfaceProperties* properties, uint64_t surfaceKey) {
+            if (planarCapture || !properties || properties->reflectionMode != 2 || properties->reflectionStrength <= 0.003f) {
+                glActiveTexture(GL_TEXTURE15); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+                glUniform1f(U("uPlanarEnabled"), 0.f); return;
+            }
+            auto it = planarTargets.find(surfaceKey);
+            if (it == planarTargets.end() || !it->second.color) {
+                glUniform1f(U("uPlanarEnabled"), 0.f); return;
+            }
+            glActiveTexture(GL_TEXTURE15); glBindTexture(GL_TEXTURE_2D, it->second.color); glActiveTexture(GL_TEXTURE0);
+            glUniformMatrix4fv(U("uPlanarVP"), 1, GL_FALSE, glm::value_ptr(it->second.vp));
+            glUniform1f(U("uPlanarEnabled"), 1.f);
+        };
         auto setLayers = [&](const std::vector<Layer>& L, glm::vec2 faceSize) {
             int n = (int)std::min<size_t>(4, L.size());
             glm::vec3 tint[4]; glm::vec2 sc[4], of[4]; float op[4] = {}, md[4] = {}, wd[4] = {}, hs[4] = {}, rot[4] = {};
@@ -810,6 +846,7 @@ void main() {
                     if (layers) setLayers(*layers, faceSize);
                     else setLayers(noLayers, faceSize);
                     setSurfaceMaps(surfaceProperties);
+                    setPlanarSurface(surfaceProperties, ((uint64_t)(uint32_t)k << 32) | (uint32_t)sid);
                     const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
                     const bool faceSelected = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end() ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                     drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
@@ -838,6 +875,7 @@ void main() {
             const SurfaceProperties* roomProperties = b.surface >= 0 && static_cast<size_t>(b.surface) < re->surfaceProperties.size()
                 ? &re->surfaceProperties[static_cast<size_t>(b.surface)] : nullptr;
             setSurfaceMaps(roomProperties);
+            setPlanarSurface(roomProperties, ((uint64_t)(uint32_t)b.ent << 32) | (uint32_t)b.surface);
             const auto roomSelectionIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(b.ent) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
             const bool roomSurfaceSelected = surfaceMode && selectedSurfaces && roomSelectionIt != selectedSurfaces->end() ? roomSelectionIt->second.count(b.surface) != 0 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
             const float roomHighlight = surfaceMode
@@ -896,7 +934,7 @@ void main() {
                 ++it;
             }
         }
-        resources.collectUnused();
+        if (!planarCapture) resources.collectUnused();
     }
 
     // Call while the OpenGL context is still current.
@@ -904,6 +942,12 @@ void main() {
         resources.clear();
         for (auto& entry : environmentCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
+        for (auto& entry : planarTargets) {
+            if (entry.second.color) glDeleteTextures(1, &entry.second.color);
+            if (entry.second.depth) glDeleteTextures(1, &entry.second.depth);
+            if (entry.second.fbo) glDeleteFramebuffers(1, &entry.second.fbo);
+        }
+        planarTargets.clear();
         for (auto& [key, entry] : roomGL) {
             if (entry.mesh.vbo) glDeleteBuffers(1, &entry.mesh.vbo);
             if (entry.mesh.vao) glDeleteVertexArrays(1, &entry.mesh.vao);
