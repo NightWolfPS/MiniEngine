@@ -21,6 +21,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/PhysicsMaterialSimple.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -102,6 +103,7 @@ class PhysicsWorld {
     std::unordered_map<int, bool> lastLockRot;
     std::unordered_map<int, uint64_t> lastShapeKey;
     std::unordered_map<int, JPH::BodyID> roomBodies;
+    std::unordered_map<const JPH::PhysicsMaterial*, float> surfaceFrictionByMaterial;
     std::unordered_map<int, uint64_t> roomBodyHashes;
     uint64_t roomVersion = 0;
     std::chrono::steady_clock::time_point lastRoomRebuild{};
@@ -139,7 +141,7 @@ class PhysicsWorld {
         return glm::degrees(glm::vec3(pitch, yaw, roll));
     }
 
-    JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) const {
+    JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) {
         const glm::vec3 scale = glm::max(glm::abs(e.scale), glm::vec3(1e-3f));
         if (e.mesh == "sphere") {
             JPH::SphereShapeSettings settings(0.5f * std::max(scale.x, std::max(scale.y, scale.z)));
@@ -159,18 +161,41 @@ class PhysicsWorld {
         if (forceStatic) {
             JPH::VertexList vertices;
             JPH::IndexedTriangleList triangles;
+            JPH::PhysicsMaterialList materials;
             vertices.reserve(mesh.v.size() / 8);
             triangles.reserve(mesh.v.size() / 24);
-            for (size_t i = 0; i + 23 < mesh.v.size(); i += 24) {
+
+            // Jolt supports a bounded material table per mesh. Quantize the editable
+            // friction value to 0.1 steps and share material entries between triangles.
+            materials.push_back(JPH::PhysicsMaterial::sDefault);
+            for (int bucket = 0; bucket <= 20; ++bucket) {
+                const float friction = static_cast<float>(bucket) / 10.f;
+                const std::string materialName = "surface_friction_" + std::to_string(bucket);
+                JPH::Ref<JPH::PhysicsMaterialSimple> material =
+                    new JPH::PhysicsMaterialSimple(materialName, JPH::Color::sGrey);
+                surfaceFrictionByMaterial[material.GetPtr()] = friction;
+                materials.push_back(material);
+            }
+
+            for (size_t i = 0, triangle = 0; i + 23 < mesh.v.size(); i += 24, ++triangle) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
                 for (int k = 0; k < 3; ++k) {
                     const size_t p = i + static_cast<size_t>(k) * 8;
                     vertices.emplace_back(mesh.v[p] * scale.x, mesh.v[p + 1] * scale.y, mesh.v[p + 2] * scale.z);
                 }
-                triangles.emplace_back(base, base + 1, base + 2);
+                int materialBucket = 10; // default friction = 1.0
+                if (triangle < mesh.triangleSurface.size()) {
+                    const int surfaceId = mesh.triangleSurface[triangle];
+                    if (surfaceId >= 0 && static_cast<size_t>(surfaceId) < e.surfaceProperties.size()) {
+                        const float friction = std::clamp(e.surfaceProperties[static_cast<size_t>(surfaceId)].friction, 0.f, 2.f);
+                        materialBucket = std::clamp(static_cast<int>(std::lround(friction * 10.f)), 0, 20);
+                    }
+                }
+                triangles.emplace_back(base, base + 1, base + 2,
+                    static_cast<JPH::uint>(materialBucket + 1));
             }
             if (triangles.empty()) return nullptr;
-            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles), std::move(materials));
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
@@ -638,6 +663,16 @@ public:
         return false;
     }
 
+    float surfaceFriction(int characterId) const {
+        auto it = characters.find(characterId);
+        if (it == characters.end() || !it->second ||
+            it->second->GetGroundState() != JPH::CharacterBase::EGroundState::OnGround)
+            return 1.f;
+        const JPH::PhysicsMaterial* material = it->second->GetGroundMaterial();
+        auto friction = surfaceFrictionByMaterial.find(material);
+        return friction == surfaceFrictionByMaterial.end() ? 1.f : friction->second;
+    }
+
     int raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance,
                 int ignoreEntity, float& distanceOut) const {
         if (!ready) return -1;
@@ -674,6 +709,7 @@ struct Physics {
     bool overlapsBox(glm::vec3 c, glm::vec3 h, glm::vec3 r, int ignore, int target) const {
         return world.overlapsBox(c, h, r, ignore, target);
     }
+    float surfaceFriction(int id) const { return world.surfaceFriction(id); }
     int raycast(glm::vec3 o, glm::vec3 d, float maxd, int ignore, float& t) {
         return world.raycast(o, d, maxd, ignore, t);
     }
