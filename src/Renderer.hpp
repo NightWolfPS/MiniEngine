@@ -291,7 +291,10 @@ uniform mat4 uView;
 uniform vec3 uCam;
 uniform vec2 uResolution;
 
-vec3 decodeOctahedron(vec2 e) {
+vec3 decodeOctahedron(vec2 encoded) {
+    // The G-buffer stores octahedral normal coordinates remapped from [-1, 1] to [0, 1].
+    // Restore the signed range before unfolding the lower hemisphere.
+    vec2 e = encoded * 2.0 - 1.0;
     vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
     if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * sign(n.xy);
     return normalize(n);
