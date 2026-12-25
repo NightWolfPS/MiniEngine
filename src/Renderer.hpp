@@ -263,7 +263,7 @@ float pointShadow(int k, vec3 lpos, float fp, vec3 N){
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uNormalMap; uniform sampler2D uSpecularMap; uniform sampler2D uAmbientMap;
 uniform samplerCube uEnvironment; uniform float uReflectionMode;
-uniform sampler2D uPlanarReflection; uniform mat4 uPlanarVP; uniform float uPlanarEnabled;
+uniform sampler2D uPlanarReflection; uniform mat4 uPlanarVP; uniform float uPlanarEnabled; uniform float uReflectionBlur;
 uniform float uHasNormalMap; uniform float uHasSpecularMap; uniform float uHasAmbientMap; uniform float uRoughness; uniform float uReflectionStrength;
 uniform vec2 uSurfaceUVScale; uniform vec2 uSurfaceUVOffset; uniform float uSurfaceUVRotation;
 vec2 materialUV(vec2 uv){ vec2 p=uv*uSurfaceUVScale; float a=radians(uSurfaceUVRotation); if(abs(a)>1e-6){ float cs=cos(a), sn=sin(a); mat2 r=mat2(cs,-sn,sn,cs); p=uSurfaceUVScale*0.5+r*(p-uSurfaceUVScale*0.5); } return p+uSurfaceUVOffset; }
@@ -335,7 +335,7 @@ void main(){
       if(planarUV.x >= 0.0 && planarUV.x <= 1.0 && planarUV.y >= 0.0 && planarUV.y <= 1.0){
         vec2 planarSize = vec2(textureSize(uPlanarReflection, 0));
         float maxLod = floor(log2(max(planarSize.x, planarSize.y)));
-        vec3 planar = textureLod(uPlanarReflection, planarUV, roughness * maxLod).rgb;
+        vec3 planar = textureLod(uPlanarReflection, planarUV, max(roughness, uReflectionBlur) * maxLod).rgb;
         c = mix(c, planar, clamp(uReflectionStrength, 0.0, 1.0));
       }
     }
@@ -564,6 +564,7 @@ void main() {
         std::unordered_map<uint64_t, uint64_t> planarSurfaceKeys;
         std::unordered_map<uint64_t, glm::vec4> planarPlanes;
         std::unordered_map<uint64_t, int> planarResolutions;
+        std::unordered_map<uint64_t, float> planarClipBiases;
         auto surfaceLookupKey = [](int entityId, int sid) {
             return ((uint64_t)(uint32_t)entityId << 32) | (uint32_t)sid;
         };
@@ -605,6 +606,9 @@ void main() {
             auto it = planarResolutions.find(key);
             if (it == planarResolutions.end()) planarResolutions.emplace(key, resolution);
             else it->second = std::max(it->second, resolution);
+            auto biasIt = planarClipBiases.find(key);
+            if (biasIt == planarClipBiases.end()) planarClipBiases.emplace(key, properties.reflectionClipBias);
+            else biasIt->second = std::max(biasIt->second, properties.reflectionClipBias);
         };
         if (!planarCapture) {
             for (const auto& [id, entity] : s.ents) {
@@ -686,7 +690,7 @@ void main() {
                 glDrawBuffer(GL_COLOR_ATTACHMENT0);
                 glEnable(GL_CLIP_DISTANCE0);
                 glm::vec4 clipPlane = plane;
-                clipPlane.w -= 0.015f; // keep geometry on the camera side, excluding the mirror itself
+                clipPlane.w -= planarClipBiases[key]; // keep geometry on the camera side, excluding the mirror itself
                 draw(s, reflectedView, proj, reflectedCam, -1, skipId, false, nullptr, false, -1, -1, nullptr, true, clipPlane);
                 glDisable(GL_CLIP_DISTANCE0);
                 glBindTexture(GL_TEXTURE_2D, target.color);
@@ -819,6 +823,7 @@ void main() {
             glUniform1f(U("uHasNormalMap"), normal ? 1.f : 0.f);
             glUniform1f(U("uRoughness"), properties ? properties->roughness : 0.65f);
             glUniform1f(U("uReflectionStrength"), properties && !planarCapture ? properties->reflectionStrength : 0.f);
+            glUniform1f(U("uReflectionBlur"), properties && !planarCapture ? properties->reflectionBlur : 0.f);
             const int reflectionMode = properties && !planarCapture ? properties->reflectionMode : 0;
             const GLuint environment = properties && !planarCapture && reflectionMode == 1 && !properties->reflectionHdri.empty() ? environmentCubemap(properties->reflectionHdri) : 0;
             glActiveTexture(GL_TEXTURE15); glBindTexture(GL_TEXTURE_2D, 0);
