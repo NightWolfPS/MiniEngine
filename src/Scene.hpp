@@ -55,6 +55,7 @@ struct Entity {
     //   torus: sides = сегменты кольца, rings = сегменты трубки, inner = толщина трубки
     int sides = 4, rings = 8; float inner = 0.3f; bool smooth = false;
     int stairSteps = 8; float stairStepHeight = 0.125f; // число ступеней и высота подъёма в локальных единицах
+    bool stairRamp = false, stairSlantedUnderside = false; // сплошная верхняя рампа и наклонное днище
     float ringR = -1.f;                              // служебное: радиус кольца тора для полости комнаты (не сохраняется)
     // Комната: примитив становится полым (толщина стены wall). Перекрывающиеся комнаты со stitch=true сшиваются проходами.
     bool room = false, stitch = true; float wall = 0.3f; glm::vec3 innerColor{0.85f, 0.85f, 0.8f};   // smooth = сглаженные нормали
@@ -92,7 +93,7 @@ inline void defaultShape(Entity& e, const std::string& mesh) {
     if (mesh == "cone")   { e.sides = 24; e.rings = 8;  e.smooth = true; }
     if (mesh == "sphere") { e.sides = 24; e.rings = 12; e.smooth = true; }
     if (mesh == "torus")  { e.sides = 28; e.rings = 14; e.inner = 0.3f; e.smooth = true; }
-    if (mesh == "stairs") { e.stairSteps = 8; e.stairStepHeight = 0.125f; e.smooth = false; }
+    if (mesh == "stairs") { e.stairSteps = 8; e.stairStepHeight = 0.125f; e.stairRamp = false; e.stairSlantedUnderside = false; e.smooth = false; }
 }
 
 struct RoomData;   // см. Rooms.hpp — собранная геометрия комнат
@@ -281,7 +282,7 @@ struct Scene {
               << " mesh=" << tok(e.mesh) << " script=" << tok(e.script) << " action=" << tok(e.action) << " target=" << tok(e.target)
               << " pos=" << s3(e.pos) << " rot=" << s3(e.rot) << " scale=" << s3(e.scale) << " color=" << s3(e.color)
               << " body=" << e.body << " dynamic=" << e.dynamic << " lockrot=" << e.lockrot << " mass=" << e.mass << " intensity=" << e.intensity << " range=" << e.range << " shadow=" << (int)e.shadow << " room=" << (int)e.room << " rgeom=" << (int)e.roomBooleanGeometry << " wall=" << e.wall << " stitch=" << (int)e.stitch << " icolor=" << s3(e.innerColor)
-              << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth << "," << e.stairSteps << "," << e.stairStepHeight
+              << " shape=" << e.sides << "," << e.rings << "," << e.inner << "," << (int)e.smooth << "," << e.stairSteps << "," << e.stairStepHeight << "," << (int)e.stairRamp << "," << (int)e.stairSlantedUnderside
               << " pmesh=" << enc(e.playerMesh) << " pscript=" << enc(e.playerScript)
               << " pscale=" << s3(e.playerScale) << " pcolor=" << s3(e.playerColor)
               << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
@@ -383,7 +384,7 @@ struct Scene {
                     else if (k == "body") e.body = v == "1"; else if (k == "dynamic") e.dynamic = v == "1"; else if (k == "shadow") e.shadow = v == "1";
                     else if (k == "room") e.room = v == "1"; else if (k == "rgeom") e.roomBooleanGeometry = v == "1"; else if (k == "wall") e.wall = std::stof(v); else if (k == "stitch") e.stitch = v == "1"; else if (k == "icolor") e.innerColor = v3(v); else if (k == "lockrot") e.lockrot = v == "1";
                     else if (k == "mass") e.mass = std::stof(v); else if (k == "intensity") e.intensity = std::stof(v); else if (k == "range") e.range = std::stof(v);
-                    else if (k == "shape") { int sm = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d,%d,%f", &e.sides, &e.rings, &e.inner, &sm, &e.stairSteps, &e.stairStepHeight); e.smooth = sm != 0; }
+                    else if (k == "shape") { int sm = 0, ramp = 0, slanted = 0; std::sscanf(v.c_str(), "%d,%d,%f,%d,%d,%f,%d,%d", &e.sides, &e.rings, &e.inner, &sm, &e.stairSteps, &e.stairStepHeight, &ramp, &slanted); e.smooth = sm != 0; e.stairRamp = ramp != 0; e.stairSlantedUnderside = slanted != 0; }
                     else if (k == "pmesh") e.playerMesh = dec(v); else if (k == "pscript") e.playerScript = dec(v);
                     else if (k == "pscale") e.playerScale = v3(v); else if (k == "pcolor") e.playerColor = v3(v);
                     else if (k == "pbody") e.playerBody = v == "1"; else if (k == "pdynamic") e.playerDynamic = v == "1";
