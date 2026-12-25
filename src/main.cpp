@@ -1837,7 +1837,7 @@ int main(int argc, char** argv) {
                         ImGui::SliderFloat("Friction", &properties.friction, 0.f, 2.f, "%.2f");
                         textField("Normal map", properties.normalMap);
                         textField("Roughness map", properties.roughnessMap);
-                        ImGui::TextDisabled("Map paths are relative to the project.");
+                        ImGui::TextDisabled("Normal: tangent-space RGB. Roughness: grayscale, read from R. Paths are project-relative.");
                         size_t applyCount = 0;
                         for (const auto& entry : selectedSurfaces) applyCount += entry.second.size();
                         if (applyCount > 1 && ImGui::Button("Apply to all selected surfaces")) {
