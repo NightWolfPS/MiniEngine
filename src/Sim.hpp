@@ -318,6 +318,7 @@ LF(l_set_body) {
     return 0;
 }
 LF(l_grounded) { auto* e = E_(L, 1); lua_pushboolean(L, e && e->grounded); return 1; }
+LF(l_surface_friction) { const int id = (int)luaL_checkinteger(L, 1); lua_pushnumber(L, S->phys.surfaceFriction(id)); return 1; }
 LF(l_attach) {
     auto* child = E_(L, 1);
     if (child) {
@@ -377,7 +378,7 @@ inline void Sim::start() {
         {"configure_player", l_configure_player}, {"player_movement", l_player_movement},
         {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot}, {"get_rot", l_get_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
-        {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"attach", l_attach},
+        {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"surface_friction", l_surface_friction}, {"attach", l_attach},
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
         {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast}, {nullptr, nullptr}};
     luaL_newlib(L, fns); lua_setglobal(L, "engine");
