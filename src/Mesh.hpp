@@ -213,7 +213,7 @@ inline MeshData buildMesh(const Entity& e) {
         B.flat = true;
 
         auto addQuad = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2, glm::vec3 p3,
-                           glm::vec3 outward, glm::vec2 uvScale = glm::vec2(1.f)) {
+                           glm::vec3 outward, glm::vec2 uvScale) {
             glm::vec3 center = (p0 + p1 + p2 + p3) * 0.25f;
             const glm::vec3 reference = center - outward;
             B.tri(0, Vtx{p0, outward, {0.f, 0.f}},
@@ -257,9 +257,9 @@ inline MeshData buildMesh(const Entity& e) {
         // Задняя стенка и нижняя грань замыкают объём для корректного CSG.
         const float topY = baseY + rise * (float)steps;
         addQuad({-0.5f, baseY, 0.5f}, {0.5f, baseY, 0.5f},
-                {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, {0.f, 0.f, 1.f});
+                {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, {0.f, 0.f, 1.f}, {1.f, 1.f});
         addQuad({-0.5f, baseY, -0.5f}, {0.5f, baseY, -0.5f},
-                {0.5f, baseY, 0.5f}, {-0.5f, baseY, 0.5f}, {0.f, -1.f, 0.f});
+                {0.5f, baseY, 0.5f}, {-0.5f, baseY, 0.5f}, {0.f, -1.f, 0.f}, {1.f, 1.f});
 
         // Боковые стенки — вогнутый профиль триангулируется ear clipping,
         // а не веером из центра (центр симметричной лестницы лежит на изломе профиля).
