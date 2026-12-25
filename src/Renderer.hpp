@@ -517,6 +517,9 @@ void main(){
                 const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale);
                 setLayers(noLayers, glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot])));
             } else { const MeshData& md = getMesh(*re); glm::vec3 a = glm::abs(re->scale); setLayers(FS[b.slot], glm::vec2(glm::dot(a, md.wU[b.slot]), glm::dot(a, md.wV[b.slot]))); }
+            const SurfaceProperties* roomProperties = b.surface >= 0 && static_cast<size_t>(b.surface) < re->surfaceProperties.size()
+                ? &re->surfaceProperties[static_cast<size_t>(b.surface)] : nullptr;
+            setSurfaceMaps(roomProperties);
             const auto roomSelectionIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(b.ent) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
             const bool roomSurfaceSelected = surfaceMode && selectedSurfaces && roomSelectionIt != selectedSurfaces->end() ? roomSelectionIt->second.count(b.surface) != 0 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
             const float roomHighlight = surfaceMode
