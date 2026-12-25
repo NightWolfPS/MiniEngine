@@ -226,40 +226,52 @@ inline MeshData buildMesh(const Entity& e) {
 
         std::vector<glm::vec2> profile;
         profile.reserve((size_t)steps * 2 + 3);
+        const float topY = baseY + rise * (float)steps;
+        const float undersideBackY = e.stairSlantedUnderside ? baseY + rise * (float)(steps - 1) : baseY;
         profile.push_back({-0.5f, baseY});
         profile.push_back({-0.5f, baseY + rise});
-        for (int i = 1; i <= steps; ++i) {
-            const float z = -0.5f + depth * (float)i;
-            const float y = baseY + rise * (float)i;
-            profile.push_back({z, y});
-            if (i < steps) profile.push_back({z, y + rise});
+        if (e.stairRamp) {
+            profile.push_back({0.5f, topY});
+        } else {
+            for (int i = 1; i <= steps; ++i) {
+                const float z = -0.5f + depth * (float)i;
+                const float y = baseY + rise * (float)i;
+                profile.push_back({z, y});
+                if (i < steps) profile.push_back({z, y + rise});
+            }
         }
-        profile.push_back({0.5f, baseY});
+        profile.push_back({0.5f, undersideBackY});
 
-        // Горизонтальные проступи: каждая ступень имеет собственную плоскость.
-        for (int i = 0; i < steps; ++i) {
-            const float z0 = -0.5f + depth * (float)i;
-            const float z1 = z0 + depth;
-            const float y = baseY + rise * (float)(i + 1);
-            addQuad({-0.5f, y, z0}, {0.5f, y, z0},
-                    {0.5f, y, z1}, {-0.5f, y, z1}, {0.f, 1.f, 0.f}, {1.f, depth});
-        }
-
-        // Вертикальные подступенки, включая переднюю стенку первой ступени.
-        for (int i = 0; i < steps; ++i) {
-            const float z = -0.5f + depth * (float)i;
-            const float y0 = baseY + rise * (float)i;
-            const float y1 = y0 + rise;
-            addQuad({-0.5f, y0, z}, {0.5f, y0, z},
-                    {0.5f, y1, z}, {-0.5f, y1, z}, {0.f, 0.f, -1.f}, {1.f, rise});
+        if (e.stairRamp) {
+            const float slope = rise * (float)(steps - 1);
+            const glm::vec3 rampNormal = glm::normalize(glm::vec3(0.f, 1.f, -slope));
+            addQuad({-0.5f, baseY + rise, -0.5f}, {0.5f, baseY + rise, -0.5f},
+                    {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, rampNormal, {1.f, 1.f});
+        } else {
+            // Горизонтальные проступи.
+            for (int i = 0; i < steps; ++i) {
+                const float z0 = -0.5f + depth * (float)i;
+                const float z1 = z0 + depth;
+                const float y = baseY + rise * (float)(i + 1);
+                addQuad({-0.5f, y, z0}, {0.5f, y, z0},
+                        {0.5f, y, z1}, {-0.5f, y, z1}, {0.f, 1.f, 0.f}, {1.f, depth});
+            }
+            // Вертикальные подступенки.
+            for (int i = 0; i < steps; ++i) {
+                const float z = -0.5f + depth * (float)i;
+                const float y0 = baseY + rise * (float)i;
+                const float y1 = y0 + rise;
+                addQuad({-0.5f, y0, z}, {0.5f, y0, z},
+                        {0.5f, y1, z}, {-0.5f, y1, z}, {0.f, 0.f, -1.f}, {1.f, rise});
+            }
         }
 
         // Задняя стенка и нижняя грань замыкают объём для корректного CSG.
-        const float topY = baseY + rise * (float)steps;
-        addQuad({-0.5f, baseY, 0.5f}, {0.5f, baseY, 0.5f},
+        addQuad({-0.5f, undersideBackY, 0.5f}, {0.5f, undersideBackY, 0.5f},
                 {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, {0.f, 0.f, 1.f}, {1.f, 1.f});
+        const glm::vec3 undersideNormal = glm::normalize(glm::vec3(0.f, -1.f, undersideBackY - baseY));
         addQuad({-0.5f, baseY, -0.5f}, {0.5f, baseY, -0.5f},
-                {0.5f, baseY, 0.5f}, {-0.5f, baseY, 0.5f}, {0.f, -1.f, 0.f}, {1.f, 1.f});
+                {0.5f, undersideBackY, 0.5f}, {-0.5f, undersideBackY, 0.5f}, undersideNormal, {1.f, 1.f});
 
         // Боковые стенки — вогнутый профиль триангулируется ear clipping,
         // а не веером из центра (центр симметричной лестницы лежит на изломе профиля).
