@@ -1813,6 +1813,50 @@ int main(int argc, char** argv) {
                 }
                 ImGui::End();
 
+                // Физический тип и PBR-карты назначаются независимо от albedo-слоёв.
+                if (polygonPaintMode && selectedSurfaceEntity >= 0 && selectedSurfaceId >= 0) {
+                    Entity* surfaceEntity = edit.get(selectedSurfaceEntity);
+                    if (surfaceEntity) {
+                        const size_t sid = static_cast<size_t>(selectedSurfaceId);
+                        if (surfaceEntity->surfaceProperties.size() <= sid)
+                            surfaceEntity->surfaceProperties.resize(sid + 1);
+                        SurfaceProperties& properties = surfaceEntity->surfaceProperties[sid];
+                        ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowSize(ImVec2(330, 300), ImGuiCond_FirstUseEver);
+                        ImGui::Begin("Surface Properties");
+                        ImGui::Text("%s / surface %d", surfaceEntity->name.c_str(), selectedSurfaceId);
+                        if (strCombo("Surface type", properties.type,
+                            {"concrete", "stone", "wood", "metal", "ice", "dirt", "sand", "grass"})) {
+                            if (properties.type == "ice") properties.friction = 0.12f;
+                            else if (properties.type == "metal") properties.friction = 0.85f;
+                            else if (properties.type == "dirt" || properties.type == "sand") properties.friction = 0.75f;
+                            else if (properties.type == "grass") properties.friction = 0.8f;
+                            else properties.friction = 1.f;
+                        }
+                        ImGui::SliderFloat("Friction", &properties.friction, 0.f, 2.f, "%.2f");
+                        textField("Normal map", properties.normalMap);
+                        textField("Roughness map", properties.roughnessMap);
+                        ImGui::TextDisabled("Map paths are relative to the project.");
+                        size_t applyCount = 0;
+                        for (const auto& entry : selectedSurfaces) applyCount += entry.second.size();
+                        if (applyCount > 1 && ImGui::Button("Apply to all selected surfaces")) {
+                            const SurfaceProperties source = properties;
+                            for (const auto& entry : selectedSurfaces) {
+                                Entity* target = edit.get(entry.first);
+                                if (!target) continue;
+                                for (int targetId : entry.second) {
+                                    if (targetId < 0) continue;
+                                    const size_t index = static_cast<size_t>(targetId);
+                                    if (target->surfaceProperties.size() <= index)
+                                        target->surfaceProperties.resize(index + 1);
+                                    target->surfaceProperties[index] = source;
+                                }
+                            }
+                        }
+                        ImGui::End();
+                    }
+                }
+
                 if (createObjectsOpen) {
                     ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(300, 260), ImGuiCond_FirstUseEver);
