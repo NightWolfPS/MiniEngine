@@ -31,6 +31,9 @@ struct SurfaceProperties {
     float reflectionStrength = 0.f;
     int reflectionMode = 0; // 0 = screen-space (legacy), 1 = HDRI cubemap.
     std::string reflectionHdri;
+    int reflectionResolution = 256;
+    float reflectionBlur = 0.f;
+    float reflectionClipBias = 0.015f;
     std::string displacementMap;
     std::string specularMap;
     std::string ambientMap;
@@ -326,7 +329,7 @@ struct Scene {
                 const SurfaceProperties& properties = e.surfaceProperties[surface];
                 if (properties.type != "concrete" || std::abs(properties.friction - 1.f) > 1e-6f ||
                     !properties.normalMap.empty() || !properties.roughnessMap.empty() ||
-                    std::abs(properties.roughness - 0.65f) > 1e-6f || std::abs(properties.reflectionStrength) > 1e-6f || properties.reflectionMode != 0 || !properties.reflectionHdri.empty() || !properties.displacementMap.empty() || !properties.specularMap.empty() ||
+                    std::abs(properties.roughness - 0.65f) > 1e-6f || std::abs(properties.reflectionStrength) > 1e-6f || properties.reflectionMode != 0 || !properties.reflectionHdri.empty() || properties.reflectionResolution != 256 || std::abs(properties.reflectionBlur) > 1e-6f || std::abs(properties.reflectionClipBias - 0.015f) > 1e-6f || !properties.displacementMap.empty() || !properties.specularMap.empty() ||
                     !properties.ambientMap.empty() || std::abs(properties.displacementScale - 0.05f) > 1e-6f)
                     f << "sp id=" << e.id << " index=" << surface
                       << " type=" << enc(properties.type) << " friction=" << properties.friction
@@ -336,6 +339,9 @@ struct Scene {
                       << " reflection=" << properties.reflectionStrength
                       << " reflectionMode=" << properties.reflectionMode
                       << " reflectionHdri=" << enc(properties.reflectionHdri)
+                      << " reflectionResolution=" << properties.reflectionResolution
+                      << " reflectionBlur=" << properties.reflectionBlur
+                      << " reflectionClipBias=" << properties.reflectionClipBias
                       << " displacement=" << enc(properties.displacementMap)
                       << " specular=" << enc(properties.specularMap)
                       << " ambient=" << enc(properties.ambientMap)
@@ -480,8 +486,11 @@ struct Scene {
                     else if (k == "roughness") properties.roughnessMap = dec(v); // Legacy path, ignored by renderer.
                     else if (k == "roughnessValue") properties.roughness = std::clamp(std::stof(v), 0.04f, 1.f);
                     else if (k == "reflection") properties.reflectionStrength = std::clamp(std::stof(v), 0.f, 1.f);
-                    else if (k == "reflectionMode") properties.reflectionMode = std::clamp(std::stoi(v), 0, 1);
+                    else if (k == "reflectionMode") properties.reflectionMode = std::clamp(std::stoi(v), 0, 2);
                     else if (k == "reflectionHdri") properties.reflectionHdri = dec(v);
+                    else if (k == "reflectionResolution") properties.reflectionResolution = std::clamp(std::stoi(v), 128, 1024);
+                    else if (k == "reflectionBlur") properties.reflectionBlur = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "reflectionClipBias") properties.reflectionClipBias = std::clamp(std::stof(v), 0.f, 0.25f);
                     else if (k == "displacement") properties.displacementMap = dec(v);
                     else if (k == "specular") properties.specularMap = dec(v);
                     else if (k == "ambient") properties.ambientMap = dec(v);
