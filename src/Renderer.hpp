@@ -329,7 +329,7 @@ void main(){
             glUniform3fv(U("uColor"), 1, glm::value_ptr(color)); glUniform1f(U("uHL"), hl); glUniform1f(U("uUnlit"), unlit);
             glDrawArrays(GL_TRIANGLES, first, count);
         };
-        // Карты поверхности: 9 normal, 10 roughness, 11 displacement, 12 specular, 13 ambient.
+        // Карты поверхности: 9 normal, 11 displacement, 12 specular, 13 ambient; roughness is a scalar uniform.
         auto setSurfaceMaps = [&](const SurfaceProperties* properties) {
             const GLuint normal = properties && !properties->normalMap.empty() ? texture(properties->normalMap) : 0;
             const GLuint displacement = properties && !properties->displacementMap.empty() ? texture(properties->displacementMap) : 0;
@@ -455,6 +455,9 @@ void main(){
                     if (!layers && !e.faces[slot].empty())
                         layers = &e.faces[slot];
 
+                    const SurfaceProperties* surfaceProperties =
+                        sid >= 0 && static_cast<size_t>(sid) < e.surfaceProperties.size()
+                            ? &e.surfaceProperties[static_cast<size_t>(sid)] : nullptr;
                     size_t end = run + 1;
                     while (end < triangleCount) {
                         const size_t nextTri = firstTriangle + end;
@@ -479,16 +482,20 @@ void main(){
                         const bool hasEntitySelection = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end();
                         const bool currentSelected = hasEntitySelection ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                         const bool nextSelected = hasEntitySelection ? selectedIt->second.count(nextId) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && nextId == surfaceId);
-                        if (nextLayers != layers || nextSelected != currentSelected) break;
+                        const SurfaceProperties* nextProperties =
+                            nextId >= 0 && static_cast<size_t>(nextId) < e.surfaceProperties.size()
+                                ? &e.surfaceProperties[static_cast<size_t>(nextId)] : nullptr;
+                        // A draw range may only combine adjacent triangles when all
+                        // per-surface shader inputs match. Otherwise the first surface's
+                        // roughness/maps would incorrectly bleed onto following surfaces.
+                        if (nextLayers != layers || nextSelected != currentSelected ||
+                            nextProperties != surfaceProperties) break;
                         ++end;
                     }
 
                     const glm::vec2 faceSize(glm::dot(a, md.wU[slot]), glm::dot(a, md.wV[slot]));
                     if (layers) setLayers(*layers, faceSize);
                     else setLayers(noLayers, faceSize);
-                    const SurfaceProperties* surfaceProperties =
-                        sid >= 0 && static_cast<size_t>(sid) < e.surfaceProperties.size()
-                            ? &e.surfaceProperties[static_cast<size_t>(sid)] : nullptr;
                     setSurfaceMaps(surfaceProperties);
                     const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
                     const bool faceSelected = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end() ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
