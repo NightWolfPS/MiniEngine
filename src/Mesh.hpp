@@ -261,22 +261,67 @@ inline MeshData buildMesh(const Entity& e) {
         addQuad({-0.5f, baseY, -0.5f}, {0.5f, baseY, -0.5f},
                 {0.5f, baseY, 0.5f}, {-0.5f, baseY, 0.5f}, {0.f, -1.f, 0.f});
 
-        // Боковые стенки — цельные вогнутые многоугольники, разбитые на треугольники.
+        // Боковые стенки — вогнутый профиль триангулируется ear clipping,
+        // а не веером из центра (центр симметричной лестницы лежит на изломе профиля).
+        auto cross2 = [](glm::vec2 a, glm::vec2 b, glm::vec2 p) {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        };
+        float signedArea = 0.f;
+        for (size_t i = 0; i < profile.size(); ++i) {
+            const auto& a = profile[i];
+            const auto& b = profile[(i + 1) % profile.size()];
+            signedArea += a.x * b.y - b.x * a.y;
+        }
+        const float orientation = signedArea >= 0.f ? 1.f : -1.f;
+        std::vector<int> polygon;
+        polygon.reserve(profile.size());
+        for (int i = 0; i < (int)profile.size(); ++i) polygon.push_back(i);
+        std::vector<std::array<int, 3>> sideTriangles;
+        sideTriangles.reserve(profile.size() - 2);
+        while (polygon.size() > 3) {
+            bool clipped = false;
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                const int ia = polygon[(i + polygon.size() - 1) % polygon.size()];
+                const int ib = polygon[i];
+                const int ic = polygon[(i + 1) % polygon.size()];
+                const glm::vec2 a = profile[(size_t)ia], b = profile[(size_t)ib], c = profile[(size_t)ic];
+                if (cross2(a, b, c) * orientation <= 1e-7f) continue;
+                bool containsVertex = false;
+                for (int candidate : polygon) {
+                    if (candidate == ia || candidate == ib || candidate == ic) continue;
+                    const glm::vec2 p = profile[(size_t)candidate];
+                    const float ab = cross2(a, b, p) * orientation;
+                    const float bc = cross2(b, c, p) * orientation;
+                    const float ca = cross2(c, a, p) * orientation;
+                    if (ab >= -1e-7f && bc >= -1e-7f && ca >= -1e-7f) {
+                        containsVertex = true;
+                        break;
+                    }
+                }
+                if (containsVertex) continue;
+                sideTriangles.push_back({ia, ib, ic});
+                polygon.erase(polygon.begin() + (std::ptrdiff_t)i);
+                clipped = true;
+                break;
+            }
+            if (!clipped) break;
+        }
+        if (polygon.size() == 3)
+            sideTriangles.push_back({polygon[0], polygon[1], polygon[2]});
+
         for (int side = 0; side < 2; ++side) {
             const float x = side == 0 ? -0.5f : 0.5f;
             const glm::vec3 normal = side == 0 ? glm::vec3(-1.f, 0.f, 0.f) : glm::vec3(1.f, 0.f, 0.f);
-            glm::vec3 center(0.f, 0.f, 0.f);
-            for (const auto& yz : profile) center += glm::vec3(x, yz.y, yz.x);
-            center /= (float)profile.size();
-            for (size_t i = 0; i < profile.size(); ++i) {
-                const auto& a = profile[i];
-                const auto& b = profile[(i + 1) % profile.size()];
-                glm::vec3 p0(x, a.y, a.x), p1(x, b.y, b.x);
-                glm::vec3 triCenter = (center + p0 + p1) / 3.f;
-                const glm::vec3 reference = triCenter - normal;
-                B.tri(0, Vtx{center, normal, {0.5f, 0.5f}},
-                         Vtx{p0, normal, {a.x + 0.5f, a.y + 0.5f}},
-                         Vtx{p1, normal, {b.x + 0.5f, b.y + 0.5f}}, reference);
+            for (const auto& tri : sideTriangles) {
+                const auto& a = profile[(size_t)tri[0]];
+                const auto& b = profile[(size_t)tri[1]];
+                const auto& c = profile[(size_t)tri[2]];
+                glm::vec3 p0(x, a.y, a.x), p1(x, b.y, b.x), p2(x, c.y, c.x);
+                const glm::vec3 center = (p0 + p1 + p2) / 3.f;
+                const glm::vec3 reference = center - normal;
+                B.tri(0, Vtx{p0, normal, {a.x + 0.5f, a.y + 0.5f}},
+                         Vtx{p1, normal, {b.x + 0.5f, b.y + 0.5f}},
+                         Vtx{p2, normal, {c.x + 0.5f, c.y + 0.5f}}, reference);
             }
         }
     }
