@@ -119,12 +119,13 @@ struct MeshData {
     bool ellipsoid = false;                   // сфера -> аналитический коллайдер-эллипсоид
 };
 
-inline bool isBoxShape(const Entity& e) { return e.mesh != "sphere" && e.mesh != "cone" && e.mesh != "torus" && !(e.mesh == "cube" && e.sides != 4); }
+inline bool isBoxShape(const Entity& e) { return e.mesh != "sphere" && e.mesh != "cone" && e.mesh != "torus" && e.mesh != "stairs" && !(e.mesh == "cube" && e.sides != 4); }
 
 // Какие слоты материала есть у формы: (индекс слота, название)
 inline std::vector<std::pair<int, const char*>> slotsOf(const Entity& e) {
     if (e.mesh == "sphere") return {{0, "Surface"}};
     if (e.mesh == "torus")  return {{0, "Surface"}};
+    if (e.mesh == "stairs") return {{0, "Generated surfaces"}};
     if (e.mesh == "cone")   return {{0, "Sides (all)"}, {3, "Base"}};
     if (e.mesh == "cube" && e.sides != 4) return {{0, "Sides (all)"}, {2, "Top"}, {3, "Bottom"}};
     return {{0, "+X (right)"}, {1, "-X (left)"}, {2, "+Y (top)"}, {3, "-Y (bottom)"}, {4, "+Z (back)"}, {5, "-Z (front)"}};
@@ -204,7 +205,82 @@ inline MeshData buildMesh(const Entity& e) {
     int N = std::max(3, std::min(64, e.sides)), M = std::max(2, std::min(32, e.rings));
     for (int i = 0; i < 6; i++) { m.wU[i] = glm::vec3(1, 0, 0); m.wV[i] = glm::vec3(0, 1, 0); }
 
-    if (e.mesh == "sphere") {
+    if (e.mesh == "stairs") {
+        const int steps = std::clamp(e.stairSteps, 1, 64);
+        const float rise = std::clamp(e.stairStepHeight, 0.005f, 1.f / (float)steps);
+        const float depth = 1.f / (float)steps;
+        const float baseY = -0.5f;
+        B.flat = true;
+
+        auto addQuad = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2, glm::vec3 p3,
+                           glm::vec3 outward, glm::vec2 uvScale = glm::vec2(1.f)) {
+            glm::vec3 center = (p0 + p1 + p2 + p3) * 0.25f;
+            const glm::vec3 reference = center - outward;
+            B.tri(0, Vtx{p0, outward, {0.f, 0.f}},
+                     Vtx{p1, outward, {uvScale.x, 0.f}},
+                     Vtx{p2, outward, {uvScale.x, uvScale.y}}, reference);
+            B.tri(0, Vtx{p0, outward, {0.f, 0.f}},
+                     Vtx{p2, outward, {uvScale.x, uvScale.y}},
+                     Vtx{p3, outward, {0.f, uvScale.y}}, reference);
+        };
+
+        std::vector<glm::vec2> profile;
+        profile.reserve((size_t)steps * 2 + 3);
+        profile.push_back({-0.5f, baseY});
+        profile.push_back({-0.5f, baseY + rise});
+        for (int i = 1; i <= steps; ++i) {
+            const float z = -0.5f + depth * (float)i;
+            const float y = baseY + rise * (float)i;
+            profile.push_back({z, y});
+            if (i < steps) profile.push_back({z, y + rise});
+        }
+        profile.push_back({0.5f, baseY});
+
+        // Горизонтальные проступи: каждая ступень имеет собственную плоскость.
+        for (int i = 0; i < steps; ++i) {
+            const float z0 = -0.5f + depth * (float)i;
+            const float z1 = z0 + depth;
+            const float y = baseY + rise * (float)(i + 1);
+            addQuad({-0.5f, y, z0}, {0.5f, y, z0},
+                    {0.5f, y, z1}, {-0.5f, y, z1}, {0.f, 1.f, 0.f}, {1.f, depth});
+        }
+
+        // Вертикальные подступенки, включая переднюю стенку первой ступени.
+        for (int i = 0; i < steps; ++i) {
+            const float z = -0.5f + depth * (float)i;
+            const float y0 = baseY + rise * (float)i;
+            const float y1 = y0 + rise;
+            addQuad({-0.5f, y0, z}, {0.5f, y0, z},
+                    {0.5f, y1, z}, {-0.5f, y1, z}, {0.f, 0.f, -1.f}, {1.f, rise});
+        }
+
+        // Задняя стенка и нижняя грань замыкают объём для корректного CSG.
+        const float topY = baseY + rise * (float)steps;
+        addQuad({-0.5f, baseY, 0.5f}, {0.5f, baseY, 0.5f},
+                {0.5f, topY, 0.5f}, {-0.5f, topY, 0.5f}, {0.f, 0.f, 1.f});
+        addQuad({-0.5f, baseY, -0.5f}, {0.5f, baseY, -0.5f},
+                {0.5f, baseY, 0.5f}, {-0.5f, baseY, 0.5f}, {0.f, -1.f, 0.f});
+
+        // Боковые стенки — цельные вогнутые многоугольники, разбитые на треугольники.
+        for (int side = 0; side < 2; ++side) {
+            const float x = side == 0 ? -0.5f : 0.5f;
+            const glm::vec3 normal = side == 0 ? glm::vec3(-1.f, 0.f, 0.f) : glm::vec3(1.f, 0.f, 0.f);
+            glm::vec3 center(0.f, 0.f, 0.f);
+            for (const auto& yz : profile) center += glm::vec3(x, yz.y, yz.x);
+            center /= (float)profile.size();
+            for (size_t i = 0; i < profile.size(); ++i) {
+                const auto& a = profile[i];
+                const auto& b = profile[(i + 1) % profile.size()];
+                glm::vec3 p0(x, a.y, a.x), p1(x, b.y, b.x);
+                glm::vec3 triCenter = (center + p0 + p1) / 3.f;
+                const glm::vec3 reference = triCenter - normal;
+                B.tri(0, Vtx{center, normal, {0.5f, 0.5f}},
+                         Vtx{p0, normal, {a.x + 0.5f, a.y + 0.5f}},
+                         Vtx{p1, normal, {b.x + 0.5f, b.y + 0.5f}}, reference);
+            }
+        }
+    }
+    else if (e.mesh == "sphere") {
         B.flat = !e.smooth;
         auto P = [&](int i, int j) {   // полюса и шов считаются точно (индексы по модулю): сетка замкнута без микро-щелей
             if (i <= 0) return glm::vec3(0, 0.5f, 0); if (i >= M) return glm::vec3(0, -0.5f, 0);
@@ -316,8 +392,8 @@ inline const MeshData& getMesh(const Entity& e) {
         }
         std::snprintf(key, sizeof key, "custom|%016llx", static_cast<unsigned long long>(hash));
     } else {
-        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f",
-                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR);
+        std::snprintf(key, sizeof key, "%s|%d|%d|%.4f|%d|%.4f|%d|%.5f",
+                      e.mesh.c_str(), N, M, e.inner, (int)e.smooth, e.ringR, e.stairSteps, e.stairStepHeight);
     }
     auto it = cache.find(key);
     if (it == cache.end()) { MeshData m = buildMesh(e); m.key = key; it = cache.emplace(key, std::move(m)).first; }
