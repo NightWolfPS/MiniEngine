@@ -92,6 +92,7 @@ inline void defaultShape(Entity& e, const std::string& mesh) {
     if (mesh == "cone")   { e.sides = 24; e.rings = 8;  e.smooth = true; }
     if (mesh == "sphere") { e.sides = 24; e.rings = 12; e.smooth = true; }
     if (mesh == "torus")  { e.sides = 28; e.rings = 14; e.inner = 0.3f; e.smooth = true; }
+    if (mesh == "stairs") { e.stairSteps = 8; e.stairStepHeight = 0.125f; e.smooth = false; }
 }
 
 struct RoomData;   // см. Rooms.hpp — собранная геометрия комнат
