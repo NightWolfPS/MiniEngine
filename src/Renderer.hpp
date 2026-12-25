@@ -267,8 +267,7 @@ void main(){
                     GLMesh& g = gl(md); glBindVertexArray(g.vao);
                     glUniformMatrix4fv(uniform(depthProg, "uM"), 1, GL_FALSE, glm::value_ptr(m)); glDrawArrays(GL_TRIANGLES, 0, g.verts);
                 }
-                setSurfaceMaps(nullptr);
-        if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
+                if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // стены комнат отбрасывают тени (обе поверхности)
                     const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re || !re->shadow) continue;
                     if (lightPos) { glm::vec3 c = (b.lo + b.hi) * 0.5f; if (glm::length(c - *lightPos) > lightRange + glm::length(b.hi - b.lo) * 0.5f) continue; }
                     GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
@@ -467,6 +466,7 @@ void main(){
                 }
             }
         }
+        setSurfaceMaps(nullptr);
         if (s.rooms) for (size_t bi = 0; bi < s.rooms->buckets.size(); bi++) {   // комнаты: сшитая геометрия, снаружи и изнутри свои материалы
             const RoomBucket& b = s.rooms->buckets[bi]; const Entity* re = s.get(b.ent); if (!re) continue;
             GLMesh& g = roomMesh(*s.rooms, bi); glBindVertexArray(g.vao);
