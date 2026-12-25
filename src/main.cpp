@@ -2233,8 +2233,9 @@ int main(int argc, char** argv) {
                 ImGui::InputText("Image path", impPath, sizeof impPath); ImGui::SameLine();
                 if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga/hdr)"; texFiles = listTextures(); hdriFiles = listHDRI(); }
                 ImGui::TextUnformatted("or drag & drop an image into this window"); if (!texMsg.empty()) ImGui::TextUnformatted(texMsg.c_str());
-                if (ImGui::Button("Refresh textures")) { for (auto& f : texFiles) R.reload(f); texFiles = listTextures(); hdriFiles = listHDRI(); }
+                if (ImGui::Button("Refresh textures")) { for (auto& f : texFiles) R.reload(f); for (auto& f : hdriFiles) R.reload(f); texFiles = listTextures(); hdriFiles = listHDRI(); }
                 for (auto& f : texFiles) { ImGui::Image((ImTextureID)(intptr_t)R.texture(f), ImVec2(40, 40)); ImGui::SameLine(); ImGui::TextUnformatted(f.c_str()); }
+                if (!hdriFiles.empty()) { ImGui::Separator(); ImGui::TextUnformatted("HDRI panoramas (.hdr):"); for (const auto& f : hdriFiles) ImGui::BulletText("%s", f.c_str()); }
                 ImGui::End();
 
                 ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
