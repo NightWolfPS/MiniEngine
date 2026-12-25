@@ -900,13 +900,22 @@ static bool sceneCombo(const char* l, std::string& val, const std::vector<std::s
 // ---------------- Текстуры: список, импорт ----------------
 static std::vector<std::string> g_drops;   // файлы, перетащенные в окно
 static void dropCb(GLFWwindow*, int n, const char** paths) { for (int i = 0; i < n; i++) g_drops.push_back(paths[i]); }
+static std::string lowerExtension(const fs::path& p) {
+    std::string e = p.extension().string(); for (auto& c : e) c = (char)std::tolower((unsigned char)c); return e;
+}
+static bool isHDRI(const fs::path& p) { return lowerExtension(p) == ".hdr"; }
 static bool isImage(const fs::path& p) {
-    std::string e = p.extension().string(); for (auto& c : e) c = (char)std::tolower((unsigned char)c);
-    return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".tga";
+    const std::string e = lowerExtension(p);
+    return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".tga" || e == ".hdr";
 }
 static std::vector<std::string> listTextures() {
     std::vector<std::string> v;
-    if (fs::exists("textures")) for (auto& p : fs::directory_iterator("textures")) if (isImage(p.path())) v.push_back("textures/" + p.path().filename().string());
+    if (fs::exists("textures")) for (auto& p : fs::directory_iterator("textures")) if (isImage(p.path()) && !isHDRI(p.path())) v.push_back("textures/" + p.path().filename().string());
+    std::sort(v.begin(), v.end()); return v;
+}
+static std::vector<std::string> listHDRI() {
+    std::vector<std::string> v;
+    if (fs::exists("textures")) for (auto& p : fs::directory_iterator("textures")) if (isHDRI(p.path())) v.push_back("textures/" + p.path().filename().string());
     std::sort(v.begin(), v.end()); return v;
 }
 // Копирует картинку в textures/ и возвращает путь внутри проекта ("" при ошибке)
@@ -1173,10 +1182,10 @@ int main(int argc, char** argv) {
     };
     loadScreens();
     std::string curPath = scenePath;
-    std::vector<std::string> sceneFiles, texFiles; Graph graph; char newName[64] = "level3";
+    std::vector<std::string> sceneFiles, texFiles, hdriFiles; Graph graph; char newName[64] = "level3";
     int curFace = 0; bool polygonPaintMode = false; int selectedSurfaceEntity = -1, selectedSurfaceId = -1; std::unordered_map<int, std::unordered_set<int>> selectedSurfaces; char impPath[260] = ""; std::string texMsg, buildMsg;
     std::string curUI; int selEl = -1; bool uiPreview = false; char newUI[64] = "settings";
-    auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); };
+    auto refresh = [&]() { sceneFiles = listScenes(); graph = buildGraph(); texFiles = listTextures(); hdriFiles = listHDRI(); };
     auto setStatus = [&](const std::string& m) {
         status = m; statusUntil = glfwGetTime() + 4.0;
         const char* level = (m.rfind("Boolean failed", 0) == 0 ||
@@ -1750,8 +1759,8 @@ int main(int argc, char** argv) {
         std::string toOpen, toNew; bool doBuild = false;
         if (editorMode) {
             if (!g_drops.empty()) {   // перетащенные в окно картинки -> textures/
-                for (auto& d : g_drops) { std::string r = importImage(d); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; } else texMsg = "Not an image (png/jpg/bmp/tga): " + d; }
-                g_drops.clear(); texFiles = listTextures();
+                for (auto& d : g_drops) { std::string r = importImage(d); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; } else texMsg = "Unsupported image (png/jpg/bmp/tga/hdr): " + d; }
+                g_drops.clear(); texFiles = listTextures(); hdriFiles = listHDRI();
             }
             if (editing && ImGui::BeginMainMenuBar()) {
                 if (ImGui::MenuItem("Save")) { saveAll(); refresh(); }
@@ -1839,6 +1848,16 @@ int main(int argc, char** argv) {
                         texCombo("Normal map", properties.normalMap, texFiles);
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
                         ImGui::SliderFloat("Reflection strength", &properties.reflectionStrength, 0.f, 1.f, "%.2f");
+                        strCombo("Reflection mode", properties.reflectionMode == 1 ? *new std::string("Cubemap (HDRI)") : *new std::string("Screen-space"), {"Screen-space", "Cubemap (HDRI)"});
+                        properties.reflectionMode = properties.reflectionMode == 1 ? 1 : 0;
+                        if (properties.reflectionMode == 1) {
+                            if (ImGui::BeginCombo("HDRI panorama", properties.reflectionHdri.empty() ? "(none)" : properties.reflectionHdri.c_str())) {
+                                if (ImGui::Selectable("(none)", properties.reflectionHdri.empty())) properties.reflectionHdri.clear();
+                                for (const auto& hdri : hdriFiles) if (ImGui::Selectable(hdri.c_str(), properties.reflectionHdri == hdri)) properties.reflectionHdri = hdri;
+                                ImGui::EndCombo();
+                            }
+                            ImGui::TextDisabled("Use an equirectangular .hdr panorama (2:1 recommended).");
+                        }
                         texCombo("Displacement map", properties.displacementMap, texFiles);
                         ImGui::DragFloat("Displacement strength", &properties.displacementScale, 0.005f, 0.f, 2.f, "%.3f");
                         texCombo("Specular map", properties.specularMap, texFiles);
@@ -1846,7 +1865,7 @@ int main(int argc, char** argv) {
                         ImGui::TextDisabled("Choose maps from the project textures/ folder; import files in the Textures window.");
                         ImGui::TextDisabled("Maps use the first albedo layer's Tile scale, offset and rotation.");
                         ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
-                        ImGui::TextDisabled("Reflections: screen-space; higher values make the surface more reflective.");
+                        ImGui::TextDisabled(properties.reflectionMode == 1 ? "Cubemap reflections use the selected HDRI panorama." : "Screen-space reflections use visible scene pixels.");
                         ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
                         ImGui::TextDisabled("Vertex displacement needs subdivided geometry for fine detail.");
                         size_t applyCount = 0;
@@ -2211,9 +2230,9 @@ int main(int argc, char** argv) {
                 ImGui::SetNextWindowPos(ImVec2(940, 470), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Textures");
                 ImGui::InputText("Image path", impPath, sizeof impPath); ImGui::SameLine();
-                if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga)"; texFiles = listTextures(); }
+                if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga/hdr)"; texFiles = listTextures(); hdriFiles = listHDRI(); }
                 ImGui::TextUnformatted("or drag & drop an image into this window"); if (!texMsg.empty()) ImGui::TextUnformatted(texMsg.c_str());
-                if (ImGui::Button("Refresh textures")) { for (auto& f : texFiles) R.reload(f); texFiles = listTextures(); }
+                if (ImGui::Button("Refresh textures")) { for (auto& f : texFiles) R.reload(f); texFiles = listTextures(); hdriFiles = listHDRI(); }
                 for (auto& f : texFiles) { ImGui::Image((ImTextureID)(intptr_t)R.texture(f), ImVec2(40, 40)); ImGui::SameLine(); ImGui::TextUnformatted(f.c_str()); }
                 ImGui::End();
 
