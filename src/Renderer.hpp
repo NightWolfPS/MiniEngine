@@ -325,12 +325,14 @@ void main() {
     float hitDistance = 0.0;
     bool hit = false;
     float previousT = 0.0;
-    float previousDelta = -1e6;
-    // Compare linear view-space depth, not radial camera distance. Radial distance
-    // gives false intersections for oblique rays and often samples the source surface.
-    for (int i = 0; i < 48; ++i) {
+    bool hasFrontSample = false;
+    // Compare linear view-space depth, not radial camera distance. Require a real
+    // front-to-back crossing; accepting the first positive sample causes false hits
+    // behind nearby surfaces and produces stretched / misplaced reflections.
+    for (int i = 0; i < 64; ++i) {
         float fi = float(i);
-        float t = 0.08 + fi * 0.10 + fi * fi * 0.008;
+        // More uniform coverage keeps thin and nearby objects from being skipped.
+        float t = 0.06 + fi * 0.12 + fi * fi * 0.0035;
         vec3 rayPos = origin + rayDir * t;
         vec4 clipPos = uVP * vec4(rayPos, 1.0);
         if (clipPos.w <= 0.0001) break;
@@ -347,7 +349,7 @@ void main() {
         float sceneDepth = texture(uSceneDepth, sampleUV).r;
         if (sceneDepth >= 0.999999) {
             previousT = t;
-            previousDelta = -1e6;
+            hasFrontSample = false;
             continue;
         }
 
@@ -355,46 +357,64 @@ void main() {
         float rayDepth = -(uView * vec4(rayPos, 1.0)).z;
         float sceneLinearDepth = -(uView * vec4(scenePos, 1.0)).z;
         float delta = rayDepth - sceneLinearDepth;
-        float thickness = 0.06 + rayDepth * 0.008;
 
-        if (delta >= 0.0 && (previousDelta < 0.0 || delta < thickness)) {
+        // A valid SSR hit must cross from in front of the visible scene depth
+        // to behind it. A positive first sample is ambiguous and is not a hit.
+        if (delta < 0.0) {
+            hasFrontSample = true;
+            previousT = t;
+            continue;
+        }
+
+        if (hasFrontSample) {
             float lo = previousT;
             float hi = t;
-            vec2 refinedUV = sampleUV;
-            float refinedDelta = delta;
+            bool validRefinement = true;
             // Binary refinement reduces missed thin objects between ray steps.
-            for (int refine = 0; refine < 5; ++refine) {
+            for (int refine = 0; refine < 6; ++refine) {
                 float mid = (lo + hi) * 0.5;
                 vec3 midPos = origin + rayDir * mid;
                 vec4 midClip = uVP * vec4(midPos, 1.0);
-                if (midClip.w <= 0.0001) break;
+                if (midClip.w <= 0.0001) { validRefinement = false; break; }
                 vec3 midNdc = midClip.xyz / midClip.w;
                 vec2 midUV = midNdc.xy * 0.5 + 0.5;
                 if (midUV.x < 0.002 || midUV.x > 0.998 ||
                     midUV.y < 0.002 || midUV.y > 0.998 ||
-                    midNdc.z < -1.0 || midNdc.z > 1.0) break;
+                    midNdc.z < -1.0 || midNdc.z > 1.0) { validRefinement = false; break; }
                 float midSceneDepth = texture(uSceneDepth, midUV).r;
                 if (midSceneDepth >= 0.999999) { lo = mid; continue; }
                 vec3 midScenePos = reconstructWorld(midUV, midSceneDepth);
                 float midRayDepth = -(uView * vec4(midPos, 1.0)).z;
                 float midSurfaceDepth = -(uView * vec4(midScenePos, 1.0)).z;
                 float midDelta = midRayDepth - midSurfaceDepth;
-                if (midDelta >= 0.0) { hi = mid; refinedUV = midUV; refinedDelta = midDelta; }
+                if (midDelta >= 0.0) hi = mid;
                 else lo = mid;
             }
             vec3 refinedPos = origin + rayDir * hi;
-            float refinedRayDepth = -(uView * vec4(refinedPos, 1.0)).z;
-            float refinedThickness = 0.08 + refinedRayDepth * 0.01;
-            if (refinedDelta < refinedThickness) {
-                hit = true;
-                hitUV = refinedUV;
-                hitDistance = hi;
-                break;
+            vec4 refinedClip = uVP * vec4(refinedPos, 1.0);
+            vec3 refinedNdc = refinedClip.xyz / max(refinedClip.w, 1e-6);
+            vec2 refinedUV = refinedNdc.xy * 0.5 + 0.5;
+            float refinedSceneDepth = texture(uSceneDepth, refinedUV).r;
+            if (validRefinement && refinedSceneDepth < 0.999999) {
+                vec3 refinedScenePos = reconstructWorld(refinedUV, refinedSceneDepth);
+                float refinedRayDepth = -(uView * vec4(refinedPos, 1.0)).z;
+                float refinedSurfaceDepth = -(uView * vec4(refinedScenePos, 1.0)).z;
+                float refinedDelta = refinedRayDepth - refinedSurfaceDepth;
+                float refinedThickness = 0.035 + refinedRayDepth * 0.004;
+                vec3 hitNormal = decodeOctahedron(texture(uReflectionData, refinedUV).rg);
+                // Reject back-facing depth layers and excessive depth separation.
+                if (refinedDelta >= 0.0 && refinedDelta < refinedThickness &&
+                    dot(hitNormal, rayDir) < -0.05) {
+                    hit = true;
+                    hitUV = refinedUV;
+                    hitDistance = hi;
+                    break;
+                }
             }
+            hasFrontSample = false;
         }
 
         previousT = t;
-        previousDelta = delta;
     }
 
     if (!hit) { o = vec4(base, 1.0); return; }
