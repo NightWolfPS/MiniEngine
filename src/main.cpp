@@ -921,13 +921,20 @@ static std::string importImage(const std::string& src) {
 // Параметры формы зависят от типа меша (куб/призма, конус/пирамида, сфера, тор)
 static void shapeUI(Entity& e) {
     std::string before = e.mesh;
-    strCombo("Shape", e.mesh, {"cube", "sphere", "cone", "torus", "none"});
+    strCombo("Shape", e.mesh, {"cube", "sphere", "cone", "torus", "stairs", "none"});
     if (e.mesh != before) defaultShape(e, e.mesh);        // при смене типа — параметры по умолчанию
     if (e.mesh == "cube") { ImGui::SliderInt("Sides", &e.sides, 3, 64); ImGui::TextDisabled("4 = cube, more = prism / cylinder"); }
     else if (e.mesh == "cone") { ImGui::SliderInt("Sides", &e.sides, 3, 64); ImGui::TextDisabled("4 = pyramid, more = cone"); }
     else if (e.mesh == "sphere") { ImGui::SliderInt("Segments", &e.sides, 3, 64); ImGui::SliderInt("Rings", &e.rings, 2, 32); }
     else if (e.mesh == "torus") { ImGui::SliderInt("Ring segments", &e.sides, 3, 64); ImGui::SliderInt("Tube segments", &e.rings, 3, 32); ImGui::SliderFloat("Thickness", &e.inner, 0.05f, 0.95f); }
-    if (e.mesh != "none" && !(e.mesh == "cube" && e.sides == 4)) ImGui::Checkbox("Smooth shading (off = faceted low-poly)", &e.smooth);
+    else if (e.mesh == "stairs") {
+        e.stairSteps = std::clamp(e.stairSteps, 1, 64);
+        ImGui::SliderInt("Step count", &e.stairSteps, 1, 64);
+        ImGui::SliderFloat("Step rise", &e.stairStepHeight, 0.005f, 1.f / (float)e.stairSteps, "%.3f");
+        ImGui::TextDisabled("The complete stair profile fits the object's vertical scale.");
+    }
+    if (e.mesh != "none" && e.mesh != "stairs" && !(e.mesh == "cube" && e.sides == 4))
+        ImGui::Checkbox("Smooth shading (off = faceted low-poly)", &e.smooth);
     if (e.mesh == "cube" && e.sides != 4) ImGui::TextUnformatted("Side faces share one material slot; top/bottom are separate.");
 }
 static bool texCombo(const char* l, std::string& val, const std::vector<std::string>& files) {
@@ -1815,6 +1822,7 @@ int main(int argc, char** argv) {
                         ImGui::SameLine(); if (ImGui::Button("+ Cylinder")) { auto& e = addShape(edit, "Cylinder", "cube", spot, 24); sel = e.id; }
                         ImGui::SameLine(); if (ImGui::Button("+ Cone")) { auto& e = addShape(edit, "Cone", "cone", spot); sel = e.id; }
                         ImGui::SameLine(); if (ImGui::Button("+ Torus")) { auto& e = addShape(edit, "Torus", "torus", spot); sel = e.id; }
+                        ImGui::SameLine(); if (ImGui::Button("+ Stairs")) { auto& e = addShape(edit, "Stairs", "stairs", spot); e.scale = {2.f, 1.f, 3.f}; e.body = true; sel = e.id; }
                         if (ImGui::Button("+ Room")) { auto& e = addShape(edit, "Room", "cube", spot + glm::vec3(0, 1.5f, 0)); e.scale = {8, 4, 8}; e.room = true; e.body = true; e.color = {0.7f, 0.45f, 0.35f}; sel = e.id; }
                         ImGui::SameLine(); if (ImGui::Button("+ Light")) sel = addType(edit, "light", "Light", spot).id;
                         ImGui::SameLine(); if (ImGui::Button("+ Spawn point")) sel = addType(edit, "spawn", "Spawn", spot).id;
@@ -1948,10 +1956,13 @@ int main(int argc, char** argv) {
                     if (e->type == "mesh") {
                         const std::string previousMesh = e->mesh;
                         const int previousSides = e->sides, previousRings = e->rings;
+                        const int previousStairSteps = e->stairSteps;
+                        const float previousStairStepHeight = e->stairStepHeight;
                         const bool previousSmooth = e->smooth;
                         shapeUI(*e);
                         if (e->mesh != previousMesh || e->sides != previousSides ||
-                            e->rings != previousRings || e->smooth != previousSmooth) {
+                            e->rings != previousRings || e->smooth != previousSmooth ||
+                            e->stairSteps != previousStairSteps || e->stairStepHeight != previousStairStepHeight) {
                             e->surfaceFaces.clear();
                             selectedSurfaceEntity = selectedSurfaceId = -1;
                             selectedSurfaces.clear();
@@ -1968,7 +1979,11 @@ int main(int argc, char** argv) {
                         }
                         textField("Lua script", e->script);
                         ImGui::DragFloat3("Scale", &e->scale.x, 0.05f); ImGui::ColorEdit3("Color", &e->color.x);
-                        ImGui::Checkbox("Physics body", &e->body); ImGui::SameLine(); ImGui::Checkbox("Dynamic", &e->dynamic);
+                        ImGui::Checkbox("Physics body", &e->body); ImGui::SameLine();
+                        if (e->mesh == "stairs") {
+                            e->dynamic = false;
+                            ImGui::TextDisabled("Static triangle-mesh collision");
+                        } else ImGui::Checkbox("Dynamic", &e->dynamic);
                         ImGui::Checkbox("Lock collider rotation", &e->lockrot); ImGui::Checkbox("Cast shadow", &e->shadow);
                         ImGui::DragFloat("Mass", &e->mass, 0.1f, 0.1f, 1000.f); ImGui::InputInt("Owner (net player)", &e->owner);
                         ImGui::Separator(); ImGui::TextUnformatted("Material: texture layers per face (last layer = on top)");
@@ -1982,23 +1997,8 @@ int main(int argc, char** argv) {
                         if (surfaceMaterial) {
                             size_t selectedSurfaceCount = 0; for (const auto& entry : selectedSurfaces) selectedSurfaceCount += entry.second.size();
                             if (e->surfaceFaces.size() <= (size_t)selectedSurfaceId) e->surfaceFaces.resize((size_t)selectedSurfaceId + 1);
-                            // Resize every selected entity before taking a pointer into any surfaceFaces vector.
-                            for (const auto& entry : selectedSurfaces) {
-                                Entity* target = edit.get(entry.first); if (!target) continue;
-                                for (int surfaceId : entry.second) {
-                                    if (surfaceId >= 0 && target->surfaceFaces.size() <= (size_t)surfaceId)
-                                        target->surfaceFaces.resize((size_t)surfaceId + 1);
-                                }
-                            }
                             ImGui::Text("Active surface: %d (object %d) | Shared group: %d", selectedSurfaceId, e->id, (int)selectedSurfaceCount);
                             activeLayers = &e->surfaceFaces[(size_t)selectedSurfaceId];
-                            for (const auto& entry : selectedSurfaces) {
-                                Entity* target = edit.get(entry.first); if (!target) continue;
-                                for (int surfaceId : entry.second) {
-                                    if (surfaceId >= 0 && (target->id != e->id || surfaceId != selectedSurfaceId))
-                                        target->surfaceFaces[(size_t)surfaceId] = *activeLayers;
-                                }
-                            }
                         } else {
                             if (e->room) { ImGui::RadioButton("Outside surface", &matSurf, 0); ImGui::SameLine(); ImGui::RadioButton("Inside surface", &matSurf, 1); } else matSurf = 0;
                             legacyFaces = (e->room && matSurf == 1) ? &e->innerFaces : &e->faces;
@@ -2010,13 +2010,38 @@ int main(int argc, char** argv) {
                             }
                         }
                         auto& L = *activeLayers; int rm = -1, mv = -1, mvd = 0;
+                        auto applySurfaceLayerEdit = [&](size_t layerIndex, auto editLayer) {
+                            if (!surfaceMaterial) return;
+                            for (const auto& entry : selectedSurfaces) {
+                                Entity* target = edit.get(entry.first); if (!target) continue;
+                                for (int surfaceId : entry.second) {
+                                    if (surfaceId < 0 || (target->id == e->id && surfaceId == selectedSurfaceId)) continue;
+                                    if (target->surfaceFaces.size() <= (size_t)surfaceId)
+                                        target->surfaceFaces.resize((size_t)surfaceId + 1);
+                                    auto& targetLayers = target->surfaceFaces[(size_t)surfaceId];
+                                    if (targetLayers.size() <= layerIndex) targetLayers.resize(layerIndex + 1);
+                                    editLayer(targetLayers[layerIndex]);
+                                }
+                            }
+                        };
                         for (size_t i = 0; i < L.size(); i++) {
                             ImGui::PushID((int)i); auto& l = L[i]; ImGui::Separator(); ImGui::Text("Layer %d%s", (int)i + 1, i == 0 ? " (bottom)" : (i + 1 == L.size() ? " (top)" : ""));
                             if (!l.tex.empty()) { ImGui::Image((ImTextureID)(intptr_t)R.texture(l.tex), ImVec2(48, 48)); ImGui::SameLine(); }
-                            ImGui::BeginGroup(); texCombo("Texture", l.tex, texFiles); ImGui::ColorEdit3("Tint", &l.tint.x); ImGui::EndGroup();
-                            ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f); ImGui::DragFloat2("Offset", &l.offset.x, 0.01f);
-                            ImGui::DragFloat("UV rotation (degrees)", &l.rotation, 1.f, -360.f, 360.f);
-                            ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f); ImGui::Combo("Blend", &l.mode, "Mix\0Multiply\0Add\0");
+                            ImGui::BeginGroup();
+                            const bool textureEdited = texCombo("Texture", l.tex, texFiles);
+                            if (textureEdited) applySurfaceLayerEdit(i, [&](Layer& dst) { dst.tex = l.tex; });
+                            const bool tintEdited = ImGui::ColorEdit3("Tint", &l.tint.x);
+                            if (tintEdited) applySurfaceLayerEdit(i, [&](Layer& dst) { dst.tint = l.tint; });
+                            ImGui::EndGroup();
+                            if (ImGui::DragFloat2("Tiling", &l.scale.x, 0.05f))
+                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.scale = l.scale; });
+                            if (ImGui::DragFloat2("Offset", &l.offset.x, 0.01f))
+                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.offset = l.offset; });
+                            if (ImGui::DragFloat("UV rotation (degrees)", &l.rotation, 1.f, -360.f, 360.f))
+                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.rotation = l.rotation; });
+                            if (ImGui::SliderFloat("Opacity", &l.opacity, 0.f, 1.f))
+                                applySurfaceLayerEdit(i, [&](Layer& dst) { dst.opacity = l.opacity; });
+                            ImGui::Combo("Blend", &l.mode, "Mix\0Multiply\0Add\0");
                             ImGui::Checkbox("Tile per meter (world size)", &l.world);
                             if (ImGui::SmallButton("Raise") && i + 1 < L.size()) { mv = (int)i; mvd = 1; }
                             ImGui::SameLine(); if (ImGui::SmallButton("Lower") && i > 0) { mv = (int)i; mvd = -1; }
@@ -2028,17 +2053,6 @@ int main(int argc, char** argv) {
                         ImGui::Separator();
                         if (L.size() < 4 && ImGui::Button("+ Add layer")) L.push_back(Layer{});
                         ImGui::SameLine(); if (ImGui::Button("Clear face")) L.clear();
-                        if (surfaceMaterial) {
-                            const auto sharedLayers = L;
-                            for (const auto& entry : selectedSurfaces) {
-                                Entity* target = edit.get(entry.first); if (!target) continue;
-                                for (int surfaceId : entry.second) {
-                                    if (surfaceId < 0) continue;
-                                    if (target->surfaceFaces.size() <= (size_t)surfaceId) target->surfaceFaces.resize((size_t)surfaceId + 1);
-                                    target->surfaceFaces[(size_t)surfaceId] = sharedLayers;
-                                }
-                            }
-                        }
                         if (!surfaceMaterial && legacyFaces) { ImGui::SameLine(); if (ImGui::Button("Copy to all faces")) { auto src = L; for (auto& f : *legacyFaces) f = src; } }
                     } else if (e->type == "light") {
                         ImGui::ColorEdit3("Light color", &e->color.x); ImGui::DragFloat("Intensity", &e->intensity, 0.05f, 0.f, 20.f);
