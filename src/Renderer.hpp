@@ -558,6 +558,149 @@ void main() {
         // Визуальная геометрия комнаты должна следовать за трансформацией без 250 мс задержки.
         // Физические коллайдеры синхронизируются отдельно с ограниченной частотой.
         ensureRooms(s, false);
+
+        // Build one reflection capture per unique world-space plane. Surface IDs
+        // already group coplanar triangles, so coplanar mirrors share one target.
+        std::unordered_map<uint64_t, uint64_t> planarSurfaceKeys;
+        std::unordered_map<uint64_t, glm::vec4> planarPlanes;
+        std::unordered_map<uint64_t, int> planarResolutions;
+        auto surfaceLookupKey = [](int entityId, int sid) {
+            return ((uint64_t)(uint32_t)entityId << 32) | (uint32_t)sid;
+        };
+        auto canonicalPlaneKey = [](glm::vec4 plane) -> uint64_t {
+            glm::vec3 n(plane);
+            if (n.x < -1e-6f || (std::abs(n.x) <= 1e-6f &&
+                (n.y < -1e-6f || (std::abs(n.y) <= 1e-6f && n.z < 0.f)))) plane = -plane;
+            uint64_t h = 1469598103934665603ull;
+            const int q[4] = {
+                (int)std::lround(plane.x * 10000.f), (int)std::lround(plane.y * 10000.f),
+                (int)std::lround(plane.z * 10000.f), (int)std::lround(plane.w * 10000.f)
+            };
+            for (int v : q) { h ^= (uint32_t)v; h *= 1099511628211ull; }
+            return h ? h : 1ull;
+        };
+        auto planeFromMeshSurface = [&](const MeshData& md, const glm::mat4& model, int sid, glm::vec4& out) {
+            for (size_t tri = 0; tri < md.triangleSurface.size(); ++tri) {
+                if (md.triangleSurface[tri] != sid) continue;
+                const size_t i = tri * 24;
+                if (i + 18 >= md.v.size()) break;
+                glm::vec3 p0 = glm::vec3(model * glm::vec4(md.v[i], md.v[i + 1], md.v[i + 2], 1.f));
+                glm::vec3 p1 = glm::vec3(model * glm::vec4(md.v[i + 8], md.v[i + 9], md.v[i + 10], 1.f));
+                glm::vec3 p2 = glm::vec3(model * glm::vec4(md.v[i + 16], md.v[i + 17], md.v[i + 18], 1.f));
+                glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+                const float len = glm::length(n);
+                if (len < 1e-7f) return false;
+                n /= len; out = glm::vec4(n, -glm::dot(n, p0)); return true;
+            }
+            return false;
+        };
+        auto registerPlanarSurface = [&](int entityId, int sid, const SurfaceProperties& properties, glm::vec4 plane) {
+            glm::vec3 n(plane);
+            if (glm::dot(n, cam) + plane.w < 0.f) plane = -plane;
+            const uint64_t key = canonicalPlaneKey(plane);
+            planarSurfaceKeys[surfaceLookupKey(entityId, sid)] = key;
+            planarPlanes.emplace(key, plane);
+            int resolution = std::clamp(properties.reflectionResolution, 128, 1024);
+            resolution = 1 << (int)std::round(std::log2((float)resolution));
+            auto it = planarResolutions.find(key);
+            if (it == planarResolutions.end()) planarResolutions.emplace(key, resolution);
+            else it->second = std::max(it->second, resolution);
+        };
+        if (!planarCapture) {
+            for (const auto& [id, entity] : s.ents) {
+                if (entity.type != "mesh" || entity.mesh == "none" || entity.room || entity.surfaceProperties.empty()) continue;
+                const MeshData& md = getMesh(entity);
+                const glm::mat4 model = worldOf(entity) * glm::scale(glm::mat4(1.f), entity.scale);
+                for (size_t sid = 0; sid < entity.surfaceProperties.size(); ++sid) {
+                    const SurfaceProperties& properties = entity.surfaceProperties[sid];
+                    if (properties.reflectionMode != 2 || properties.reflectionStrength <= 0.003f) continue;
+                    glm::vec4 plane;
+                    if (planeFromMeshSurface(md, model, (int)sid, plane))
+                        registerPlanarSurface(id, (int)sid, properties, plane);
+                }
+            }
+            if (s.rooms) for (const RoomBucket& bucket : s.rooms->buckets) {
+                const Entity* entity = s.get(bucket.ent);
+                if (!entity || bucket.surface < 0 || (size_t)bucket.surface >= entity->surfaceProperties.size()) continue;
+                const SurfaceProperties& properties = entity->surfaceProperties[(size_t)bucket.surface];
+                if (properties.reflectionMode != 2 || properties.reflectionStrength <= 0.003f || bucket.v.size() < 24) continue;
+                glm::vec3 p0(bucket.v[0], bucket.v[1], bucket.v[2]);
+                glm::vec3 p1(bucket.v[8], bucket.v[9], bucket.v[10]);
+                glm::vec3 p2(bucket.v[16], bucket.v[17], bucket.v[18]);
+                glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+                const float len = glm::length(n);
+                if (len > 1e-7f) { n /= len; registerPlanarSurface(bucket.ent, bucket.surface, properties, glm::vec4(n, -glm::dot(n, p0))); }
+            }
+
+            ++planarFrame;
+            for (const auto& [key, sourcePlane] : planarPlanes) {
+                const int resolution = planarResolutions[key];
+                PlanarTarget& target = planarTargets[key];
+                if (target.width != resolution || target.height != resolution || !target.fbo) {
+                    if (target.color) glDeleteTextures(1, &target.color);
+                    if (target.depth) glDeleteTextures(1, &target.depth);
+                    if (target.fbo) glDeleteFramebuffers(1, &target.fbo);
+                    target = PlanarTarget{};
+                    target.width = target.height = resolution;
+                    glGenFramebuffers(1, &target.fbo);
+                    glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+                    glGenTextures(1, &target.color);
+                    glBindTexture(GL_TEXTURE_2D, target.color);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, resolution, resolution, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
+                    glGenTextures(1, &target.depth);
+                    glBindTexture(GL_TEXTURE_2D, target.depth);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, resolution, resolution, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, target.depth, 0);
+                    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+                    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                        std::fprintf(stderr, "[reflection] planar framebuffer incomplete for plane %llu\\n", (unsigned long long)key);
+                }
+
+                glm::vec4 plane = sourcePlane;
+                glm::vec3 n(plane);
+                glm::mat4 mirror(1.f);
+                for (int col = 0; col < 3; ++col)
+                    for (int row = 0; row < 3; ++row)
+                        mirror[col][row] -= 2.f * n[row] * n[col];
+                mirror[3] = glm::vec4(-2.f * plane.w * n, 1.f);
+                const glm::mat4 reflectedView = view * mirror;
+                const glm::vec3 reflectedCam = cam - 2.f * (glm::dot(n, cam) + plane.w) * n;
+                target.vp = proj * reflectedView;
+                target.lastFrame = planarFrame;
+
+                GLint oldFramebuffer = 0, oldViewport[4];
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldFramebuffer);
+                glGetIntegerv(GL_VIEWPORT, oldViewport);
+                glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+                glViewport(0, 0, resolution, resolution);
+                glDrawBuffer(GL_COLOR_ATTACHMENT0);
+                glEnable(GL_CLIP_DISTANCE0);
+                glm::vec4 clipPlane = plane;
+                clipPlane.w -= 0.015f; // keep geometry on the camera side, excluding the mirror itself
+                draw(s, reflectedView, proj, reflectedCam, -1, skipId, false, nullptr, false, -1, -1, nullptr, true, clipPlane);
+                glDisable(GL_CLIP_DISTANCE0);
+                glBindTexture(GL_TEXTURE_2D, target.color);
+                glGenerateMipmap(GL_TEXTURE_2D);
+                glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFramebuffer);
+                glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
+                glActiveTexture(GL_TEXTURE0);
+            }
+            for (auto it = planarTargets.begin(); it != planarTargets.end();) {
+                if (it->second.lastFrame + 120 < planarFrame) {
+                    if (it->second.color) glDeleteTextures(1, &it->second.color);
+                    if (it->second.depth) glDeleteTextures(1, &it->second.depth);
+                    if (it->second.fbo) glDeleteFramebuffers(1, &it->second.fbo);
+                    it = planarTargets.erase(it);
+                } else ++it;
+            }
+        }
         const bool iso = s.lightIsolation && s.rooms;   // изоляция света включена и комнаты есть
         // до 8 ближайших к камере источников света
         struct Lt { glm::vec3 p, c; float r, d; bool sh; int zone; }; std::vector<Lt> ls;
@@ -846,7 +989,8 @@ void main() {
                     if (layers) setLayers(*layers, faceSize);
                     else setLayers(noLayers, faceSize);
                     setSurfaceMaps(surfaceProperties);
-                    setPlanarSurface(surfaceProperties, ((uint64_t)(uint32_t)k << 32) | (uint32_t)sid);
+                    const uint64_t lookup = surfaceLookupKey(k, sid);
+                    setPlanarSurface(surfaceProperties, planarSurfaceKeys.count(lookup) ? planarSurfaceKeys[lookup] : 0ull);
                     const auto selectedIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(k) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
                     const bool faceSelected = surfaceMode && selectedSurfaces && selectedIt != selectedSurfaces->end() ? selectedIt->second.count(sid) != 0 : (surfaceMode && surfaceEntity == k && surfaceId >= 0 && sid == surfaceId);
                     drawRange(m, e.color, faceSelected ? 1.f : objectHighlight, 0.f,
@@ -875,7 +1019,8 @@ void main() {
             const SurfaceProperties* roomProperties = b.surface >= 0 && static_cast<size_t>(b.surface) < re->surfaceProperties.size()
                 ? &re->surfaceProperties[static_cast<size_t>(b.surface)] : nullptr;
             setSurfaceMaps(roomProperties);
-            setPlanarSurface(roomProperties, ((uint64_t)(uint32_t)b.ent << 32) | (uint32_t)b.surface);
+            const uint64_t roomLookup = surfaceLookupKey(b.ent, b.surface);
+            setPlanarSurface(roomProperties, planarSurfaceKeys.count(roomLookup) ? planarSurfaceKeys[roomLookup] : 0ull);
             const auto roomSelectionIt = surfaceMode && selectedSurfaces ? selectedSurfaces->find(b.ent) : (selectedSurfaces ? selectedSurfaces->end() : std::unordered_map<int, std::unordered_set<int>>::const_iterator{});
             const bool roomSurfaceSelected = surfaceMode && selectedSurfaces && roomSelectionIt != selectedSurfaces->end() ? roomSelectionIt->second.count(b.surface) != 0 : (surfaceMode && surfaceEntity == b.ent && surfaceId >= 0 && b.surface == surfaceId);
             const float roomHighlight = surfaceMode
