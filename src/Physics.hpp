@@ -124,6 +124,9 @@ class PhysicsWorld {
         mix(std::hash<float>{}(e.stairStepHeight));
         mix(static_cast<uint64_t>(e.stairRamp));
         mix(static_cast<uint64_t>(e.stairSlantedUnderside));
+        mix(static_cast<uint64_t>(e.surfaceProperties.size()));
+        for (const SurfaceProperties& properties : e.surfaceProperties)
+            mix(std::hash<float>{}(properties.friction));
         for (float value : e.geometry) mix(std::hash<float>{}(value));
         return h;
     }
