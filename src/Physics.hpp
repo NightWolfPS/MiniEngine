@@ -168,17 +168,11 @@ class PhysicsWorld {
             vertices.reserve(mesh.v.size() / 8);
             triangles.reserve(mesh.v.size() / 24);
 
-            // Jolt supports a bounded material table per mesh. Quantize the editable
-            // friction value to 0.1 steps and share material entries between triangles.
+            // Jolt limits a mesh to 32 material slots. Keep exact friction values
+            // for the first 31 distinct surface coefficients; additional values use
+            // the nearest existing coefficient instead of creating an invalid mesh.
             materials.push_back(JPH::PhysicsMaterial::sDefault);
-            for (int bucket = 0; bucket <= 20; ++bucket) {
-                const float friction = static_cast<float>(bucket) / 10.f;
-                const std::string materialName = "surface_friction_" + std::to_string(bucket);
-                JPH::Ref<JPH::PhysicsMaterialSimple> material =
-                    new JPH::PhysicsMaterialSimple(materialName, JPH::Color::sGrey);
-                surfaceFrictionByMaterial[material.GetPtr()] = friction;
-                materials.push_back(material);
-            }
+            std::vector<float> materialFrictions{1.f};
 
             for (size_t i = 0, triangle = 0; i + 23 < mesh.v.size(); i += 24, ++triangle) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
@@ -186,16 +180,32 @@ class PhysicsWorld {
                     const size_t p = i + static_cast<size_t>(k) * 8;
                     vertices.emplace_back(mesh.v[p] * scale.x, mesh.v[p + 1] * scale.y, mesh.v[p + 2] * scale.z);
                 }
-                int materialBucket = 10; // default friction = 1.0
+                float friction = 1.f;
                 if (triangle < mesh.triangleSurface.size()) {
                     const int surfaceId = mesh.triangleSurface[triangle];
-                    if (surfaceId >= 0 && static_cast<size_t>(surfaceId) < e.surfaceProperties.size()) {
-                        const float friction = std::clamp(e.surfaceProperties[static_cast<size_t>(surfaceId)].friction, 0.f, 2.f);
-                        materialBucket = std::clamp(static_cast<int>(std::lround(friction * 10.f)), 0, 20);
+                    if (surfaceId >= 0 && static_cast<size_t>(surfaceId) < e.surfaceProperties.size())
+                        friction = std::clamp(e.surfaceProperties[static_cast<size_t>(surfaceId)].friction, 0.f, 2.f);
+                }
+
+                JPH::uint materialIndex = 0;
+                float closestDifference = std::abs(materialFrictions[0] - friction);
+                for (JPH::uint index = 1; index < materialFrictions.size(); ++index) {
+                    const float difference = std::abs(materialFrictions[index] - friction);
+                    if (difference < closestDifference) {
+                        closestDifference = difference;
+                        materialIndex = index;
                     }
                 }
-                triangles.emplace_back(base, base + 1, base + 2,
-                    static_cast<JPH::uint>(materialBucket + 1));
+                if (closestDifference > 1e-5f && materials.size() < 32) {
+                    const std::string materialName = "surface_friction_" + std::to_string(materialFrictions.size());
+                    JPH::Ref<JPH::PhysicsMaterialSimple> material =
+                        new JPH::PhysicsMaterialSimple(materialName, JPH::Color::sGrey);
+                    surfaceFrictionByMaterial[material.GetPtr()] = friction;
+                    materials.push_back(material);
+                    materialFrictions.push_back(friction);
+                    materialIndex = static_cast<JPH::uint>(materials.size() - 1);
+                }
+                triangles.emplace_back(base, base + 1, base + 2, materialIndex);
             }
             if (triangles.empty()) return nullptr;
             JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles), std::move(materials));
