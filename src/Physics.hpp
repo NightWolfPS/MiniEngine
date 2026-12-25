@@ -120,6 +120,8 @@ class PhysicsWorld {
         mix(static_cast<uint64_t>(e.smooth));
         mix(static_cast<uint64_t>(e.stairSteps));
         mix(std::hash<float>{}(e.stairStepHeight));
+        mix(static_cast<uint64_t>(e.stairRamp));
+        mix(static_cast<uint64_t>(e.stairSlantedUnderside));
         for (float value : e.geometry) mix(std::hash<float>{}(value));
         return h;
     }
