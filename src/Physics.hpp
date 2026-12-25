@@ -543,9 +543,10 @@ public:
         const JPH::BodyFilter bodyFilter;
         const JPH::ShapeFilter shapeFilter;
         JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
-        // This is an FPS-style controller, not a stair-climbing character.
-        // The default 0.4 m step-up can make a player climb vertical walls.
-        characterUpdateSettings.mWalkStairsStepUp = JPH::Vec3::sZero();
+        // Enable Jolt's built-in stair traversal. WalkStairs only activates when
+        // the character is moving into a steep contact and can find walkable ground
+        // after stepping forward; the bounded rise prevents climbing tall walls.
+        characterUpdateSettings.mWalkStairsStepUp = JPH::Vec3(0.f, 0.35f, 0.f);
         for (auto& [id, character] : characters) {
             Entity* e = scene.get(id);
             if (!e || !e->dynamic) continue;
