@@ -201,7 +201,7 @@ class PhysicsWorld {
                     JPH::Ref<JPH::PhysicsMaterialSimple> material =
                         new JPH::PhysicsMaterialSimple(materialName, JPH::Color::sGrey);
                     surfaceFrictionByMaterial[material.GetPtr()] = friction;
-                    materials.push_back(material);
+                    materials.push_back(JPH::PhysicsMaterialRefC(material.GetPtr()));
                     materialFrictions.push_back(friction);
                     materialIndex = static_cast<JPH::uint>(materials.size() - 1);
                 }
