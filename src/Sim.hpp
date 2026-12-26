@@ -30,6 +30,7 @@ struct Sim {
     std::string loadingScenePath, sceneLoadError;
     std::unique_ptr<Scene> stagedScene;
     std::vector<int> stagedPlayerIds;
+    RoomBuildJob roomBuildJob;
     float sceneLoadProgress = 0.f;
     int spawnIdx = 0; double time = 0;
 
@@ -570,6 +571,7 @@ inline void Sim::switchScene(const std::string& path) {
     sceneLoadError.clear();
     stagedScene.reset();
     stagedPlayerIds.clear();
+    roomBuildJob.reset();
     sceneLoadProgress = 0.f;
     sceneLoadPhase = SceneLoadPhase::Saving;
 }
@@ -612,11 +614,36 @@ inline void Sim::processSceneTransition() {
             return;
         }
 
-        case SceneLoadPhase::Geometry:
-            ensureRooms(*stagedScene);
+        case SceneLoadPhase::Geometry: {
+            if (!stagedScene) {
+                sceneLoadError = "Staged scene is missing during geometry preparation";
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                return;
+            }
+            if (!roomBuildJob.initialized) roomBuildJob.begin(*stagedScene);
+            const size_t total = roomBuildJob.ids.size();
+            const bool done = roomBuildJob.step(8);
+            if (!done) {
+                const float fraction = total
+                    ? (float)roomBuildJob.cursor / (float)total
+                    : 1.f;
+                sceneLoadProgress = 0.35f + 0.15f * fraction;
+                return;
+            }
+            static const uint64_t emptyRoomSignature = 1469598103934665603ull;
+            const uint64_t signature = roomSignature(*stagedScene);
+            if (signature == emptyRoomSignature) {
+                stagedScene->rooms.reset();
+                stagedScene->roomSig = signature;
+            } else {
+                stagedScene->rooms = std::move(roomBuildJob.result);
+                stagedScene->roomSig = signature;
+            }
+            roomBuildJob.reset();
             sceneLoadProgress = 0.5f;
             sceneLoadPhase = SceneLoadPhase::Resources;
             return;
+        }
 
         case SceneLoadPhase::Resources:
             return;
