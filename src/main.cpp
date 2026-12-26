@@ -1862,12 +1862,18 @@ int main(int argc, char** argv) {
                             }
                             ImGui::TextDisabled("Use an equirectangular .hdr panorama (2:1 recommended).");
                         } else if (properties.reflectionMode == 2) {
-                            const char* quality[] = {"128 x 128", "256 x 256", "512 x 512", "1024 x 1024"};
-                            int qualityIndex = properties.reflectionResolution <= 128 ? 0 :
-                                properties.reflectionResolution <= 256 ? 1 :
-                                properties.reflectionResolution <= 512 ? 2 : 3;
-                            if (ImGui::Combo("Reflection resolution", &qualityIndex, quality, 4))
-                                properties.reflectionResolution = 128 << qualityIndex;
+                            ImGui::Checkbox("Automatic resolution", &properties.reflectionAutoResolution);
+                            if (!properties.reflectionAutoResolution) {
+                                const char* quality[] = {"128 x 128", "256 x 256", "512 x 512", "1024 x 1024"};
+                                int qualityIndex = properties.reflectionResolution <= 128 ? 0 :
+                                    properties.reflectionResolution <= 256 ? 1 :
+                                    properties.reflectionResolution <= 512 ? 2 : 3;
+                                if (ImGui::Combo("Reflection resolution", &qualityIndex, quality, 4))
+                                    properties.reflectionResolution = 128 << qualityIndex;
+                            } else {
+                                ImGui::TextDisabled("Auto: 128 / 256 / 512 / 1024 by screen coverage.");
+                                ImGui::TextDisabled("Resolution changes after 8 stable frames (hysteresis).");
+                            }
                             ImGui::SliderFloat("Reflection blur", &properties.reflectionBlur, 0.f, 1.f, "%.2f");
                             ImGui::DragFloat("Clip bias", &properties.reflectionClipBias, 0.001f, 0.f, 0.25f, "%.3f");
                             ImGui::TextDisabled("A reflected camera renders the scene across this surface plane.");
