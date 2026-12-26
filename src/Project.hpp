@@ -8,6 +8,8 @@
 struct Project {
     std::string name = "My Game", start = "scenes/main.scene", mainMenu = "main_menu", pauseMenu = "pause_menu";
     int width = 1280, height = 720; bool fullscreen = false, console = false;   // console: оставить окно консоли (Windows)
+    float audioMasterVolume = 1.f, audioEnvironmentVolume = 1.f;
+    float audioEffectsVolume = 1.f, audioMusicVolume = 1.f;
 
     void load() {
         std::string d; if (!vfs::read("project.cfg", d)) return;
@@ -20,12 +22,18 @@ struct Project {
             if (k == "name") name = v; else if (k == "start") start = v; else if (k == "mainmenu") mainMenu = v; else if (k == "pausemenu") pauseMenu = v;
             else if (k == "width") width = std::max(320, std::atoi(v.c_str())); else if (k == "height") height = std::max(240, std::atoi(v.c_str()));
             else if (k == "fullscreen") fullscreen = v == "1"; else if (k == "console") console = v == "1";
+            else if (k == "audio_master") audioMasterVolume = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f);
+            else if (k == "audio_environment") audioEnvironmentVolume = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f);
+            else if (k == "audio_effects") audioEffectsVolume = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f);
+            else if (k == "audio_music") audioMusicVolume = std::clamp((float)std::atof(v.c_str()), 0.f, 1.f);
         }
     }
     void save() const {
         std::ofstream f("project.cfg");
         f << "name=" << name << "\nstart=" << start << "\nmainmenu=" << mainMenu << "\npausemenu=" << pauseMenu << "\nwidth=" << width
-          << "\nheight=" << height << "\nfullscreen=" << (int)fullscreen << "\nconsole=" << (int)console << "\n";
+          << "\nheight=" << height << "\nfullscreen=" << (int)fullscreen << "\nconsole=" << (int)console
+          << "\naudio_master=" << audioMasterVolume << "\naudio_environment=" << audioEnvironmentVolume
+          << "\naudio_effects=" << audioEffectsVolume << "\naudio_music=" << audioMusicVolume << "\n";
     }
 };
 
