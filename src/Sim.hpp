@@ -624,6 +624,7 @@ inline void Sim::processSceneTransition() {
 }
 
 inline void Sim::update(float dt) {
+    if (isSceneLoading()) return;
     S = this;
     std::vector<int> ids; for (auto& [k, e] : scene.ents) if (!e.script.empty()) ids.push_back(k);
     for (int id : ids) {
