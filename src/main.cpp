@@ -1796,7 +1796,6 @@ int main(int argc, char** argv) {
                 glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
 
                 if (hierarchyOpen) {
-                if (hierarchyOpen) {
                 ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Hierarchy", &hierarchyOpen);
                 if (ImGui::Button("Undo  (Ctrl+Z)")) undoScene();
@@ -1839,8 +1838,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
                 }
 
-                // Физический тип и PBR-карты
-                } назначаются независимо от albedo-слоёв.
+                // Физический тип и PBR-карты назначаются независимо от albedo-слоёв.
                 if (surfacePropertiesOpen && polygonPaintMode && selectedSurfaceEntity >= 0 && selectedSurfaceId >= 0) {
                     Entity* surfaceEntity = edit.get(selectedSurfaceEntity);
                     if (surfaceEntity) {
@@ -2067,7 +2065,6 @@ int main(int argc, char** argv) {
                 }
 
                 if (inspectorOpen) {
-                if (inspectorOpen) {
                 ImGui::SetNextWindowPos(ImVec2(0, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Inspector", &inspectorOpen);
                 if (auto* e = edit.get(sel)) {
@@ -2197,8 +2194,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
                 }
 
-                if (playerSettingsOpen)
-                } {
+                if (playerSettingsOpen) {
                     Entity* spawner = edit.get(sel);
                     if (!spawner || spawner->type != "spawn") {
                         ImGui::SetNextWindowPos(ImVec2(600, 80), ImGuiCond_FirstUseEver);
@@ -2249,7 +2245,6 @@ int main(int argc, char** argv) {
                 }
 
                 if (scenesOpen) {
-                if (scenesOpen) {
                 ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Scenes", &scenesOpen);
                 ImGui::Text("Open: %s", curPath.c_str());
@@ -2274,10 +2269,8 @@ int main(int argc, char** argv) {
                 ImGui::End();
                 }
 
-                ImGui::SetNextWindowPos(ImVec2(940, 470)
                 if (texturesOpen) {
-                if (texturesOpen) {
-                }, ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(940, 470), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Textures", &texturesOpen);
                 ImGui::InputText("Image path", impPath, sizeof impPath); ImGui::SameLine();
                 if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga/hdr)"; texFiles = listTextures(); hdriFiles = listHDRI(); }
@@ -2288,10 +2281,8 @@ int main(int argc, char** argv) {
                 ImGui::End();
                 }
 
-                ImGui::SetNextWindowPos(ImVec2(340, 22)
                 if (levelGraphOpen) {
-                if (levelGraphOpen) {
-                }, ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Level graph", &levelGraphOpen);
                 if (ImGui::Button("Refresh")) { edit.save(curPath); refresh(); }
                 for (auto& [f, ls] : graph) {
@@ -2307,8 +2298,6 @@ int main(int argc, char** argv) {
                 }
 
                 // ---------- Проект и сборка ----------
-                }
-                if (projectBuildOpen) {
                 if (projectBuildOpen) {
                 ImGui::SetNextWindowPos(ImVec2(610, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Project / Build", &projectBuildOpen);
@@ -2326,8 +2315,6 @@ int main(int argc, char** argv) {
                 }
 
                 // ---------- Редактор меню ----------
-                }
-                if (uiEditorOpen) {
                 if (uiEditorOpen) {
                 ImGui::SetNextWindowPos(ImVec2(610, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 350), ImGuiCond_FirstUseEver);
                 ImGui::Begin("UI editor (menus)", &uiEditorOpen);
@@ -2383,7 +2370,6 @@ int main(int argc, char** argv) {
                 }
 
                 // ---------- Встроенная консоль редактора ----------
-                }
                 if (consoleOpen) {
                     ImGui::SetNextWindowPos(ImVec2(340, 500), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(760, 220), ImGuiCond_FirstUseEver);
