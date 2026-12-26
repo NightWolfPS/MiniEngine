@@ -133,7 +133,19 @@ inline void defaultShape(Entity& e, const std::string& mesh) {
 
 struct RoomData;   // см. Rooms.hpp — собранная геометрия комнат
 
+struct SceneAudioLayer {
+    std::string path;
+    float volume = 1.f;
+    bool looping = true;
+};
+
 struct Scene {
+    // Scene-wide, non-spatial audio. Paths are relative to the project VFS.
+    std::string musicPath, ambiencePath;
+    float musicVolume = 1.f, ambienceVolume = 1.f;
+    bool musicLooping = true, ambienceLooping = true;
+    float musicFadeIn = 1.f, ambienceFadeIn = 1.f, audioFadeOut = 1.f;
+    std::array<SceneAudioLayer, 4> ambienceLayers{};
     std::unordered_map<int, Entity> ents;
     int next = 1;
     std::string gameScript = "scripts/game.lua", nextScene;   // nextScene: куда ведёт "конец уровня" без явной цели
@@ -310,6 +322,16 @@ struct Scene {
         std::ostringstream f;
         f << std::setprecision(9);
         f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\nskybox " << (int)skyboxEnabled << " " << enc(skyboxHdri) << "\n";
+        f << "sceneaudio music=" << enc(musicPath) << " musicvol=" << musicVolume
+          << " musicloop=" << (int)musicLooping << " ambience=" << enc(ambiencePath)
+          << " ambiencevol=" << ambienceVolume << " ambienceloop=" << (int)ambienceLooping
+          << " musicfade=" << musicFadeIn << " ambiencefade=" << ambienceFadeIn
+          << " fadeout=" << audioFadeOut << "\n";
+        for (size_t i = 0; i < ambienceLayers.size(); ++i) {
+            const auto& layer = ambienceLayers[i];
+            f << "ambience_layer index=" << i << " path=" << enc(layer.path)
+              << " volume=" << layer.volume << " looping=" << (int)layer.looping << "\n";
+        }
         std::vector<int> ids; ids.reserve(ents.size());
         for (const auto& item : ents) ids.push_back(item.first);
         std::sort(ids.begin(), ids.end());
@@ -502,6 +524,38 @@ struct Scene {
             else if (t == "sundir") s >> sunYaw >> sunPitch;
             else if (t == "roomlight") { int on = 1; s >> on >> roomAmbient; lightIsolation = on != 0; }
             else if (t == "shadows") { int on = 1; s >> on >> shadowRes >> shadowDist; shadows = on != 0; }
+            else if (t == "sceneaudio") {
+                std::string w;
+                while (s >> w) {
+                    const auto p = w.find('=');
+                    if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "music") musicPath = dec(v);
+                    else if (k == "musicvol") musicVolume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "musicloop") musicLooping = v == "1";
+                    else if (k == "ambience") ambiencePath = dec(v);
+                    else if (k == "ambiencevol") ambienceVolume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "ambienceloop") ambienceLooping = v == "1";
+                    else if (k == "musicfade") musicFadeIn = std::clamp(std::stof(v), 0.f, 30.f);
+                    else if (k == "ambiencefade") ambienceFadeIn = std::clamp(std::stof(v), 0.f, 30.f);
+                    else if (k == "fadeout") audioFadeOut = std::clamp(std::stof(v), 0.f, 30.f);
+                }
+            }
+            else if (t == "ambience_layer") {
+                size_t index = ambienceLayers.size();
+                SceneAudioLayer layer;
+                std::string w;
+                while (s >> w) {
+                    const auto p = w.find('=');
+                    if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "index") index = static_cast<size_t>(std::stoul(v));
+                    else if (k == "path") layer.path = dec(v);
+                    else if (k == "volume") layer.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "looping") layer.looping = v == "1";
+                }
+                if (index < ambienceLayers.size()) ambienceLayers[index] = std::move(layer);
+            }
             else if (t == "e") {
                 Entity e; std::string w;
                 while (s >> w) {
