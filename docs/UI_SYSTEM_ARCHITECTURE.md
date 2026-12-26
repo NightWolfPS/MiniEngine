@@ -41,6 +41,8 @@ The system should support:
 | Keyboard bindings | Physical key identity, independent of keyboard layout | **Approved** |
 | Display spaces | Overlay, Camera, and World Space in the architecture | **Approved** |
 | Display-space implementation | Implement sequentially, starting with Overlay | **Approved** |
+| UI rendering model | Hybrid retained-mode tree with selective invalidation/caching and a shared paint pipeline | **Approved** |
+| UI visual composition | Layer-based widget appearance, reusable styles, and per-widget overrides | **Approved** |
 
 ## 2. High-level architecture
 
@@ -408,24 +410,118 @@ Data binding identifiers such as `audio.music_volume` are illustrative only. A t
 
 ## 15. UI Renderer
 
-A dedicated UI Renderer is proposed as part of UI Runtime.
+**Approved rendering model: Hybrid.** The UI Runtime uses a persistent widget tree (retained-mode foundation), while selectively rebuilding or updating render data for parts of the interface that have changed. This combines the predictable hierarchy and lifecycle of retained UI with efficient updates for dynamic content.
 
-Responsibilities:
+The renderer is a shared subsystem used by both the in-engine UI Editor and the game runtime. Widgets describe their visual state; they do not issue GPU commands directly.
 
-- Widget geometry.
-- Text and fonts.
-- Textures and icons.
-- Rounded corners, borders, gradients.
-- Shadows and blur effects.
-- Transparency and blending.
-- Clipping and masks.
-- Draw batching and performance.
+### 15.1 Rendering pipeline
 
-### 15.1 UI Materials
+Conceptual pipeline:
 
-The architecture should allow widgets to use UI-specific materials/effects rather than only flat colors and textures. This is intended to support different visual styles, including complex tactical HUDs.
+```text
+UI Document / Widget Tree
+          |
+          v
+   Layout + Transform
+          |
+          v
+  Visual State / Invalidation
+          |
+          v
+     Paint Builder
+          |
+          v
+   Paint Command List
+          |
+          v
+  UI Renderer + Batching
+          |
+          v
+ Graphics Backend / GPU
+```
+
+Responsibilities are separated as follows:
+
+- **Widget tree:** owns persistent UI structure, properties, hierarchy, and behavior state.
+- **Layout and transform:** calculates final widget geometry in the active coordinate/display space.
+- **Invalidation:** marks layout, paint, text, or resource data dirty when relevant properties change.
+- **Paint Builder:** converts the current visual state of dirty nodes into renderer-owned paint data/commands.
+- **UI Renderer:** orders and batches compatible commands, applies clipping and render state, and submits work through the graphics backend.
+- **Graphics backend:** performs the actual graphics API operations.
+
+Dynamic values (for example, a changing health bar, timer, or text counter) should update only the affected render data where possible. They must not force an unconditional rebuild of the entire UI tree or all UI geometry.
+
+### 15.2 Invalidation and caching
+
+**Approved direction:** use selective invalidation and caching rather than either rebuilding everything every frame or assuming every widget is static.
+
+The system should distinguish at least these kinds of changes:
+
+- **Layout invalidation:** position, size, anchors, margins, text metrics, or child structure changes may require layout recalculation.
+- **Paint invalidation:** color, opacity, border, visibility, or visual layer properties change without necessarily changing layout.
+- **Text invalidation:** text content, font, size, shaping, or wrapping changes require text layout/glyph data refresh.
+- **Resource invalidation:** texture, font, icon, or material availability/content changes require dependent render data to refresh.
+- **Hierarchy invalidation:** insertion, removal, reparenting, or sibling-order changes affect relevant subtree layout and paint order.
+
+Invalidation should propagate only as far as dependencies require. For example, changing a panel's background color should not automatically recompute the text layout of every child. Changing a container's dimensions may require its layout-managed descendants to be recalculated.
+
+Cache lifetime, eviction, and exact dirty-region/subtree algorithms remain implementation decisions to validate against the existing renderer.
+
+### 15.3 Paint commands, ordering, and batching
+
+Widgets should emit renderer-neutral paint descriptions rather than direct GPU calls. The command representation should carry the data needed for geometry, texture/font/material references, opacity/blend state, clipping, and ordering.
+
+The renderer should preserve deterministic visual order based on hierarchy, sibling order, explicit Z-order, and UI Layer order. It may batch adjacent compatible commands, but batching must never change the intended compositing order.
+
+The exact command schema, buffer strategy, and compatibility rules for batching different materials are **Proposed** and require renderer integration research.
+
+### 15.4 Layer-based visual composition — Approved
+
+**Approved visual model: Layers.** A widget's appearance is composed from ordered visual layers rather than being restricted to a single fill color or texture.
+
+A typical widget may use the following conceptual stack, back to front:
+
+1. Background fill.
+2. Background image.
+3. Gradient overlay.
+4. Border.
+5. Shadow or glow treatment.
+6. Main content (text, icon, child content).
+7. Foreground decoration/overlay.
+
+Not every widget needs every layer. The editor should allow supported layers to be enabled, disabled, reordered where meaningful, and configured independently. The model should support transparent/empty layers without requiring them to be rendered.
+
+### 15.5 Styles and local overrides
+
+Reusable **UI Styles** define shared appearance presets: colors, fills, borders, corner radii, typography, shadows, spacing-related visual defaults, and state variants (normal, hover, pressed, focused, disabled).
+
+A widget may reference a style and apply local overrides to individual properties or visual layers. Overrides affect only that widget and do not mutate the shared style. This preserves consistency while allowing deliberate exceptions.
+
+Style inheritance/composition and precedence rules (engine defaults, style values, widget overrides, runtime state) still need a precise specification.
+
+### 15.6 UI Materials and effects
+
+UI Materials represent rendering techniques, not merely collections of appearance values. Potential material/effect capabilities include standard textured UI, transparency, glow, background blur, and custom shader-based effects.
+
+Styles and materials must remain separate concepts:
+- A **Style** describes what visual values and states a widget should use.
+- A **Material** describes how selected visual content is rendered.
 
 The material/shader interface, batching compatibility, and interaction with the engine's existing rendering pipeline require technical investigation before implementation.
+
+### 15.7 Text rendering
+
+The UI Renderer must support TTF/OTF fonts, Unicode text (including Cyrillic), alignment, wrapping, line and letter spacing, clipping, dynamic text, and localization-ready content.
+
+Text rendering should use a glyph cache/atlas strategy so frequently used glyphs are not regenerated unnecessarily. SDF/MSDF is a candidate for scalable UI text, but the final rasterization and atlas strategy must be selected after examining the engine's graphics backend and font dependencies.
+
+### 15.8 Clipping, masks, and render effects
+
+The renderer should provide rectangular clipping (scissor) as a baseline. Rounded or arbitrary masks may require stencil, mask textures, or another backend-supported approach.
+
+Blur and glow may require additional render passes and should be treated as potentially expensive effects. The editor should expose only effects supported by the active renderer/backend and should make their performance implications understandable.
+
+The precise mask model, render-pass scheduling, and effect limits remain **Open**.
 
 ## 16. Shared Input System
 
@@ -652,7 +748,7 @@ The following are intentionally not treated as approved decisions yet:
 7. Event propagation semantics, including capture/bubble phases.
 8. Lua API, script lifecycle, and error isolation.
 9. Animation clock, time scaling, and behavior while a layer is paused.
-10. UI Renderer integration with the current graphics pipeline and material system.
+10. Exact paint command schema, invalidation dependencies, cache lifetime/eviction, and UI Renderer integration with the current graphics pipeline and material system.
 11. Data-binding type system, validation, and persistence.
 12. Input profile inheritance/override merge rules and conflict policy.
 13. Platform-specific physical-key normalization and backend support.
