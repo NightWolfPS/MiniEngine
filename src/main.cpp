@@ -9,6 +9,7 @@
 #define NOMINMAX
 #endif
 #include "Vfs.hpp"
+#include "Audio.hpp"
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include "imgui.h"
@@ -1145,6 +1146,10 @@ int main(int argc, char** argv) {
         stbi_write_png(shotPath.c_str(), W, H, 3, flip.data(), W * 3); std::printf("saved %s\n", shotPath.c_str()); R.shutdown(); glfwTerminate(); return 0;
     }
 
+    // Dedicated server and screenshot modes never initialize an audio device.
+    AudioSystem audio;
+    audio.initialize();
+
     // ImGui: нужен и в игре (меню), и в редакторе
     ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = editorMode ? "imgui.ini" : nullptr;
@@ -1437,6 +1442,7 @@ int main(int argc, char** argv) {
         glfwPollEvents();
         auto now = std::chrono::steady_clock::now(); float dt = std::chrono::duration<float>(now - last).count(); last = now;
         dt = std::min(dt, 0.1f);
+        audio.update();
         double mx, my; glfwGetCursorPos(win, &mx, &my); float dx = (float)(mx - lx), dy = (float)(my - ly); lx = mx; ly = my;
         auto key = [&](int k) { return glfwGetKey(win, k) == GLFW_PRESS; };
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
@@ -2720,5 +2726,6 @@ int main(int argc, char** argv) {
     nhost.close(); ncl.close();
     ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();
     R.shutdown();
+    audio.shutdown();
     glfwTerminate(); return 0;
 }
