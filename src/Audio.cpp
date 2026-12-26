@@ -50,6 +50,65 @@ struct AudioSystem::Impl {
     bool ready = false;
     ma_sound_group buses[3]{};
     bool busReady[3]{false, false, false};
+    ma_loshelf_node eqLow{};
+    ma_peak_node eqMid{};
+    ma_hishelf_node eqHigh{};
+    bool eqLowReady = false;
+    bool eqMidReady = false;
+    bool eqHighReady = false;
+    float eqDb[3]{0.f, 0.f, 0.f};
+
+    void shutdownEqualizer() {
+        if (eqHighReady) { ma_hishelf_node_uninit(&eqHigh, nullptr); eqHighReady = false; }
+        if (eqMidReady) { ma_peak_node_uninit(&eqMid, nullptr); eqMidReady = false; }
+        if (eqLowReady) { ma_loshelf_node_uninit(&eqLow, nullptr); eqLowReady = false; }
+    }
+
+    bool initializeEqualizer() {
+        ma_node_graph* graph = ma_engine_get_node_graph(&engine);
+        const ma_uint32 channels = ma_engine_get_channels(&engine);
+        const ma_uint32 sampleRate = ma_engine_get_sample_rate(&engine);
+
+        auto lowConfig = ma_loshelf_node_config_init(channels, sampleRate, eqDb[0], 0.707, 120.0);
+        ma_result result = ma_loshelf_node_init(graph, &lowConfig, nullptr, &eqLow);
+        if (result != MA_SUCCESS) return false;
+        eqLowReady = true;
+
+        auto midConfig = ma_peak_node_config_init(channels, sampleRate, eqDb[1], 1.0, 1000.0);
+        result = ma_peak_node_init(graph, &midConfig, nullptr, &eqMid);
+        if (result != MA_SUCCESS) { shutdownEqualizer(); return false; }
+        eqMidReady = true;
+
+        auto highConfig = ma_hishelf_node_config_init(channels, sampleRate, eqDb[2], 0.707, 8000.0);
+        result = ma_hishelf_node_init(graph, &highConfig, nullptr, &eqHigh);
+        if (result != MA_SUCCESS) { shutdownEqualizer(); return false; }
+        eqHighReady = true;
+
+        result = ma_node_attach_output_bus(&eqLow, 0, &eqMid, 0);
+        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(&eqMid, 0, &eqHigh, 0);
+        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(&eqHigh, 0, ma_engine_get_endpoint(&engine), 0);
+        for (size_t i = 0; result == MA_SUCCESS && i < 3; ++i)
+            result = ma_node_attach_output_bus(&buses[i], 0, &eqLow, 0);
+
+        if (result != MA_SUCCESS) {
+            std::fprintf(stderr, "[audio] Failed to connect master equalizer graph (%d).\\n", (int)result);
+            shutdownEqualizer();
+            return false;
+        }
+        return true;
+    }
+
+    void applyEqualizer() {
+        if (!eqLowReady || !eqMidReady || !eqHighReady) return;
+        const ma_uint32 channels = ma_engine_get_channels(&engine);
+        const ma_uint32 sampleRate = ma_engine_get_sample_rate(&engine);
+        auto low = ma_loshelf_node_config_init(channels, sampleRate, eqDb[0], 0.707, 120.0);
+        auto mid = ma_peak_node_config_init(channels, sampleRate, eqDb[1], 1.0, 1000.0);
+        auto high = ma_hishelf_node_config_init(channels, sampleRate, eqDb[2], 0.707, 8000.0);
+        ma_loshelf_node_reinit(&low.loshelf, &eqLow);
+        ma_peak_node_reinit(&mid.peak, &eqMid);
+        ma_hishelf_node_reinit(&high.hishelf, &eqHigh);
+    }
     float master = 1.f;
     float volumes[3]{1.f, 1.f, 1.f};
     uint64_t nextVoiceId = 1;
@@ -92,6 +151,14 @@ bool AudioSystem::initialize() {
         ma_sound_group_set_volume(&impl->buses[i], impl->volumes[i]);
     }
 
+    if (!impl->initializeEqualizer()) {
+        for (size_t i = 0; i < 3; ++i) {
+            if (impl->busReady[i]) { ma_sound_group_uninit(&impl->buses[i]); impl->busReady[i] = false; }
+        }
+        ma_engine_uninit(&impl->engine);
+        return false;
+    }
+
     ma_engine_set_volume(&impl->engine, impl->master);
     impl->ready = true;
     std::fprintf(stdout, "[audio] Audio engine initialized (48 kHz, stereo).\n");
@@ -102,6 +169,7 @@ void AudioSystem::shutdown() {
     if (!impl || !impl->ready) return;
 
     impl->clearVoices();
+    impl->shutdownEqualizer();
     for (size_t i = 0; i < 3; ++i) {
         if (impl->busReady[i]) {
             ma_sound_group_uninit(&impl->buses[i]);
@@ -194,6 +262,21 @@ float AudioSystem::masterVolume() const { return impl->master; }
 float AudioSystem::busVolume(AudioBus bus) const {
     return impl->volumes[busIndex(bus)];
 }
+
+void AudioSystem::setEqualizer(float lowDb, float midDb, float highDb) {
+    auto sanitize = [](float value) {
+        if (!std::isfinite(value)) return 0.f;
+        return std::clamp(value, -12.f, 12.f);
+    };
+    impl->eqDb[0] = sanitize(lowDb);
+    impl->eqDb[1] = sanitize(midDb);
+    impl->eqDb[2] = sanitize(highDb);
+    if (impl->ready) impl->applyEqualizer();
+}
+
+float AudioSystem::equalizerLow() const { return impl->eqDb[0]; }
+float AudioSystem::equalizerMid() const { return impl->eqDb[1]; }
+float AudioSystem::equalizerHigh() const { return impl->eqDb[2]; }
 
 void AudioSystem::update() {
     if (!isReady()) return;
