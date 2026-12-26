@@ -925,6 +925,21 @@ inline void Sim::removeEntity(int id) {
         if (visited.count(triggerId) || visited.count(bodyId)) it = inside.erase(it);
         else ++it;
     }
+    pendingAudioTriggers.erase(std::remove_if(pendingAudioTriggers.begin(), pendingAudioTriggers.end(),
+        [&](const PendingAudioTrigger& pending) {
+            const int triggerId = (int)(uint32_t)(pending.key >> 32);
+            const int bodyId = (int)(uint32_t)(pending.key & 0xffffffffu);
+            return visited.count(triggerId) || visited.count(bodyId);
+        }), pendingAudioTriggers.end());
+    for (auto it = triggerAudioVoices.begin(); it != triggerAudioVoices.end();) {
+        const int triggerId = (int)(uint32_t)(it->first >> 32);
+        const int bodyId = (int)(uint32_t)(it->first & 0xffffffffu);
+        if (visited.count(triggerId) || visited.count(bodyId)) {
+            if (audio && it->second) audio->stop(it->second);
+            it = triggerAudioVoices.erase(it);
+        } else ++it;
+    }
+    for (int entityId : removed) triggerAudioFired.erase(entityId);
     for (int entityId : removed) phys.removeEntity(entityId);
     scene.remove(id);
 }
