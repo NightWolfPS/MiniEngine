@@ -2649,6 +2649,7 @@ int main(int argc, char** argv) {
                     if (ImGui::Button("Add music state")) {
                         SceneMusicState state;
                         state.name = "Music State " + std::to_string(edit.musicStates.size() + 1);
+                        if (edit.defaultMusicState.empty()) edit.defaultMusicState = state.name;
                         edit.musicStates.push_back(std::move(state));
                     }
 
