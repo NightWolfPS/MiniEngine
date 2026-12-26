@@ -29,7 +29,7 @@ struct SurfaceProperties {
     std::string roughnessMap; // Legacy scene compatibility; roughness is now a numeric value.
     float roughness = 0.65f;
     float reflectionStrength = 0.f;
-    int reflectionMode = 0; // 0 = screen-space SSR, 1 = HDRI cubemap, 2 = planar virtual camera.
+    int reflectionMode = 0; // 0 = off, 1 = HDRI cubemap, 2 = planar virtual camera.
     std::string reflectionHdri;
     int reflectionResolution = 256;
     bool reflectionAutoResolution = false;
