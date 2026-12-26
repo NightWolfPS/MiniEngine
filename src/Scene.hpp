@@ -417,7 +417,8 @@ struct Scene {
     // Runtime state is stored separately from the editable source scene.
     static std::string runtimeStatePath(const std::string& scenePath) {
         const vfs::fs::path relative = vfs::fs::path(vfs::norm(scenePath)).lexically_normal();
-        if (relative.empty() || relative.is_absolute()) return {};
+        if (relative.empty() || relative == "." || relative.is_absolute() ||
+            relative.has_root_name() || relative.has_root_directory()) return {};
         for (const auto& part : relative) if (part == "..") return {};
         return (vfs::fs::path("saves") / "world" / relative).generic_string() + ".state";
     }
