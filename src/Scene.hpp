@@ -402,6 +402,7 @@ struct Scene {
     }
     bool save(const std::string& path) const {
         const vfs::fs::path outputPath = vfs::writablePath(path);
+        if (outputPath.empty()) return false;
         std::error_code ec;
         if (!outputPath.parent_path().empty())
             vfs::fs::create_directories(outputPath.parent_path(), ec);
