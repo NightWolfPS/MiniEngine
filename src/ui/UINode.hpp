@@ -33,8 +33,8 @@ public:
     UINode* parent() { return parent_; }
     const UINode* parent() const { return parent_; }
 
-    size_t childCount() const { return children_.size(); }
-    UINode* childAt(size_t index) {
+    std::size_t childCount() const { return children_.size(); }
+    UINode* childAt(std::size_t index) {
         return index < children_.size() ? children_[index].get() : nullptr;
     }
     const UINode* childAt(size_t index) const {
@@ -47,7 +47,7 @@ public:
         return insertChild(children_.size(), std::move(child));
     }
 
-    bool insertChild(size_t index, std::unique_ptr<UINode> child) {
+    bool insertChild(std::size_t index, std::unique_ptr<UINode> child) {
         if (!child || child.get() == this || child->parent_) return false;
         if (child->containsNode(this)) return false;
 
@@ -69,7 +69,7 @@ public:
         return {};
     }
 
-    std::unique_ptr<UINode> removeChildAt(size_t index) {
+    std::unique_ptr<UINode> removeChildAt(std::size_t index) {
         if (index >= children_.size()) return {};
         std::unique_ptr<UINode> result = std::move(children_[index]);
         children_.erase(children_.begin() + static_cast<std::ptrdiff_t>(index));
