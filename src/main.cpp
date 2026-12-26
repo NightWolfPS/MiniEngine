@@ -2505,7 +2505,7 @@ int main(int argc, char** argv) {
                 }
 
                 if (scenesOpen) {
-                ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(390, 720), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Scenes", &scenesOpen);
                 ImGui::Text("Open: %s", curPath.c_str());
                 for (auto& f : sceneFiles) if (ImGui::Selectable(f.c_str(), f == curPath)) toOpen = f;
@@ -2524,6 +2524,39 @@ int main(int argc, char** argv) {
                     ImGui::DragFloat("Shadow distance", &edit.shadowDist, 0.5f, 5.f, 200.f);
                 }
                 sceneCombo("Next scene", edit.nextScene, sceneFiles); textField("Game script", edit.gameScript);
+
+                if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    ImGui::TextDisabled("Audio assets use project-relative OGG/Vorbis paths.");
+
+                    ImGui::SeparatorText("Background music");
+                    textField("Music file", edit.musicPath);
+                    ImGui::SliderFloat("Music volume", &edit.musicVolume, 0.f, 1.f);
+                    ImGui::Checkbox("Loop music", &edit.musicLooping);
+                    ImGui::DragFloat("Music fade-in (s)", &edit.musicFadeIn, 0.05f, 0.f, 30.f, "%.2f");
+
+                    ImGui::SeparatorText("Main ambience");
+                    textField("Ambience file", edit.ambiencePath);
+                    ImGui::SliderFloat("Ambience volume", &edit.ambienceVolume, 0.f, 1.f);
+                    ImGui::Checkbox("Loop ambience", &edit.ambienceLooping);
+                    ImGui::DragFloat("Ambience fade-in (s)", &edit.ambienceFadeIn, 0.05f, 0.f, 30.f, "%.2f");
+
+                    ImGui::SeparatorText("Additional ambience layers");
+                    for (size_t i = 0; i < edit.ambienceLayers.size(); ++i) {
+                        auto& layer = edit.ambienceLayers[i];
+                        ImGui::PushID((int)i);
+                        const std::string title = "Layer " + std::to_string(i + 1);
+                        if (ImGui::TreeNode(title.c_str())) {
+                            textField("Audio file", layer.path);
+                            ImGui::SliderFloat("Volume", &layer.volume, 0.f, 1.f);
+                            ImGui::Checkbox("Loop", &layer.looping);
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    ImGui::Separator();
+                    ImGui::DragFloat("Scene fade-out (s)", &edit.audioFadeOut, 0.05f, 0.f, 30.f, "%.2f");
+                }
                 ImGui::Separator();
                 if (sceneCombo("Start scene", proj.start, sceneFiles)) proj.save();
                 ImGui::End();
