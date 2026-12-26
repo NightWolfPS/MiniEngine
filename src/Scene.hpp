@@ -401,7 +401,12 @@ struct Scene {
         return f.str();
     }
     bool save(const std::string& path) const {
-        std::ofstream f(path, std::ios::binary);
+        const vfs::fs::path outputPath = vfs::writablePath(path);
+        std::error_code ec;
+        if (!outputPath.parent_path().empty())
+            vfs::fs::create_directories(outputPath.parent_path(), ec);
+        if (ec) return false;
+        std::ofstream f(outputPath, std::ios::binary);
         if (!f) return false;
         const std::string data = serialize();
         f.write(data.data(), (std::streamsize)data.size());
