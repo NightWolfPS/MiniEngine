@@ -1159,6 +1159,10 @@ int main(int argc, char** argv) {
     // Dedicated server and screenshot modes never initialize an audio device.
     AudioSystem audio;
     audio.initialize();
+    audio.setMasterVolume(proj.audioMasterVolume);
+    audio.setBusVolume(AudioBus::Environment, proj.audioEnvironmentVolume);
+    audio.setBusVolume(AudioBus::Effects, proj.audioEffectsVolume);
+    audio.setBusVolume(AudioBus::Music, proj.audioMusicVolume);
 
     // ImGui: нужен и в игре (меню), и в редакторе
     ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO();
@@ -1189,6 +1193,7 @@ int main(int argc, char** argv) {
     bool scenesOpen = true, texturesOpen = true, levelGraphOpen = true;
     bool projectBuildOpen = true, uiEditorOpen = true, skyboxOpen = true;
     bool createObjectsOpen = true, booleanWindowOpen = true, playerSettingsOpen = false;
+    bool audioMixerOpen = false;
     std::string menu, curGameScene, status; double statusUntil = 0;
     struct ConsoleEntry { double time = 0.0; std::string level, message; };
     std::vector<ConsoleEntry> consoleEntries;
@@ -1986,12 +1991,46 @@ int main(int argc, char** argv) {
                     ImGui::MenuItem("Create Objects", nullptr, &createObjectsOpen);
                     ImGui::MenuItem("Boolean Operations", nullptr, &booleanWindowOpen);
                     ImGui::MenuItem("Player Settings", nullptr, &playerSettingsOpen);
+                    ImGui::MenuItem("Audio Mixer", nullptr, &audioMixerOpen);
                     ImGui::MenuItem("Console", nullptr, &consoleOpen);
                     ImGui::EndMenu();
                 }
                 ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
             }
             if (editing) {
+                if (audioMixerOpen) {
+                    ImGui::SetNextWindowPos(ImVec2(420, 120), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(360, 300), ImGuiCond_FirstUseEver);
+                    ImGui::Begin("Audio Mixer", &audioMixerOpen);
+                    ImGui::TextDisabled("Live mixer levels (saved in project.cfg).");
+                    ImGui::SeparatorText("Output");
+                    auto audioVolumeSlider = [&](const char* label, float& stored, AudioBus bus, bool master) {
+                        float percent = stored * 100.f;
+                        ImGui::SetNextItemWidth(-1.f);
+                        if (ImGui::SliderFloat(label, &percent, 0.f, 100.f, "%.0f%%")) {
+                            stored = std::clamp(percent * 0.01f, 0.f, 1.f);
+                            if (master) audio.setMasterVolume(stored);
+                            else audio.setBusVolume(bus, stored);
+                        }
+                        if (ImGui::IsItemDeactivatedAfterEdit()) proj.save();
+                    };
+                    audioVolumeSlider("Master", proj.audioMasterVolume, AudioBus::Effects, true);
+                    ImGui::SeparatorText("Channels");
+                    audioVolumeSlider("Environment", proj.audioEnvironmentVolume, AudioBus::Environment, false);
+                    audioVolumeSlider("Effects", proj.audioEffectsVolume, AudioBus::Effects, false);
+                    audioVolumeSlider("Music", proj.audioMusicVolume, AudioBus::Music, false);
+                    ImGui::Separator();
+                    if (ImGui::Button("Reset all to 100%")) {
+                        proj.audioMasterVolume = proj.audioEnvironmentVolume = 1.f;
+                        proj.audioEffectsVolume = proj.audioMusicVolume = 1.f;
+                        audio.setMasterVolume(1.f);
+                        audio.setBusVolume(AudioBus::Environment, 1.f);
+                        audio.setBusVolume(AudioBus::Effects, 1.f);
+                        audio.setBusVolume(AudioBus::Music, 1.f);
+                        proj.save();
+                    }
+                    ImGui::End();
+                }
                 glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
 
                 if (skyboxOpen) {
