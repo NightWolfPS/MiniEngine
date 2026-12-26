@@ -104,6 +104,9 @@ public:
 
     UIAppearance& appearance() { return appearance_; }
     const UIAppearance& appearance() const { return appearance_; }
+    // Calculated canvas-space bounds. Authored transform values remain unchanged.
+    const UIRect& computedRect() const { return computedRect_; }
+    void setComputedRect(const UIRect& rect) { computedRect_ = rect; }
 
 private:
     bool containsNode(const UINode* target) const {
@@ -121,6 +124,7 @@ private:
     UITransform transform_{};
     UILayoutData layout_{};
     UIAppearance appearance_{};
+    UIRect computedRect_{};
 };
 
 } // namespace ui
