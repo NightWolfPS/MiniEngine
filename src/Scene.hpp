@@ -414,8 +414,19 @@ struct Scene {
         return f.good();
     }
 
-    // Save persistent level state without runtime-owned entities (players and their attached objects).
+    // Runtime state is stored separately from the editable source scene.
+    static std::string runtimeStatePath(const std::string& scenePath) {
+        const vfs::fs::path relative = vfs::fs::path(vfs::norm(scenePath)).lexically_normal();
+        if (relative.empty() || relative.is_absolute()) return {};
+        for (const auto& part : relative) if (part == "..") return {};
+        return (vfs::fs::path("saves") / "world" / relative).generic_string() + ".state";
+    }
+
+    // Save the current world snapshot without runtime-owned entities (players and attached objects).
+    // The source .scene file is never modified by gameplay.
     bool saveRuntime(const std::string& path) const {
+        const std::string statePath = runtimeStatePath(path);
+        if (statePath.empty()) return false;
         Scene persistent = *this;
         std::unordered_set<int> transient;
         for (const auto& [id, entity] : persistent.ents)
@@ -432,7 +443,15 @@ struct Scene {
             }
         }
         for (int id : transient) persistent.ents.erase(id);
-        return persistent.save(path);
+        return persistent.save(statePath);
+    }
+
+    // Load a saved runtime snapshot when available; otherwise load the original scene.
+    bool loadRuntime(const std::string& path) {
+        const std::string statePath = runtimeStatePath(path);
+        if (statePath.empty()) return load(path);
+        if (vfs::exists(statePath)) return load(statePath);
+        return load(path);
     }
     bool load(const std::string& path) {
         std::string data; if (!vfs::read(path, data)) return false;   // с диска или из архива внутри exe
