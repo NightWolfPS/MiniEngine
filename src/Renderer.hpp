@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
+#include <limits>
 #include "Scene.hpp"
 #include "Mesh.hpp"
 #include "Rooms.hpp"
@@ -775,14 +776,6 @@ void main() {
             for (uint64_t key : orderedPlanarKeys) {
                 PlanarTarget& target = planarTargets[key];
                 target.lastFrame = planarFrame;
-                const glm::vec4& plane = planarPlanes.at(key);
-                const glm::vec3 n(plane);
-                const glm::mat4 mirror = glm::mat4(
-                    1.f - 2.f*n.x*n.x, -2.f*n.x*n.y, -2.f*n.x*n.z, 0.f,
-                    -2.f*n.y*n.x, 1.f - 2.f*n.y*n.y, -2.f*n.y*n.z, 0.f,
-                    -2.f*n.z*n.x, -2.f*n.z*n.y, 1.f - 2.f*n.z*n.z, 0.f,
-                    -2.f*plane.w*n.x, -2.f*plane.w*n.y, -2.f*plane.w*n.z, 1.f);
-                target.vp = proj * view * mirror;
                 float screenArea = 0.f, distanceSq = 0.f;
                 if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
                 const bool periodicRefresh = (planarFrame % 30ull) == 0ull;
