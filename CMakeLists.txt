@@ -44,7 +44,7 @@ FetchContent_Declare(enet  GIT_REPOSITORY https://github.com/lsalzman/enet.git  
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git        GIT_TAG v1.91.5)
 FetchContent_Declare(lua   GIT_REPOSITORY https://github.com/lua/lua.git              GIT_TAG v5.4.6)
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git        GIT_TAG master GIT_SHALLOW TRUE)
-FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaudio.git GIT_TAG 0.11.21 GIT_SHALLOW TRUE)
+FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaudio.git GIT_TAG 0.11.26 GIT_SHALLOW TRUE)
 FetchContent_Declare(JoltPhysics
   GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
   GIT_TAG v5.7.0
