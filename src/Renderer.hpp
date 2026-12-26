@@ -210,6 +210,11 @@ struct Renderer {
             environmentBuilds.erase(build);
         }
         environmentFailures.erase(key);
+        auto skybox = skyboxCubemaps.find(key);
+        if (skybox != skyboxCubemaps.end()) { if (skybox->second) glDeleteTextures(1, &skybox->second); skyboxCubemaps.erase(skybox); }
+        auto skyboxBuild = skyboxBuilds.find(key);
+        if (skyboxBuild != skyboxBuilds.end()) { if (skyboxBuild->second.cube) glDeleteTextures(1, &skyboxBuild->second.cube); skyboxBuilds.erase(skyboxBuild); }
+        skyboxFailures.erase(key);
     }
 
     // Non-blocking lookup used by rendering. Scene preparation performs the actual
@@ -1613,6 +1618,11 @@ void main(){
         for (auto& entry : environmentCubemaps)
             if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
+        for (auto& [key, build] : skyboxBuilds) if (build.cube) glDeleteTextures(1, &build.cube);
+        skyboxBuilds.clear();
+        skyboxFailures.clear();
+        for (auto& entry : skyboxCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
+        skyboxCubemaps.clear();
         for (auto& entry : planarTargets) {
             if (entry.second.color) glDeleteTextures(1, &entry.second.color);
             if (entry.second.depth) glDeleteTextures(1, &entry.second.depth);
@@ -1646,6 +1656,11 @@ void main(){
         environmentFailures.clear();
         for (auto& entry : environmentCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
+        for (auto& [key, build] : skyboxBuilds) if (build.cube) glDeleteTextures(1, &build.cube);
+        skyboxBuilds.clear();
+        skyboxFailures.clear();
+        for (auto& entry : skyboxCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
+        skyboxCubemaps.clear();
         for (auto& entry : planarTargets) {
             if (entry.second.color) glDeleteTextures(1, &entry.second.color);
             if (entry.second.depth) glDeleteTextures(1, &entry.second.depth);
