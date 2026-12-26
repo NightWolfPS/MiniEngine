@@ -57,6 +57,10 @@ struct PlayerSlot {
 struct Entity {
     int id = 0, parent = -1, owner = -1;
     std::string name = "Entity", type = "mesh", mesh = "cube", script, action = "next_level", target;
+    // Optional spatial audio source attached to this entity (runtime playback is managed by Sim).
+    std::string audioSource, audioBus = "environment";
+    float audioVolume = 1.f, audioMinDistance = 1.f, audioMaxDistance = 30.f, audioRolloff = 1.f;
+    bool audioLooping = true;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
     bool cameraSpace = false; // Legacy: рендер в camera-space.
@@ -311,7 +315,11 @@ struct Scene {
               << " pscale=" << s3(e.playerScale) << " pcolor=" << s3(e.playerColor)
               << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
               << " plockrot=" << (int)e.playerLockrot << " pcapsule=" << (int)e.playerCapsule << " pmass=" << e.playerMass
-              << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump;
+              << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump
+              << " audio=" << enc(e.audioSource) << " abus=" << tok(e.audioBus)
+              << " avol=" << e.audioVolume << " aloop=" << (int)e.audioLooping
+              << " amin=" << e.audioMinDistance << " amax=" << e.audioMaxDistance
+              << " aroll=" << e.audioRolloff;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
@@ -494,6 +502,12 @@ struct Scene {
                     else if (k == "pbody") e.playerBody = v == "1"; else if (k == "pdynamic") e.playerDynamic = v == "1";
                     else if (k == "plockrot") e.playerLockrot = v == "1"; else if (k == "pcapsule") e.playerCapsule = v == "1"; else if (k == "pmass") e.playerMass = std::stof(v);
                     else if (k == "pspeed") e.playerSpeed = std::stof(v); else if (k == "pjump") e.playerJump = std::stof(v);
+                    else if (k == "audio") e.audioSource = dec(v); else if (k == "abus") e.audioBus = untok(v);
+                    else if (k == "avol") e.audioVolume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "aloop") e.audioLooping = v == "1";
+                    else if (k == "amin") e.audioMinDistance = std::clamp(std::stof(v), 0.01f, 100000.f);
+                    else if (k == "amax") e.audioMaxDistance = std::clamp(std::stof(v), 0.02f, 100000.f);
+                    else if (k == "aroll") e.audioRolloff = std::clamp(std::stof(v), 0.f, 10.f);
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
