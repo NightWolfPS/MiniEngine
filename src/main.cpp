@@ -1242,7 +1242,7 @@ int main(int argc, char** argv) {
         else if (act == "quit") { if (editorMode) { stopGame(); preview = false; menu.clear(); } else glfwSetWindowShouldClose(win, 1); }
     };
     auto saveAll = [&]() { edit.save(curPath); for (auto& [n, s] : screens) { fs::create_directories("ui"); s.save("ui/" + n + ".ui"); } proj.save(); };
-    enum class EditorSceneLoadPhase { Idle, Saving, Reading, Geometry, Activating, Complete };
+    enum class EditorSceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Activating, Complete };
     EditorSceneLoadPhase editorLoadPhase = EditorSceneLoadPhase::Idle;
     std::string editorLoadingPath;
     std::unique_ptr<Scene> editorStagedScene;
@@ -1430,6 +1430,10 @@ int main(int argc, char** argv) {
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
         if (playing && sim) {
             sim->processSceneTransition();
+            if (sim->needsSceneResourcePreparation()) {
+                if (Scene* staged = sim->getStagedScene()) R.prepareScene(*staged);
+                sim->completeSceneResourcePreparation();
+            }
             const std::string& loadError = sim->getSceneLoadError();
             if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
         }
@@ -1457,7 +1461,12 @@ int main(int argc, char** argv) {
                     break;
                 case EditorSceneLoadPhase::Geometry:
                     ensureRooms(*editorStagedScene);
-                    editorLoadProgress = 0.8f;
+                    editorLoadProgress = 0.65f;
+                    editorLoadPhase = EditorSceneLoadPhase::Resources;
+                    break;
+                case EditorSceneLoadPhase::Resources:
+                    R.prepareScene(*editorStagedScene);
+                    editorLoadProgress = 0.9f;
                     editorLoadPhase = EditorSceneLoadPhase::Activating;
                     break;
                 case EditorSceneLoadPhase::Complete:
@@ -1832,6 +1841,7 @@ int main(int argc, char** argv) {
                 const char* stage = editorLoadPhase == EditorSceneLoadPhase::Saving ? "Saving current scene..." :
                     editorLoadPhase == EditorSceneLoadPhase::Reading ? "Reading scene..." :
                     editorLoadPhase == EditorSceneLoadPhase::Geometry ? "Preparing geometry..." :
+                    editorLoadPhase == EditorSceneLoadPhase::Resources ? "Loading materials and GPU resources..." :
                     editorLoadPhase == EditorSceneLoadPhase::Activating ? "Activating scene..." : "Ready";
                 const ImVec2 stageSize = ImGui::CalcTextSize(stage);
                 fg->AddText(ImVec2(center.x - stageSize.x * 0.5f, center.y - 8.f), IM_COL32(170, 185, 200, 255), stage);
