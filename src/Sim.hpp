@@ -24,6 +24,7 @@ struct Sim {
     std::unordered_map<int, Input> inputs;   // ввод по id игрока
     std::unordered_map<int, int> envs;       // entity id -> ссылка на Lua-окружение скрипта
     std::unordered_map<int, uint64_t> audioSourceVoices; // entity id -> managed spatial voice
+    glm::vec3 audioListenerPosition{0.f};
     std::unordered_set<int> audioSourceStarted;          // prevents one-shot sources from auto-restarting
     std::vector<uint64_t> sceneAudioVoices;               // music and non-spatial ambience for the active scene
     std::string currentMusicState;
@@ -67,6 +68,8 @@ struct Sim {
     }
     void update(float dt);
     void updateAudioSources();
+    void updateAcousticZones();
+    void setAudioListenerPosition(const glm::vec3& position) { audioListenerPosition = position; }
     void clearAudioSources();
     void startSceneAudio();
     void fadeOutSceneAudio(float durationSeconds);
@@ -823,6 +826,52 @@ inline void Sim::updateAudioSources() {
     }
 }
 
+ 
+inline void Sim::updateAcousticZones() {
+    if (!audio || !audio->isReady()) return;
+
+    float weightedReverb = 0.f;
+    float weightedDecay = 0.f;
+    float totalWeight = 0.f;
+
+    for (const auto& item : scene.ents) {
+        const Entity& zone = item.second;
+        if (!zone.acousticZoneEnabled) continue;
+
+        const glm::vec3 size = glm::abs(zone.scale);
+        if (size.x < 0.001f || size.y < 0.001f || size.z < 0.001f) continue;
+
+        const glm::mat4 world = scene.worldNoAlloc(zone);
+        const glm::vec3 local = glm::vec3(glm::inverse(world) *
+            glm::vec4(audioListenerPosition, 1.f));
+        const glm::vec3 half = size * 0.5f;
+        const glm::vec3 excess = glm::max(glm::abs(local) - half, glm::vec3(0.f));
+        const float outsideDistance = glm::length(excess * size);
+        const float insideDistance = std::min({
+            (half.x - std::abs(local.x)) * size.x,
+            (half.y - std::abs(local.y)) * size.y,
+            (half.z - std::abs(local.z)) * size.z
+        });
+        const float signedDistance = outsideDistance > 0.f ? outsideDistance : -insideDistance;
+
+        const float blend = std::max(0.f, zone.acousticBlendDistance);
+        float weight = signedDistance <= 0.f ? 1.f : 0.f;
+        if (blend > 0.f) {
+            const float t = std::clamp(0.5f - signedDistance / (2.f * blend), 0.f, 1.f);
+            weight = t * t * (3.f - 2.f * t);
+        }
+        if (weight <= 0.f) continue;
+
+        weightedReverb += std::clamp(zone.acousticReverb, 0.f, 1.f) * weight;
+        weightedDecay += std::clamp(zone.acousticDecay, 0.f, 0.95f) * weight;
+        totalWeight += weight;
+    }
+
+    const float reverb = totalWeight > 0.f ? weightedReverb / totalWeight : 0.f;
+    const float decay = totalWeight > 0.f ? weightedDecay / totalWeight : 0.28f;
+    audio->setSpatialReverbForAll(reverb, decay);
+}
+
 inline void Sim::start() {
     clearAudioSources();
     if (audio) for (const auto& item : triggerAudioVoices)
@@ -1199,5 +1248,6 @@ inline void Sim::update(float dt) {
     updatePendingAudioTriggers(dt);
     updateMusicPlaylist();
     updateAudioSources();
+    updateAcousticZones();
     if (!pendingScene.empty()) { std::string p = pendingScene; pendingScene.clear(); switchScene(p); }
 }
