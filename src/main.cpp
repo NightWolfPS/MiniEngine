@@ -1053,6 +1053,7 @@ static int runServer(const std::string& scenePath) {
     NetHost h; h.verbose = true;
     if (!h.open(PORT)) { std::fprintf(stderr, "Cannot open port %d\n", PORT); return 1; }
     Sim sim; if (!sim.scene.load(scenePath)) { std::fprintf(stderr, "Cannot load scene %s\n", scenePath.c_str()); return 1; }
+    sim.scenePath = scenePath;
     sim.start();
     std::printf("Server started on port %d, scene %s\n", PORT, scenePath.c_str()); std::fflush(stdout);
     auto last = std::chrono::steady_clock::now(); float acc = 0;
@@ -1199,11 +1200,11 @@ int main(int argc, char** argv) {
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
-    auto stopGame = [&]() { nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
         stopGame(); Scene s;
         if (!s.load(path)) { setStatus("Cannot load scene: " + path); return false; }
-        curGameScene = path; sim->scene = s; sim->start(); myEnt = sim->join(0); playing = true; netMode = 0; menu.clear(); yaw = pitch = 0; return true;
+        curGameScene = path; sim->scene = s; sim->scenePath = path; sim->start(); myEnt = sim->join(0); playing = true; netMode = 0; menu.clear(); yaw = pitch = 0; return true;
     };
     auto startHost = [&](const std::string& path) {
         if (!startSingle(path)) return;
@@ -2492,6 +2493,7 @@ int main(int argc, char** argv) {
         if (editing && glfwGetTime() - history.lastProbe >= 0.10) captureHistory();
         glfwSwapBuffers(win);
     }
+    if (playing && netMode != 2 && sim) sim->saveCurrentScene();
     nhost.close(); ncl.close();
     ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();
     R.shutdown();
