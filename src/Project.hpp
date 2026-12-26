@@ -57,7 +57,7 @@ inline bool buildGame(const Project& p, const fs::path& self, const fs::path& ou
     o.write(exe.data(), (std::streamsize)exe.size());
 
     std::vector<std::string> files; uint64_t total = 0;
-    for (const char* d : {"scripts", "scenes", "textures", "ui", "fonts"})
+    for (const char* d : {"scripts", "scenes", "textures", "ui", "fonts", "audio"})
         if (fs::exists(d, ec)) for (auto& e : fs::recursive_directory_iterator(d, ec))
             if (e.is_regular_file() && e.path().filename().string()[0] != '.') files.push_back(vfs::norm(e.path().generic_string()));
     if (fs::exists("project.cfg", ec)) files.push_back("project.cfg");
