@@ -839,10 +839,10 @@ inline void Sim::start() {
         {"play_3d", l_audio_play_3d}, {"set_position", l_audio_set_position},
         {nullptr, nullptr}};
     luaL_newlib(L, audioFns); lua_setglobal(L, "audio");
+    startSceneAudio();
     if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
         std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1);
     }
-    startSceneAudio();
 }
 
 inline int Sim::join(int pid) {   // вызывает on_player_join(pid) из game.lua
