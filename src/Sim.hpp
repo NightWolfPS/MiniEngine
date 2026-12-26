@@ -7,6 +7,7 @@ extern "C" {
 #include "Physics.hpp"
 #include "Csg.hpp"
 #include "Vfs.hpp"
+#include "Audio.hpp"
 #include <unordered_set>
 #include <cstdint>
 #include <cmath>
@@ -14,6 +15,7 @@ extern "C" {
 
 // Симуляция игры: сцена + физика + Lua + триггеры. Используется и в одиночной игре, и на сервере.
 struct Sim {
+    AudioSystem* audio = nullptr; // Null on dedicated servers.
     Scene scene; Physics phys{scene};
     lua_State* L = nullptr;
     std::unordered_map<int, Input> inputs;   // ввод по id игрока
@@ -404,6 +406,45 @@ LF(l_raycast) {  // ox,oy,oz, dx,dy,dz, maxdist, ignoreId -> id, hx,hy,hz
     return 4;
 }
 
+// Audio Lua API. Audio is optional: dedicated-server simulations have no audio device.
+static AudioBus audioBusFromLua(lua_State* L, int index) {
+    const char* name = luaL_checkstring(L, index);
+    if (std::strcmp(name, "environment") == 0) return AudioBus::Environment;
+    if (std::strcmp(name, "effects") == 0) return AudioBus::Effects;
+    if (std::strcmp(name, "music") == 0) return AudioBus::Music;
+    luaL_error(L, "audio bus must be 'environment', 'effects', or 'music'");
+    return AudioBus::Effects;
+}
+LF(l_audio_play) {
+    if (!S->audio || !S->audio->isReady()) { lua_pushinteger(L, 0); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    AudioBus bus = audioBusFromLua(L, 2);
+    float volume = (float)luaL_optnumber(L, 3, 1.f);
+    if (!std::isfinite(volume)) return luaL_error(L, "audio volume must be finite");
+    volume = std::clamp(volume, 0.f, 1.f);
+    const bool looping = lua_toboolean(L, 4) != 0;
+    lua_pushinteger(L, (lua_Integer)S->audio->play(path, bus, volume, looping));
+    return 1;
+}
+LF(l_audio_stop) {
+    if (S->audio) S->audio->stop((uint64_t)luaL_checkinteger(L, 1));
+    return 0;
+}
+LF(l_audio_stop_all) { if (S->audio) S->audio->stopAll(); return 0; }
+LF(l_audio_set_master_volume) {
+    float volume = (float)luaL_checknumber(L, 1);
+    if (!std::isfinite(volume)) return luaL_error(L, "master volume must be finite");
+    if (S->audio) S->audio->setMasterVolume(std::clamp(volume, 0.f, 1.f));
+    return 0;
+}
+LF(l_audio_set_bus_volume) {
+    AudioBus bus = audioBusFromLua(L, 1);
+    float volume = (float)luaL_checknumber(L, 2);
+    if (!std::isfinite(volume)) return luaL_error(L, "bus volume must be finite");
+    if (S->audio) S->audio->setBusVolume(bus, std::clamp(volume, 0.f, 1.f));
+    return 0;
+}
+
 inline void Sim::start() {
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
@@ -419,6 +460,11 @@ inline void Sim::start() {
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
         {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast}, {nullptr, nullptr}};
     luaL_newlib(L, fns); lua_setglobal(L, "engine");
+    static const luaL_Reg audioFns[] = {
+        {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
+        {"set_master_volume", l_audio_set_master_volume}, {"set_bus_volume", l_audio_set_bus_volume},
+        {nullptr, nullptr}};
+    luaL_newlib(L, audioFns); lua_setglobal(L, "audio");
     if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
         std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1);
     }
