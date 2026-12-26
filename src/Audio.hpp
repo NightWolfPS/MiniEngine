@@ -36,6 +36,12 @@ public:
     float masterVolume() const;
     float busVolume(AudioBus bus) const;
 
+    // Shared 3-band master equalizer, in decibels (-12 dB to +12 dB).
+    void setEqualizer(float lowDb, float midDb, float highDb);
+    float equalizerLow() const;
+    float equalizerMid() const;
+    float equalizerHigh() const;
+
     // Reclaims finished one-shot voices. Safe to call once per frame.
     void update();
 
