@@ -173,6 +173,8 @@ struct Renderer {
     Scene* scenePrepareTarget = nullptr;
     std::vector<ScenePrepareTask> scenePrepareTasks;
     size_t scenePrepareCursor = 0;
+    std::vector<uint8_t> scenePrepareDone;
+    size_t scenePrepareCompleted = 0;
 
     // Build a lightweight work list first. Actual decoding and GPU uploads are performed
     // incrementally by prepareSceneStep(), on the render thread.
@@ -180,6 +182,8 @@ struct Renderer {
         scenePrepareTarget = &s;
         scenePrepareTasks.clear();
         scenePrepareCursor = 0;
+        scenePrepareCompleted = 0;
+        scenePrepareDone.clear();
         resources.beginFrame();
 
         std::unordered_set<std::string> texturePaths;
@@ -221,6 +225,11 @@ struct Renderer {
         }
         if (s.shadows)
             scenePrepareTasks.push_back({ScenePrepareTask::Type::ShadowMaps, nullptr, nullptr, 0, {}});
+
+        scenePrepareDone.assign(scenePrepareTasks.size(), 0);
+        for (const ScenePrepareTask& task : scenePrepareTasks)
+            if (task.type == ScenePrepareTask::Type::Texture)
+                resources.requestTextureDecode(task.path);
     }
 
     // Returns true when all scene resources are ready. One task is intentionally the
@@ -228,9 +237,11 @@ struct Renderer {
     // is no longer uploaded in a single frame.
     bool prepareSceneStep(Scene& s, size_t maxTasks = 1) {
         if (scenePrepareTarget != &s) beginScenePreparation(s);
-        const size_t end = std::min(scenePrepareCursor + std::max<size_t>(1, maxTasks), scenePrepareTasks.size());
-        while (scenePrepareCursor < end) {
-            const ScenePrepareTask& task = scenePrepareTasks[scenePrepareCursor++];
+        size_t processed = 0;
+        const size_t budget = std::max<size_t>(1, maxTasks);
+        for (size_t i = 0; i < scenePrepareTasks.size() && processed < budget; ++i) {
+            if (scenePrepareDone[i]) continue;
+            const ScenePrepareTask& task = scenePrepareTasks[i];
             switch (task.type) {
                 case ScenePrepareTask::Type::Mesh:
                     if (task.entity) {
@@ -239,7 +250,7 @@ struct Renderer {
                     }
                     break;
                 case ScenePrepareTask::Type::Texture:
-                    texture(task.path);
+                    if (!resources.uploadDecodedTexture(task.path)) continue;
                     break;
                 case ScenePrepareTask::Type::Environment:
                     environmentCubemap(task.path);
@@ -251,13 +262,17 @@ struct Renderer {
                     if (s.shadows) ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
                     break;
             }
+            scenePrepareDone[i] = 1;
+            ++scenePrepareCompleted;
+            ++processed;
         }
-        return scenePrepareCursor >= scenePrepareTasks.size();
+        scenePrepareCursor = scenePrepareCompleted;
+        return scenePrepareCompleted >= scenePrepareTasks.size();
     }
 
     float scenePreparationProgress() const {
         if (scenePrepareTasks.empty()) return scenePrepareTarget ? 1.f : 0.f;
-        return std::clamp((float)scenePrepareCursor / (float)scenePrepareTasks.size(), 0.f, 1.f);
+        return std::clamp((float)scenePrepareCompleted / (float)scenePrepareTasks.size(), 0.f, 1.f);
     }
 
     void init() {
@@ -1156,6 +1171,8 @@ void main(){
         scenePrepareTarget = nullptr;
         scenePrepareTasks.clear();
         scenePrepareCursor = 0;
+        scenePrepareDone.clear();
+        scenePrepareCompleted = 0;
         resources.clear();
         for (auto& entry : environmentCubemaps)
             if (entry.second) glDeleteTextures(1, &entry.second);
