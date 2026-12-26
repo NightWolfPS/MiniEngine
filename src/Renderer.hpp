@@ -103,6 +103,29 @@ struct Renderer {
         return found != environmentCubemaps.end() ? found->second : 0;
     }
 
+    void requestEnvironmentPreparation(const std::string& path) {
+        if (path.empty()) return;
+        const std::string key = vfs::norm(path);
+        if (environmentCubemaps.find(key) != environmentCubemaps.end() ||
+            environmentFailures.count(key)) return;
+        resources.requestHDRIDecode(key);
+    }
+
+    float environmentPreparationProgress(const std::string& path) const {
+        if (path.empty()) return 0.f;
+        const std::string key = vfs::norm(path);
+        if (environmentCubemaps.find(key) != environmentCubemaps.end() ||
+            environmentFailures.count(key)) return 1.f;
+        auto it = environmentBuilds.find(key);
+        return it == environmentBuilds.end()
+            ? 0.f
+            : std::clamp((float)it->second.nextFace / 6.f, 0.f, 1.f);
+    }
+
+    bool environmentPreparationFailed(const std::string& path) const {
+        return !path.empty() && environmentFailures.count(vfs::norm(path)) != 0;
+    }
+
     // Converts at most one cubemap face per call. All OpenGL calls stay on the
     // render thread; the panorama itself is decoded by ResourceManager's worker.
     bool prepareEnvironmentStep(const std::string& path) {
