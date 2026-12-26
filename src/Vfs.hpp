@@ -38,8 +38,12 @@ inline std::string norm(std::string p) {
 }
 inline fs::path writablePath(const std::string& path0) {
     const std::string path = norm(path0);
-    if (st().packed) return st().exe.parent_path() / "user_data" / fs::path(path);
-    return fs::path(path);
+    if (!st().packed) return fs::path(path);
+    const fs::path relative = fs::path(path).lexically_normal();
+    if (relative.is_absolute()) return {};
+    for (const auto& part : relative)
+        if (part == "..") return {};
+    return st().exe.parent_path() / "user_data" / relative;
 }
 // Путь к исполняемому файлу, который сейчас запущен
 inline fs::path selfPath() {
