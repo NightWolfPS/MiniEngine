@@ -100,7 +100,12 @@ struct ResourceManager {
             std::shared_ptr<DecodedHDRI> result;
             {
                 std::unique_lock<std::mutex> lock(hdriMutex);
-                hdriWake.wait(lock, [&]() { return hdriStopping || !hdriQueue.empty(); });
+                hdriWake.wait(lock, [&]() {
+                    if (hdriStopping) return true;
+                    for (const auto& entry : decodedHDRIs)
+                        if (entry.second->ready) return false;
+                    return !hdriQueue.empty();
+                });
                 if (hdriStopping) return;
                 path = std::move(hdriQueue.front().first);
                 generation = hdriQueue.front().second;
@@ -159,6 +164,7 @@ struct ResourceManager {
         if (it == decodedHDRIs.end() || !it->second->ready) return {};
         auto result = std::move(it->second);
         decodedHDRIs.erase(it);
+        hdriWake.notify_one();
         return result;
     }
 
