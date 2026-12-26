@@ -48,6 +48,12 @@ The system should support:
 | UI resource loading | Asynchronous loading | **Approved** |
 | UI resource lifetime | Automatic reference/dependency tracking; release when no longer referenced | **Approved** |
 | UI document dependencies and preloading | Documents declare resource dependencies; runtime can preload them asynchronously into the shared cache before opening | **Approved** |
+| Resource dependency graph | Recursive dependency traversal with cycle detection | **Approved** |
+| Dependency declaration | Combined explicit document declarations and automatic dependency discovery | **Approved** |
+| Preload groups | Named preload groups are supported | **Approved** |
+| Preload priorities | Dynamic request priorities, merged across shared consumers | **Approved** |
+| Storyboard preloading | Preload the next screen in the navigation flow | **Approved** |
+| Preload cancellation | Cancel only when no remaining consumer needs the shared resource | **Approved** |
 
 ## 2. High-level architecture
 
@@ -646,11 +652,44 @@ Preloaded resources are stored in the **shared UI Resource Cache**, not in a pri
 
 To prevent naming collisions and accidental resource substitution, cache identity must be based on a canonical resource identity (for example, a project-qualified resource ID or resolved asset identity), plus any import/runtime variant that changes the actual resource representation. A short display name or a document-local alias must not be sufficient as a global cache key. Different resources with the same filename or local name must remain distinct; references to the same canonical resource and compatible variant should resolve to the same cache entry.
 
-The Resource Manager should support dependency-graph traversal so preloading a document also discovers transitive dependencies. Repeated requests for an already queued, loading, or ready cache entry should join/reuse the existing work rather than starting duplicate loads.
+#### Dependency graph and declaration — Approved
 
-The asynchronous preload request should expose progress/state and a completion result. Opening a document while its dependencies are still loading should follow a defined policy: wait for required resources, or open in a pending state with placeholders until required resources become ready. The exact user-facing loading policy, preload priority, cancellation behavior, and whether optional dependencies may be deferred remain **Open**.
+**Approved:** dependency resolution uses a recursive graph. Starting from a UI document or preload group, the Resource Manager traverses direct dependencies and recursively discovers their dependencies, including dependencies of styles, materials, atlases, and other referenced resources.
 
-Preloading does not itself imply permanent ownership. Resource lifetime remains governed by active references and dependency handles. If a preload request is abandoned before any document or layer acquires the resource, the manager may cancel the request when safe or complete it into the cache and release it according to cache policy.
+Dependency declaration uses a **combined** model:
+
+- **Explicit declarations:** a UI document may list resources or dependency roots that should be available for that document.
+- **Automatic discovery:** the Resource Manager inspects known resource references (for example, widget image/font references, style dependencies, material textures, and atlas-region backing textures) and adds their dependencies to the graph.
+
+The explicit list and automatically discovered references are combined into one resolved dependency graph. Repeated references to the same canonical resource are deduplicated. Traversal must track visited resource identities to avoid redundant work. Cycles must be detected and reported diagnostically; they must never cause unbounded recursion or repeated loading. The precise policy for whether a detected cycle invalidates the whole document or only the affected dependency chain remains an implementation detail to define.
+
+#### Preload groups — Approved
+
+**Approved:** the project may define named preload groups that collect UI documents and/or resource roots into one preload request. Example groups may include a main-menu group, a settings group, or a HUD group.
+
+A preload group describes a set of resources to request; it does not become a permanent owner of those resources. The shared cache and automatic reference/dependency lifetime rules remain authoritative. Overlapping groups and documents must reuse the same canonical cache entries rather than duplicate resources or loads.
+
+#### Dynamic request priorities — Approved
+
+**Approved:** preload priority is dynamic and belongs to the active request/consumer, not intrinsically to the resource.
+
+When multiple consumers request the same shared resource, their requests are coalesced. The effective work priority should reflect the highest urgency among the active consumers. If a high-priority consumer releases the resource while a lower-priority consumer still needs it, the effective priority may be reduced accordingly. Priority changes must not create duplicate cache entries or duplicate load operations.
+
+The exact priority levels and scheduler policy remain implementation details. Conceptual classes may distinguish resources needed by the current screen, the next screen, optional content, and background work.
+
+#### Storyboard preloading — Approved
+
+**Approved:** Storyboard-driven preloading uses the **Next Screen** strategy. When the current screen's navigation flow identifies a next destination, the runtime may begin preloading that destination's dependency set before the transition/open operation.
+
+This is not an instruction to preload every screen in the Storyboard. Branches should be handled according to the destination actually selected or otherwise resolved by the navigation flow. Cycles in the Storyboard must not trigger unbounded preloading; the strategy follows the next navigation step rather than recursively traversing the entire navigation graph.
+
+#### Shared-resource cancellation — Approved
+
+**Approved:** cancellation is consumer-aware and respects shared ownership. A pending load must not be cancelled while any active document, layer, preload request, or other registered consumer still requires that resource.
+
+When one consumer releases a resource, the Resource Manager checks whether other consumers remain. If so, the shared request continues and the resource remains protected. If no consumers remain, the manager may cancel pending work when safe; alternatively, it may allow work already too far advanced to cancel to complete and then release/cache the result according to cache policy.
+
+Preloading itself does not imply permanent ownership. A preload request that is abandoned releases its consumer claim; it must not invalidate another consumer's claim to the same shared resource.
 
 ### 16.9 Asset import and VFS integration
 
@@ -833,6 +872,9 @@ The following is a proposed order. It is not a claim that any phase has been imp
 - UI Layer Manager.
 - UI Resource Manager foundation, document-declared dependency graph, and resource reference model.
 - Asynchronous texture/font requests, shared-cache deduplication, and pending/ready/failed states.
+- Recursive dependency-graph resolution with cycle detection and combined explicit/automatic dependency discovery.
+- Named preload groups and dynamic, consumer-merged request priorities.
+- Storyboard next-screen preloading with consumer-aware shared-resource cancellation.
 - Document dependency preloading before screen opening.
 - Runtime TTF/OTF font loading and glyph cache/atlas foundation.
 - Overlay rendering and basic hit testing.
@@ -901,7 +943,7 @@ The following are intentionally not treated as approved decisions yet:
 12. Input profile inheritance/override merge rules and conflict policy.
 13. Platform-specific physical-key normalization and backend support.
 14. Accessibility, localization, and responsive breakpoints.
-15. Exact UI resource ID/metadata schema, async threading and cancellation policy, preload priority and open-while-loading policy, cache eviction, glyph-atlas strategy, atlas packing rules, and compiled asset/VFS packaging formats.
+15. Exact UI resource ID/metadata schema, async threading details, open-while-loading policy, cache eviction, glyph-atlas strategy, atlas packing rules, and compiled asset/VFS packaging formats. The dependency graph, declaration model, preload groups, dynamic priorities, next-screen Storyboard preloading, and shared-resource cancellation principles are approved.
 
 ## 21. Change control for this document
 
