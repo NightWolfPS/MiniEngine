@@ -780,7 +780,10 @@ void main() {
                 if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
                 const uint64_t age = target.lastCaptureFrame ? planarFrame - target.lastCaptureFrame : 120ull;
                 const bool periodicRefresh = !target.lastCaptureFrame || age >= 30ull;
-                const bool needsCapture = !target.color ||
+                const int requestedResolution = planarResolutions[key];
+                const bool targetInvalid = !target.color || !target.fbo ||
+                    target.width != requestedResolution || target.height != requestedResolution;
+                const bool needsCapture = targetInvalid ||
                     target.cameraHash != cameraHash ||
                     target.sceneHash != sceneHash ||
                     periodicRefresh;
