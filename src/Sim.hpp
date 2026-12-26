@@ -456,6 +456,36 @@ LF(l_audio_set_equalizer) {
     return 0;
 }
 
+
+LF(l_audio_play_3d) {
+    if (!S->audio || !S->audio->isReady()) { lua_pushinteger(L, 0); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    AudioBus bus = audioBusFromLua(L, 2);
+    const glm::vec3 position = V_(L, 3);
+    float volume = (float)luaL_optnumber(L, 6, 1.f);
+    const bool looping = lua_toboolean(L, 7) != 0;
+    float minDistance = (float)luaL_optnumber(L, 8, 1.f);
+    float maxDistance = (float)luaL_optnumber(L, 9, 30.f);
+    float rolloff = (float)luaL_optnumber(L, 10, 1.f);
+    if (!std::isfinite(volume) || !std::isfinite(minDistance) ||
+        !std::isfinite(maxDistance) || !std::isfinite(rolloff))
+        return luaL_error(L, "3D audio parameters must be finite numbers");
+    if (minDistance < 0.f || maxDistance <= minDistance || rolloff < 0.f)
+        return luaL_error(L, "3D audio requires min_distance >= 0, max_distance > min_distance, and rolloff >= 0");
+    volume = std::clamp(volume, 0.f, 1.f);
+    rolloff = std::clamp(rolloff, 0.f, 10.f);
+    lua_pushinteger(L, (lua_Integer)S->audio->play3D(
+        path, bus, position.x, position.y, position.z,
+        volume, looping, minDistance, maxDistance, rolloff));
+    return 1;
+}
+LF(l_audio_set_position) {
+    const uint64_t voiceId = (uint64_t)luaL_checkinteger(L, 1);
+    const glm::vec3 position = V_(L, 2);
+    if (S->audio) S->audio->setPosition(voiceId, position.x, position.y, position.z);
+    return 0;
+}
+
 inline void Sim::start() {
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
@@ -475,6 +505,7 @@ inline void Sim::start() {
         {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
         {"set_master_volume", l_audio_set_master_volume}, {"set_bus_volume", l_audio_set_bus_volume},
         {"set_equalizer", l_audio_set_equalizer},
+        {"play_3d", l_audio_play_3d}, {"set_position", l_audio_set_position},
         {nullptr, nullptr}};
     luaL_newlib(L, audioFns); lua_setglobal(L, "audio");
     if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
