@@ -12,6 +12,7 @@ extern "C" {
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 // Симуляция игры: сцена + физика + Lua + триггеры. Используется и в одиночной игре, и на сервере.
 struct Sim {
