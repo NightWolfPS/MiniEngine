@@ -4,6 +4,7 @@
 #include "UIWidgets.hpp"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ui {
@@ -22,6 +23,7 @@ struct UIPaintCommand {
     UIRect rect{};
     UIColor color{};
     float rotation = 0.f;
+    UIVec2 scale{1.f, 1.f};
     UIVec2 pivot{0.5f, 0.5f};
 
     std::string resourceId;
