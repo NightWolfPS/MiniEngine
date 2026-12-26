@@ -1,0 +1,45 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <cstdint>
+
+enum class AudioBus : uint8_t {
+    Environment = 0,
+    Effects = 1,
+    Music = 2
+};
+
+// Client-side audio facade. The implementation is intentionally hidden so
+// miniaudio types do not leak into the rest of the engine.
+class AudioSystem {
+public:
+    AudioSystem();
+    ~AudioSystem();
+
+    AudioSystem(const AudioSystem&) = delete;
+    AudioSystem& operator=(const AudioSystem&) = delete;
+
+    bool initialize();
+    void shutdown();
+    bool isReady() const;
+
+    // Loads an OGG/Vorbis asset through VFS and starts playback.
+    // Returns 0 on failure.
+    uint64_t play(const std::string& assetPath, AudioBus bus,
+                  float volume = 1.f, bool looping = false);
+    void stop(uint64_t voiceId);
+    void stopAll();
+
+    void setMasterVolume(float volume);
+    void setBusVolume(AudioBus bus, float volume);
+    float masterVolume() const;
+    float busVolume(AudioBus bus) const;
+
+    // Reclaims finished one-shot voices. Safe to call once per frame.
+    void update();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
