@@ -644,23 +644,20 @@ void main(){
     vec2 duv1 = dFdx(surfaceUV), duv2 = dFdy(surfaceUV);
     float uvDet = duv1.x*duv2.y - duv1.y*duv2.x;
     vec3 T = dp1*duv2.y - dp2*duv1.y;
-
-    // Do not disable the normal map when the projected UV area becomes tiny.
-    // At grazing angles this can happen for otherwise valid surface pixels,
-    // producing a visible cutoff where the geometric normal suddenly returns.
     T -= N*dot(N,T);
+
+    // Blend toward a stable tangent as the screen-space tangent degenerates.
+    // A hard fallback threshold can itself create a visible line on the surface.
     float tangentLen2 = dot(T,T);
-    if(tangentLen2 < 1e-12){
-      vec3 dp = dot(dp1,dp1) > dot(dp2,dp2) ? dp1 : dp2;
-      T = dp - N*dot(N,dp);
-      tangentLen2 = dot(T,T);
-    }
-    if(tangentLen2 < 1e-12){
-      vec3 axis = abs(N.y) < 0.999 ? vec3(0.0,1.0,0.0) : vec3(1.0,0.0,0.0);
-      T = cross(axis,N);
-      tangentLen2 = dot(T,T);
-    }
-    T = normalize(T);
+    vec3 axis = abs(N.y) < 0.999 ? vec3(0.0,1.0,0.0) : vec3(1.0,0.0,0.0);
+    vec3 fallbackT = normalize(cross(axis,N));
+    float referenceLen2 = max(dot(dp1,dp1), dot(dp2,dp2));
+    float tangentRatio = tangentLen2 / max(referenceLen2, 1e-12);
+    float tangentWeight = smoothstep(1e-6, 1e-3, tangentRatio);
+    vec3 primaryT = tangentLen2 > 1e-20 ? T*inversesqrt(tangentLen2) : fallbackT;
+    if(dot(primaryT,fallbackT) < 0.0) primaryT = -primaryT;
+    T = normalize(mix(fallbackT, primaryT, tangentWeight));
+
     float handedness = uvDet < 0.0 ? -1.0 : 1.0;
     vec3 B = normalize(cross(N,T))*handedness;
     vec3 mapped = texture(uNormalMap, surfaceUV).xyz*2.0-1.0;
