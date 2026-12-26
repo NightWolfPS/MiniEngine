@@ -23,6 +23,7 @@ struct Sim {
     std::unordered_map<int, int> envs;       // entity id -> ссылка на Lua-окружение скрипта
     std::unordered_map<int, uint64_t> audioSourceVoices; // entity id -> managed spatial voice
     std::unordered_set<int> audioSourceStarted;          // prevents one-shot sources from auto-restarting
+    std::vector<uint64_t> sceneAudioVoices;               // music and non-spatial ambience for the active scene
     std::unordered_set<int> started;
     std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
@@ -56,6 +57,8 @@ struct Sim {
     void update(float dt);
     void updateAudioSources();
     void clearAudioSources();
+    void startSceneAudio();
+    void fadeOutSceneAudio(float durationSeconds);
     void playAudioSource(int id);
     void stopAudioSource(int id);
     void call(int id, const char* fn, float arg, bool hasArg);
@@ -568,6 +571,41 @@ LF(l_player_audio_event) {
     return 1;
 }
 
+inline void Sim::startSceneAudio() {
+    sceneAudioVoices.clear();
+    if (!audio || !audio->isReady()) return;
+
+    auto start = [&](const std::string& path, AudioBus bus, float volume,
+                     bool looping, float fadeIn) {
+        if (path.empty()) return;
+        volume = std::clamp(std::isfinite(volume) ? volume : 1.f, 0.f, 1.f);
+        fadeIn = std::clamp(std::isfinite(fadeIn) ? fadeIn : 0.f, 0.f, 30.f);
+        const uint64_t id = audio->play(path, bus, fadeIn > 0.f ? 0.f : volume, looping);
+        if (!id) return;
+        sceneAudioVoices.push_back(id);
+        if (fadeIn > 0.f) audio->fade(id, volume, fadeIn, false);
+    };
+
+    start(scene.musicPath, AudioBus::Music, scene.musicVolume,
+          scene.musicLooping, scene.musicFadeIn);
+    start(scene.ambiencePath, AudioBus::Environment, scene.ambienceVolume,
+          scene.ambienceLooping, scene.ambienceFadeIn);
+    for (const auto& layer : scene.ambienceLayers)
+        start(layer.path, AudioBus::Environment, layer.volume, layer.looping,
+              scene.ambienceFadeIn);
+}
+
+inline void Sim::fadeOutSceneAudio(float durationSeconds) {
+    if (!audio || !audio->isReady()) {
+        sceneAudioVoices.clear();
+        return;
+    }
+    durationSeconds = std::clamp(std::isfinite(durationSeconds) ? durationSeconds : 0.f, 0.f, 30.f);
+    for (uint64_t id : sceneAudioVoices)
+        if (id) audio->fade(id, 0.f, durationSeconds, true);
+    sceneAudioVoices.clear();
+}
+
 inline void Sim::clearAudioSources() {
     if (audio) for (const auto& [id, voice] : audioSourceVoices) {
         (void)id;
@@ -654,6 +692,7 @@ inline void Sim::start() {
     if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
         std::fprintf(stderr, "[lua] %s\n", lua_tostring(L, -1)); lua_pop(L, 1);
     }
+    startSceneAudio();
 }
 
 inline int Sim::join(int pid) {   // вызывает on_player_join(pid) из game.lua
@@ -898,6 +937,7 @@ inline void Sim::processSceneTransition() {
         case SceneLoadPhase::Physics:
             stagedPlayerIds.reserve(inputs.size());
             for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
+            fadeOutSceneAudio(scene.audioFadeOut);
             clearAudioSources();
             scene = std::move(*stagedScene);
             stagedScene.reset();
