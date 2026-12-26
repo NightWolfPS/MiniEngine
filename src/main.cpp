@@ -2000,19 +2000,22 @@ int main(int argc, char** argv) {
             if (editing) {
                 if (audioMixerOpen) {
                     ImGui::SetNextWindowPos(ImVec2(420, 120), ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowSize(ImVec2(360, 300), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(390, 360), ImGuiCond_FirstUseEver);
                     ImGui::Begin("Audio Mixer", &audioMixerOpen);
                     ImGui::TextDisabled("Live mixer levels (saved in project.cfg).");
                     ImGui::SeparatorText("Output");
                     auto audioVolumeSlider = [&](const char* label, float& stored, AudioBus bus, bool master) {
                         float percent = stored * 100.f;
-                        ImGui::SetNextItemWidth(-1.f);
-                        if (ImGui::SliderFloat(label, &percent, 0.f, 100.f, "%.0f%%")) {
+                        ImGui::PushID(label);
+                        ImGui::TextUnformatted(label);
+                        ImGui::SetNextItemWidth(320.f);
+                        if (ImGui::SliderFloat("##volume", &percent, 0.f, 100.f, "%.0f%%")) {
                             stored = std::clamp(percent * 0.01f, 0.f, 1.f);
                             if (master) audio.setMasterVolume(stored);
                             else audio.setBusVolume(bus, stored);
                         }
                         if (ImGui::IsItemDeactivatedAfterEdit()) proj.save();
+                        ImGui::PopID();
                     };
                     audioVolumeSlider("Master", proj.audioMasterVolume, AudioBus::Effects, true);
                     ImGui::SeparatorText("Channels");
