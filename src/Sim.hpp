@@ -9,6 +9,7 @@ extern "C" {
 #include "Vfs.hpp"
 #include "Audio.hpp"
 #include <unordered_set>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -691,11 +692,11 @@ inline void Sim::playTriggerAudio(int triggerId, int bodyId, uint64_t key) {
     if (!trigger || !body || body->owner < 0) return;
     if (trigger->triggerAudioOnce && triggerAudioFired.count(triggerId)) return;
     if (trigger->action == "music_state") {
-        if (setMusicState(trigger->triggerMusicState)) triggerAudioFired.insert(triggerId);
+        if (setMusicState(trigger->triggerMusicState) && trigger->triggerAudioOnce)
+            triggerAudioFired.insert(triggerId);
         return;
     }
     if (trigger->action != "play_audio" || trigger->triggerAudioPath.empty()) return;
-    triggerAudioFired.insert(triggerId);
     if (!audio || !audio->isReady()) return;
     AudioBus bus = trigger->triggerAudioBus == "music" ? AudioBus::Music :
         trigger->triggerAudioBus == "environment" ? AudioBus::Environment : AudioBus::Effects;
@@ -709,7 +710,10 @@ inline void Sim::playTriggerAudio(int triggerId, int bodyId, uint64_t key) {
     } else {
         voice = audio->play(trigger->triggerAudioPath, bus, volume, trigger->triggerAudioLooping);
     }
-    if (voice) triggerAudioVoices[key] = voice;
+    if (voice) {
+        triggerAudioVoices[key] = voice;
+        if (trigger->triggerAudioOnce) triggerAudioFired.insert(triggerId);
+    }
 }
 
 inline void Sim::updatePendingAudioTriggers(float dt) {
