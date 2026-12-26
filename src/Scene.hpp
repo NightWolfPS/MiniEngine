@@ -415,18 +415,24 @@ struct Scene {
     }
 
     // Runtime state is stored separately from the editable source scene.
-    static std::string runtimeStatePath(const std::string& scenePath) {
+    static std::string runtimeStatePath(const std::string& scenePath,
+                                        const std::string& scope = "world") {
+        // Scope is a single directory name (for example "world" or "server"),
+        // never an arbitrary path supplied by scene data.
+        if (scope.empty() || scope == "." || scope == ".." ||
+            scope.find('/') != std::string::npos ||
+            scope.find('\\') != std::string::npos) return {};
         const vfs::fs::path relative = vfs::fs::path(vfs::norm(scenePath)).lexically_normal();
         if (relative.empty() || relative == "." || relative.is_absolute() ||
             relative.has_root_name() || relative.has_root_directory()) return {};
         for (const auto& part : relative) if (part == "..") return {};
-        return (vfs::fs::path("saves") / "world" / relative).generic_string() + ".state";
+        return (vfs::fs::path("saves") / scope / relative).generic_string() + ".state";
     }
 
     // Save the current world snapshot without runtime-owned entities (players and attached objects).
     // The source .scene file is never modified by gameplay.
-    bool saveRuntime(const std::string& path) const {
-        const std::string statePath = runtimeStatePath(path);
+    bool saveRuntime(const std::string& path, const std::string& scope = "world") const {
+        const std::string statePath = runtimeStatePath(path, scope);
         if (statePath.empty()) return false;
         Scene persistent = *this;
         std::unordered_set<int> transient;
@@ -448,8 +454,8 @@ struct Scene {
     }
 
     // Load a saved runtime snapshot when available; otherwise load the original scene.
-    bool loadRuntime(const std::string& path) {
-        const std::string statePath = runtimeStatePath(path);
+    bool loadRuntime(const std::string& path, const std::string& scope = "world") {
+        const std::string statePath = runtimeStatePath(path, scope);
         if (statePath.empty()) return load(path);
         if (vfs::exists(statePath)) return load(statePath);
         return load(path);
