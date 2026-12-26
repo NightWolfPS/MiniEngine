@@ -34,6 +34,8 @@ public:
                     bool looping = false, float minDistance = 1.f,
                     float maxDistance = 30.f, float rolloff = 1.f);
     void setPosition(uint64_t voiceId, float x, float y, float z);
+    // Applies a per-voice room-reflection effect. Has no effect on non-spatial voices.
+    void setSpatialReverb(uint64_t voiceId, float amount, float decay);
     void setListener(float x, float y, float z,
                      float forwardX, float forwardY, float forwardZ,
                      float upX, float upY, float upZ);
