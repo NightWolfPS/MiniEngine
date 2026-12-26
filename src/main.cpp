@@ -2463,6 +2463,8 @@ int main(int argc, char** argv) {
                             for (const auto& state : edit.musicStates) stateNames.push_back(state.name);
                             strCombo("Music state", e->triggerMusicState, stateNames);
                             ImGui::TextDisabled("Changes the active scene music state.");
+                            ImGui::DragFloat("Start delay (s)", &e->triggerAudioDelay, 0.05f, 0.f, 60.f);
+                            ImGui::Checkbox("Trigger only once", &e->triggerAudioOnce);
                         }
                         else ImGui::TextUnformatted("Calls on_trigger(trigger_id, body_id)\nin game script.");
                     }
@@ -2601,6 +2603,7 @@ int main(int argc, char** argv) {
                     }
 
                     ImGui::SeparatorText("Music states / playlists");
+                    ImGui::TextDisabled("Tracks advance when playback ends. Enable Loop to keep a track playing.");
                     std::vector<std::string> musicStateNames;
                     for (const auto& state : edit.musicStates) musicStateNames.push_back(state.name);
                     strCombo("Default music state", edit.defaultMusicState, musicStateNames);
