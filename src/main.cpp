@@ -2609,7 +2609,14 @@ int main(int argc, char** argv) {
                         auto& state = edit.musicStates[stateIndex];
                         ImGui::PushID((int)stateIndex);
                         if (ImGui::TreeNode(state.name.c_str())) {
+                            const std::string previousStateName = state.name;
                             textField("State name", state.name);
+                            if (state.name != previousStateName) {
+                                if (edit.defaultMusicState == previousStateName) edit.defaultMusicState = state.name;
+                                for (auto& entity : edit.ents)
+                                    if (entity.second.triggerMusicState == previousStateName)
+                                        entity.second.triggerMusicState = state.name;
+                            }
                             ImGui::DragFloat("Crossfade (s)", &state.fadeSeconds, 0.05f, 0.f, 30.f, "%.2f");
                             ImGui::Checkbox("Shuffle tracks", &state.randomOrder);
                             int removeTrack = -1;
