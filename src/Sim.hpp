@@ -23,6 +23,12 @@ struct Sim {
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
     std::string scenePath;
+    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Physics, Activating, Failed };
+    SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
+    std::string loadingScenePath, sceneLoadError;
+    std::unique_ptr<Scene> stagedScene;
+    std::vector<int> stagedPlayerIds;
+    float sceneLoadProgress = 0.f;
     int spawnIdx = 0; double time = 0;
 
     Sim() = default; Sim(const Sim&) = delete;
@@ -52,7 +58,22 @@ struct Sim {
     void triggers();
     void fire(int tid, int bid);
     void switchScene(const std::string& path);
+    void processSceneTransition();
     bool saveCurrentScene() const;
+    bool isSceneLoading() const { return sceneLoadPhase != SceneLoadPhase::Idle && sceneLoadPhase != SceneLoadPhase::Failed; }
+    float getSceneLoadProgress() const { return sceneLoadProgress; }
+    const std::string& getSceneLoadError() const { return sceneLoadError; }
+    const char* getSceneLoadStage() const {
+        switch (sceneLoadPhase) {
+            case SceneLoadPhase::Saving: return "Saving current scene...";
+            case SceneLoadPhase::Reading: return "Reading scene...";
+            case SceneLoadPhase::Geometry: return "Preparing geometry...";
+            case SceneLoadPhase::Physics: return "Building physics...";
+            case SceneLoadPhase::Activating: return "Activating scene...";
+            case SceneLoadPhase::Failed: return "Scene loading failed";
+            default: return "";
+        }
+    }
 };
 
 static Sim* S = nullptr;   // текущая симуляция для Lua-функций
@@ -531,28 +552,75 @@ inline bool Sim::saveCurrentScene() const {
 }
 
 inline void Sim::switchScene(const std::string& path) {
-    if (path.empty() || path == scenePath) return;
-    saveCurrentScene();
+    if (path.empty() || path == scenePath || isSceneLoading()) return;
+    loadingScenePath = path;
+    sceneLoadError.clear();
+    stagedScene.reset();
+    stagedPlayerIds.clear();
+    sceneLoadProgress = 0.f;
+    sceneLoadPhase = SceneLoadPhase::Saving;
+}
 
-    Scene n;
-    if (!n.load(path)) {
-        std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str());
-        return;
+inline void Sim::processSceneTransition() {
+    switch (sceneLoadPhase) {
+        case SceneLoadPhase::Idle:
+        case SceneLoadPhase::Failed:
+            return;
+
+        case SceneLoadPhase::Saving:
+            if (!scenePath.empty() && !vfs::packed() && !saveCurrentScene()) {
+                sceneLoadError = "Cannot save current scene: " + scenePath;
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
+                return;
+            }
+            sceneLoadProgress = 0.15f;
+            sceneLoadPhase = SceneLoadPhase::Reading;
+            return;
+
+        case SceneLoadPhase::Reading:
+            stagedScene = std::make_unique<Scene>();
+            if (!stagedScene->load(loadingScenePath)) {
+                sceneLoadError = "Cannot load scene: " + loadingScenePath;
+                stagedScene.reset();
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
+                return;
+            }
+            sceneLoadProgress = 0.35f;
+            sceneLoadPhase = SceneLoadPhase::Geometry;
+            return;
+
+        case SceneLoadPhase::Geometry:
+            ensureRooms(*stagedScene);
+            sceneLoadProgress = 0.55f;
+            sceneLoadPhase = SceneLoadPhase::Physics;
+            return;
+
+        case SceneLoadPhase::Physics:
+            stagedPlayerIds.reserve(inputs.size());
+            for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
+            scene = std::move(*stagedScene);
+            stagedScene.reset();
+            scenePath = loadingScenePath;
+            inside.clear();
+            spawnIdx = 0;
+            rejoined.clear();
+            phys.sync(true);
+            sceneLoadProgress = 0.8f;
+            sceneLoadPhase = SceneLoadPhase::Activating;
+            return;
+
+        case SceneLoadPhase::Activating:
+            start();
+            for (int pid : stagedPlayerIds) rejoined[pid] = join(pid);
+            stagedPlayerIds.clear();
+            sceneChanged = true;
+            sceneLoadProgress = 1.f;
+            loadingScenePath.clear();
+            sceneLoadPhase = SceneLoadPhase::Idle;
+            return;
     }
-
-    std::vector<int> pids;
-    for (const auto& [pid, input] : inputs) pids.push_back(pid);
-
-    scene = std::move(n);
-    scenePath = path;
-    inside.clear();
-    spawnIdx = 0;
-    rejoined.clear();
-    ensureRooms(scene);
-    phys.sync(true);
-    start();
-    for (int pid : pids) rejoined[pid] = join(pid);
-    sceneChanged = true;
 }
 
 inline void Sim::update(float dt) {
