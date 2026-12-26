@@ -667,7 +667,14 @@ inline void Sim::playMusicTrack(size_t index) {
 }
 
 inline void Sim::updateMusicPlaylist() {
-    if (currentMusicState.empty() || !currentMusicVoice || !audio || !audio->isReady() ||
+    if (!audio || !audio->isReady()) return;
+    sceneAudioVoices.erase(std::remove_if(sceneAudioVoices.begin(), sceneAudioVoices.end(),
+        [&](uint64_t voice) { return !audio->isPlaying(voice); }), sceneAudioVoices.end());
+    for (auto it = triggerAudioVoices.begin(); it != triggerAudioVoices.end();) {
+        if (!audio->isPlaying(it->second)) it = triggerAudioVoices.erase(it);
+        else ++it;
+    }
+    if (currentMusicState.empty() || !currentMusicVoice ||
         audio->isPlaying(currentMusicVoice)) return;
     auto state = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
         [&](const SceneMusicState& item) { return item.name == currentMusicState; });
