@@ -435,6 +435,13 @@ struct Renderer {
                     partial += (float)it->second.nextFace / 6.f;
             } else if (task.type == ScenePrepareTask::Type::Texture) {
                 partial += resources.textureUploadProgress(task.path);
+            } else if (task.type == ScenePrepareTask::Type::RoomMesh && task.rooms &&
+                       task.index < task.rooms->buckets.size()) {
+                const RoomBucket& bucket = task.rooms->buckets[task.index];
+                auto upload = roomUploads.find(bucket.cacheKey);
+                if (upload != roomUploads.end() && !bucket.v.empty())
+                    partial += std::clamp((float)upload->second.nextFloat /
+                                          (float)bucket.v.size(), 0.f, 1.f);
             }
         }
         return std::clamp(((float)scenePrepareCompleted + partial) /
