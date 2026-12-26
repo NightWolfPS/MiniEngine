@@ -2297,11 +2297,15 @@ int main(int argc, char** argv) {
                 ImGui::End();
                 }
 
+                std::vector<std::string> screenNames;
+                screenNames.reserve(screens.size());
+                for (const auto& [screenName, screen] : screens) screenNames.push_back(screenName);
+                std::sort(screenNames.begin(), screenNames.end());
+
                 // ---------- Проект и сборка ----------
                 if (projectBuildOpen) {
                 ImGui::SetNextWindowPos(ImVec2(610, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Project / Build", &projectBuildOpen);
-                std::vector<std::string> screenNames; for (auto& [n, s] : screens) screenNames.push_back(n); std::sort(screenNames.begin(), screenNames.end());
                 textField("Game name", proj.name); sceneCombo("Start scene", proj.start, sceneFiles);
                 sceneCombo("Main menu", proj.mainMenu, screenNames); sceneCombo("Pause menu", proj.pauseMenu, screenNames);
                 ImGui::InputInt("Window width", &proj.width); ImGui::InputInt("Window height", &proj.height);
