@@ -17,17 +17,23 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/PhysicsMaterialSimple.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 
 #include <glm/gtc/quaternion.hpp>
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
 #include <glm/gtx/euler_angles.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -97,7 +103,10 @@ class PhysicsWorld {
     std::unordered_map<int, bool> lastLockRot;
     std::unordered_map<int, uint64_t> lastShapeKey;
     std::unordered_map<int, JPH::BodyID> roomBodies;
+    std::unordered_map<const JPH::PhysicsMaterial*, float> surfaceFrictionByMaterial;
+    std::unordered_map<int, uint64_t> roomBodyHashes;
     uint64_t roomVersion = 0;
+    std::chrono::steady_clock::time_point lastRoomRebuild{};
     bool ready = false;
 
     static JPH::Vec3 jvec(glm::vec3 v) { return {v.x, v.y, v.z}; }
@@ -111,6 +120,14 @@ class PhysicsWorld {
         mix(static_cast<uint64_t>(e.rings));
         mix(std::hash<float>{}(e.inner));
         mix(static_cast<uint64_t>(e.smooth));
+        mix(static_cast<uint64_t>(e.stairSteps));
+        mix(std::hash<float>{}(e.stairStepHeight));
+        mix(static_cast<uint64_t>(e.stairRamp));
+        mix(static_cast<uint64_t>(e.stairSlantedUnderside));
+        mix(static_cast<uint64_t>(e.surfaceProperties.size()));
+        for (const SurfaceProperties& properties : e.surfaceProperties)
+            mix(std::hash<float>{}(properties.friction));
+        for (float value : e.geometry) mix(std::hash<float>{}(value));
         return h;
     }
 
@@ -127,15 +144,15 @@ class PhysicsWorld {
         return glm::degrees(glm::vec3(pitch, yaw, roll));
     }
 
-    JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) const {
+    JPH::RefConst<JPH::Shape> makeShape(const Entity& e, bool forceStatic = false) {
         const glm::vec3 scale = glm::max(glm::abs(e.scale), glm::vec3(1e-3f));
-        if (e.mesh == "sphere") {
+        if (e.mesh == "sphere" && (!forceStatic || e.surfaceProperties.empty())) {
             JPH::SphereShapeSettings settings(0.5f * std::max(scale.x, std::max(scale.y, scale.z)));
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
         }
-        if (e.mesh == "cube" || e.mesh == "none") {
+        if (e.mesh == "none" || (e.mesh == "cube" && (!forceStatic || e.surfaceProperties.empty()))) {
             const float convexRadius = std::min(0.02f, 0.49f * std::min(scale.x, std::min(scale.y, scale.z)));
             JPH::BoxShapeSettings settings(jvec(scale * 0.5f), convexRadius);
             auto result = settings.Create();
@@ -147,18 +164,51 @@ class PhysicsWorld {
         if (forceStatic) {
             JPH::VertexList vertices;
             JPH::IndexedTriangleList triangles;
+            JPH::PhysicsMaterialList materials;
             vertices.reserve(mesh.v.size() / 8);
             triangles.reserve(mesh.v.size() / 24);
-            for (size_t i = 0; i + 23 < mesh.v.size(); i += 24) {
+
+            // Jolt limits a mesh to 32 material slots. Keep exact friction values
+            // for the first 31 distinct surface coefficients; additional values use
+            // the nearest existing coefficient instead of creating an invalid mesh.
+            materials.push_back(JPH::PhysicsMaterial::sDefault);
+            std::vector<float> materialFrictions{1.f};
+
+            for (size_t i = 0, triangle = 0; i + 23 < mesh.v.size(); i += 24, ++triangle) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
                 for (int k = 0; k < 3; ++k) {
                     const size_t p = i + static_cast<size_t>(k) * 8;
                     vertices.emplace_back(mesh.v[p] * scale.x, mesh.v[p + 1] * scale.y, mesh.v[p + 2] * scale.z);
                 }
-                triangles.emplace_back(base, base + 1, base + 2);
+                float friction = 1.f;
+                if (triangle < mesh.triangleSurface.size()) {
+                    const int surfaceId = mesh.triangleSurface[triangle];
+                    if (surfaceId >= 0 && static_cast<size_t>(surfaceId) < e.surfaceProperties.size())
+                        friction = std::clamp(e.surfaceProperties[static_cast<size_t>(surfaceId)].friction, 0.f, 2.f);
+                }
+
+                JPH::uint materialIndex = 0;
+                float closestDifference = std::abs(materialFrictions[0] - friction);
+                for (JPH::uint index = 1; index < materialFrictions.size(); ++index) {
+                    const float difference = std::abs(materialFrictions[index] - friction);
+                    if (difference < closestDifference) {
+                        closestDifference = difference;
+                        materialIndex = index;
+                    }
+                }
+                if (closestDifference > 1e-5f && materials.size() < 32) {
+                    const std::string materialName = "surface_friction_" + std::to_string(materialFrictions.size());
+                    JPH::Ref<JPH::PhysicsMaterialSimple> material =
+                        new JPH::PhysicsMaterialSimple(materialName, JPH::Color::sGrey);
+                    surfaceFrictionByMaterial[material.GetPtr()] = friction;
+                    materials.push_back(JPH::PhysicsMaterialRefC(material.GetPtr()));
+                    materialFrictions.push_back(friction);
+                    materialIndex = static_cast<JPH::uint>(materials.size() - 1);
+                }
+                triangles.emplace_back(base, base + 1, base + 2, materialIndex);
             }
             if (triangles.empty()) return nullptr;
-            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles), std::move(materials));
             auto result = settings.Create();
             if (result.HasError()) return nullptr;
             return result.Get();
@@ -208,21 +258,31 @@ class PhysicsWorld {
     bool createBody(Entity& e) {
         if (!ready) return false;
         destroyBody(e.id);
-        if (!e.body || e.parent >= 0 || e.room || e.type == "light" || e.mesh == "none") return false;
-        const bool dynamic = e.dynamic;
-        auto shape = makeShape(e, !dynamic);
+        if (!e.body || e.parent >= 0 || e.room || e.type == "light") return false;
+        const bool dynamic = e.dynamic && e.mesh != "stairs"; // лестницы используют статический triangle mesh collider
+        const bool virtualPlayer = dynamic && e.owner >= 0 && e.playerCapsule;
+        JPH::RefConst<JPH::Shape> shape;
+        if (virtualPlayer) {
+            const float radius = std::clamp(0.5f * std::min(std::abs(e.scale.x), std::abs(e.scale.z)), 0.05f, 2.f);
+            const float halfCylinder = std::max(0.02f, 0.5f * std::abs(e.scale.y) - radius);
+            JPH::CapsuleShapeSettings capsule(halfCylinder, radius);
+            auto result = capsule.Create();
+            if (!result.HasError()) shape = result.Get();
+        } else if (e.mesh != "none") {
+            shape = makeShape(e, !dynamic);
+        }
         if (!shape) return false;
 
         // Player-owned dynamic entities use Jolt's virtual character controller.
         // It performs swept collision resolution/sliding and pushes dynamic bodies
         // through contact impulses instead of behaving like a very heavy rigid body.
-        if (dynamic && e.owner >= 0) {
+        if (virtualPlayer) {
             JPH::CharacterVirtualSettings characterSettings;
             characterSettings.mShape = shape;
             characterSettings.mInnerBodyShape = shape; // keeps raycasts and trigger queries aware of the player
             characterSettings.mInnerBodyLayer = LAYER_MOVING;
-            characterSettings.mMass = std::clamp(e.mass, 1.f, 20.f);
-            characterSettings.mMaxStrength = 500.f;
+            characterSettings.mMass = std::clamp(e.mass, 1.f, 5.f);
+            characterSettings.mMaxStrength = 100.f;
             characterSettings.mMaxSlopeAngle = JPH::DegreesToRadians(50.f);
             characterSettings.mEnhancedInternalEdgeRemoval = true;
             characterSettings.mPredictiveContactDistance = 0.12f;
@@ -249,7 +309,7 @@ class PhysicsWorld {
             return true;
         }
 
-        JPH::BodyCreationSettings settings(shape.Get(), jrvec(e.pos), rotation(e),
+        JPH::BodyCreationSettings settings(shape.GetPtr(), jrvec(e.pos), rotation(e),
             dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
             dynamic ? LAYER_MOVING : LAYER_STATIC);
         settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(e.id)) + 1;
@@ -283,31 +343,85 @@ class PhysicsWorld {
         return true;
     }
 
-    void rebuildRooms() {
+    void rebuildRooms(bool force = false) {
         auto& bi = system->GetBodyInterface();
-        if (!ready || !scene.rooms) {
-            for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
+        auto clearRoomBodies = [&]() {
+            for (auto& [entityId, bodyId] : roomBodies) {
+                bi.RemoveBody(bodyId);
+                bi.DestroyBody(bodyId);
+            }
             roomBodies.clear();
+            roomBodyHashes.clear();
+        };
+        if (!ready || !scene.rooms) {
+            clearRoomBodies();
             roomVersion = 0;
             return;
         }
         if (roomVersion == scene.rooms->version) return;
-        for (auto& [entityId, bodyId] : roomBodies) { bi.RemoveBody(bodyId); bi.DestroyBody(bodyId); }
-        roomBodies.clear();
+        const auto now = std::chrono::steady_clock::now();
+        // Визуальная геометрия обновляется каждый кадр, но статические Jolt mesh
+        // коллайдеры не нужно пересоздавать с той же частотой во время drag/resize.
+        if (!force && lastRoomRebuild.time_since_epoch().count() &&
+            now - lastRoomRebuild < std::chrono::milliseconds(100))
+            return;
 
         std::unordered_map<int, std::vector<const RoomTri*>> byEntity;
-        for (const RoomTri& tri : scene.rooms->tris) byEntity[tri.ent].push_back(&tri);
+        for (const RoomTri& tri : scene.rooms->tris)
+            byEntity[tri.ent].push_back(&tri);
+
+        for (auto it = roomBodies.begin(); it != roomBodies.end();) {
+            if (byEntity.find(it->first) == byEntity.end()) {
+                bi.RemoveBody(it->second);
+                bi.DestroyBody(it->second);
+                roomBodyHashes.erase(it->first);
+                it = roomBodies.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
         for (const auto& [entityId, roomTris] : byEntity) {
+            uint64_t hash = 1469598103934665603ull;
+            auto mix = [&](const void* data, size_t size) {
+                const auto* bytes = static_cast<const unsigned char*>(data);
+                for (size_t i = 0; i < size; ++i) {
+                    hash ^= bytes[i];
+                    hash *= 1099511628211ull;
+                }
+            };
+            for (const RoomTri* tri : roomTris)
+                for (int k = 0; k < 3; ++k)
+                    mix(&tri->p[k], sizeof(tri->p[k]));
+
+            auto existing = roomBodies.find(entityId);
+            auto oldHash = roomBodyHashes.find(entityId);
+            if (existing != roomBodies.end() &&
+                oldHash != roomBodyHashes.end() &&
+                oldHash->second == hash)
+                continue;
+
+            if (existing != roomBodies.end()) {
+                bi.RemoveBody(existing->second);
+                bi.DestroyBody(existing->second);
+                roomBodies.erase(existing);
+                roomBodyHashes.erase(entityId);
+            }
+
             JPH::VertexList vertices;
             JPH::IndexedTriangleList triangles;
             vertices.reserve(roomTris.size() * 3);
             triangles.reserve(roomTris.size());
             for (const RoomTri* tri : roomTris) {
                 const JPH::uint base = static_cast<JPH::uint>(vertices.size());
-                for (int k = 0; k < 3; ++k) vertices.emplace_back(jvec(tri->p[k]));
+                for (int k = 0; k < 3; ++k) {
+                    const glm::vec3& p = tri->p[k];
+                    vertices.emplace_back(p.x, p.y, p.z);
+                }
                 triangles.emplace_back(base, base + 1, base + 2);
             }
             if (triangles.empty()) continue;
+
             JPH::MeshShapeSettings shapeSettings(std::move(vertices), std::move(triangles));
             auto shape = shapeSettings.Create();
             if (shape.HasError()) continue;
@@ -318,9 +432,13 @@ class PhysicsWorld {
             settings.mRestitution = 0.0f;
             settings.mEnhancedInternalEdgeRemoval = true;
             JPH::BodyID bodyId = bi.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
-            if (!bodyId.IsInvalid()) roomBodies.emplace(entityId, bodyId);
+            if (!bodyId.IsInvalid()) {
+                roomBodies.emplace(entityId, bodyId);
+                roomBodyHashes.emplace(entityId, hash);
+            }
         }
         roomVersion = scene.rooms->version;
+        lastRoomRebuild = now;
     }
 
 public:
@@ -342,7 +460,7 @@ public:
         ready = true;
         ensureRooms(scene);
         syncBodies(true);
-        rebuildRooms();
+        rebuildRooms(true);
         return true;
     }
 
@@ -360,7 +478,9 @@ public:
             bi.RemoveBody(bodyId); bi.DestroyBody(bodyId);
         }
         roomBodies.clear();
+        roomBodyHashes.clear();
         roomVersion = 0;
+        lastRoomRebuild = {};
         jobs.reset(); tempAllocator.reset(); system.reset();
         ready = false;
     }
@@ -373,6 +493,7 @@ public:
             bi.RemoveBody(roomIt->second);
             bi.DestroyBody(roomIt->second);
             roomBodies.erase(roomIt);
+            roomBodyHashes.erase(id);
             roomVersion = 0;
         }
     }
@@ -400,6 +521,10 @@ public:
 
     void syncBodies(bool force = false) {
         if (!ready) return;
+        if (force) {
+            roomVersion = 0;
+            lastRoomRebuild = {};
+        }
         std::vector<int> remove;
         for (const auto& [id, bodyId] : bodies) {
             const Entity* e = scene.get(id);
@@ -443,7 +568,7 @@ public:
 
     void step(float dt) {
         if (!ready || !std::isfinite(dt) || dt <= 0.f) return;
-        ensureRooms(scene);
+        ensureRooms(scene, true);
         syncBodies();
         rebuildRooms();
         const float stepDt = std::clamp(dt, 1.f / 1000.f, 1.f / 15.f);
@@ -457,13 +582,21 @@ public:
         const auto objectLayerFilter = system->GetDefaultLayerFilter(LAYER_MOVING);
         const JPH::BodyFilter bodyFilter;
         const JPH::ShapeFilter shapeFilter;
-        const JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        JPH::CharacterVirtual::ExtendedUpdateSettings characterUpdateSettings;
+        // Enable Jolt's built-in stair traversal. WalkStairs only activates when
+        // the character is moving into a steep contact and can find walkable ground
+        // after stepping forward; the bounded rise prevents climbing tall walls.
+        characterUpdateSettings.mWalkStairsStepUp = JPH::Vec3(0.f, 0.35f, 0.f);
         for (auto& [id, character] : characters) {
             Entity* e = scene.get(id);
             if (!e || !e->dynamic) continue;
 
             glm::vec3 velocity = e->vel;
-            if (character->IsSupported() && velocity.y <= 0.f) {
+            // IsSupported() is also true for OnSteepGround (including vertical walls).
+            // Only walkable ground may cancel gravity and provide platform velocity.
+            const bool onWalkableGround =
+                character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+            if (onWalkableGround && velocity.y <= 0.f) {
                 const glm::vec3 groundVelocity = gvec(character->GetGroundVelocity());
                 velocity += groundVelocity;
                 velocity.y = groundVelocity.y;
@@ -471,6 +604,9 @@ public:
                 velocity.y += gravity.GetY() * stepDt;
             }
 
+            // Remove the part of the desired velocity that pushes into steep walls.
+            // This preserves gravity and tangential movement while preventing wall adhesion.
+            velocity = gvec(character->CancelVelocityTowardsSteepSlopes(jvec(velocity)));
             character->SetLinearVelocity(jvec(velocity));
             character->ExtendedUpdate(stepDt, gravity, characterUpdateSettings,
                 broadPhaseFilter, objectLayerFilter, bodyFilter, shapeFilter, *tempAllocator);
@@ -478,7 +614,8 @@ public:
             const JPH::RVec3 p = character->GetPosition();
             e->pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
             e->vel = gvec(character->GetLinearVelocity());
-            e->grounded = character->IsSupported();
+            // Steep walls are contacts, not walkable support: keep gravity active there.
+            e->grounded = character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
 
             lastPosition[id] = e->pos;
             lastRotation[id] = e->rot;
@@ -539,6 +676,16 @@ public:
         return false;
     }
 
+    float surfaceFriction(int characterId) const {
+        auto it = characters.find(characterId);
+        if (it == characters.end() || !it->second ||
+            it->second->GetGroundState() != JPH::CharacterBase::EGroundState::OnGround)
+            return 1.f;
+        const JPH::PhysicsMaterial* material = it->second->GetGroundMaterial();
+        auto friction = surfaceFrictionByMaterial.find(material);
+        return friction == surfaceFrictionByMaterial.end() ? 1.f : friction->second;
+    }
+
     int raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance,
                 int ignoreEntity, float& distanceOut) const {
         if (!ready) return -1;
@@ -575,6 +722,7 @@ struct Physics {
     bool overlapsBox(glm::vec3 c, glm::vec3 h, glm::vec3 r, int ignore, int target) const {
         return world.overlapsBox(c, h, r, ignore, target);
     }
+    float surfaceFriction(int id) const { return world.surfaceFriction(id); }
     int raycast(glm::vec3 o, glm::vec3 d, float maxd, int ignore, float& t) {
         return world.raycast(o, d, maxd, ignore, t);
     }

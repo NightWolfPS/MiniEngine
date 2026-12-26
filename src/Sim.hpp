@@ -5,6 +5,7 @@ extern "C" {
 #include <lualib.h>
 }
 #include "Physics.hpp"
+#include "Csg.hpp"
 #include "Vfs.hpp"
 #include <unordered_set>
 #include <cstdint>
@@ -21,6 +22,16 @@ struct Sim {
     std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
+    std::string scenePath;
+    bool persistentStateEnabled = false; // Disabled for editor playtests; enabled by standalone game sessions.
+    std::string runtimeStateScope = "world"; // Dedicated servers use a separate persistence namespace.
+    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Physics, Activating, Complete, Failed };
+    SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
+    std::string loadingScenePath, sceneLoadError;
+    std::unique_ptr<Scene> stagedScene;
+    std::vector<int> stagedPlayerIds;
+    RoomBuildJob roomBuildJob;
+    float sceneLoadProgress = 0.f;
     int spawnIdx = 0; double time = 0;
 
     Sim() = default; Sim(const Sim&) = delete;
@@ -46,9 +57,36 @@ struct Sim {
         return (uint64_t(uint32_t(triggerId)) << 32) | uint32_t(bodyId);
     }
     glm::vec3 nextSpawn();
+    int nextSpawnId();
     void triggers();
     void fire(int tid, int bid);
     void switchScene(const std::string& path);
+    void processSceneTransition();
+    bool saveCurrentScene() const;
+    bool isSceneLoading() const { return sceneLoadPhase != SceneLoadPhase::Idle && sceneLoadPhase != SceneLoadPhase::Failed; }
+    bool needsSceneResourcePreparation() const { return sceneLoadPhase == SceneLoadPhase::Resources && stagedScene != nullptr; }
+    Scene* getStagedScene() { return stagedScene.get(); }
+    void completeSceneResourcePreparation() {
+        if (sceneLoadPhase == SceneLoadPhase::Resources) {
+            sceneLoadProgress = 0.7f;
+            sceneLoadPhase = SceneLoadPhase::Physics;
+        }
+    }
+    float getSceneLoadProgress() const { return sceneLoadProgress; }
+    const std::string& getSceneLoadError() const { return sceneLoadError; }
+    const char* getSceneLoadStage() const {
+        switch (sceneLoadPhase) {
+            case SceneLoadPhase::Saving: return "Saving current scene...";
+            case SceneLoadPhase::Reading: return "Reading scene...";
+            case SceneLoadPhase::Geometry: return "Preparing geometry...";
+            case SceneLoadPhase::Resources: return "Loading materials and GPU resources...";
+            case SceneLoadPhase::Physics: return "Building physics...";
+            case SceneLoadPhase::Activating: return "Activating scene...";
+            case SceneLoadPhase::Complete: return "Ready";
+            case SceneLoadPhase::Failed: return "Scene loading failed";
+            default: return "";
+        }
+    }
 };
 
 static Sim* S = nullptr;   // текущая симуляция для Lua-функций
@@ -73,6 +111,113 @@ static glm::vec3 V_(lua_State* L, int i) {
 static int pushV(lua_State* L, glm::vec3 v) { lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z); return 3; }
 
 LF(l_spawn)   { auto& e = S->scene.add(luaL_checkstring(L, 1)); defaultShape(e, luaL_checkstring(L, 2)); e.pos = V_(L, 3); lua_pushinteger(L, e.id); return 1; }   // mesh: cube | sphere | cone | torus | none
+
+ // Build a closed CSG solid in the target object's local coordinates.
+static bool makeEntitySolid(Scene& scene, const Entity& e, const glm::mat4& toTarget, csg::Solid& out) {
+    if (e.type != "mesh" || e.room || e.mesh == "none") return false;
+    const MeshData& mesh = getMesh(e);
+    if (mesh.v.empty()) return false;
+    const glm::mat4 transform = toTarget * scene.world(e) *
+        glm::scale(glm::mat4(1.f), e.scale);
+    for (int slot = 0; slot < 6; ++slot) {
+        const size_t first = (size_t)mesh.first[slot] * 8;
+        const size_t end = first + (size_t)mesh.count[slot] * 8;
+        if (end > mesh.v.size()) return false;
+        for (size_t i = first; i + 23 < end; i += 24) {
+            csg::Poly poly;
+            poly.tag = slot;
+            for (int k = 0; k < 3; ++k) {
+                const size_t p = i + (size_t)k * 8;
+                const glm::vec4 point = transform * glm::vec4(
+                    mesh.v[p], mesh.v[p + 1], mesh.v[p + 2], 1.f);
+                csg::Vtx v;
+                v.p = csg::V3(point.x, point.y, point.z);
+                v.uv = csg::V2(mesh.v[p + 6], mesh.v[p + 7]);
+                poly.v.push_back(v);
+            }
+            poly.makePlane();
+            if (glm::length(poly.pn) > 0.5) out.push_back(std::move(poly));
+        }
+    }
+    return !out.empty();
+}
+
+LF(l_subtract) {
+    const int targetId = (int)luaL_checkinteger(L, 1);
+    const int cutterId = (int)luaL_checkinteger(L, 2);
+    const bool removeCutter = lua_toboolean(L, 3);
+    if (targetId == cutterId)
+        return luaL_error(L, "engine.subtract: target and cutter must be different objects");
+    Entity* target = S->scene.get(targetId);
+    Entity* cutter = S->scene.get(cutterId);
+    if (!target || !cutter)
+        return luaL_error(L, "engine.subtract: object not found");
+    if (target->type != "mesh" || cutter->type != "mesh" ||
+        target->room || cutter->room || target->mesh == "none" || cutter->mesh == "none")
+        return luaL_error(L, "engine.subtract: both objects must be regular mesh objects");
+    if (target->dynamic)
+        return luaL_error(L, "engine.subtract: dynamic targets are not supported; make the target static first");
+
+    const glm::mat4 targetTransform = S->scene.world(*target) *
+        glm::scale(glm::mat4(1.f), target->scale);
+    const float determinant = glm::determinant(targetTransform);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
+        return luaL_error(L, "engine.subtract: target has a zero or invalid scale");
+    const glm::mat4 toTarget = glm::inverse(targetTransform);
+    const glm::mat4 cutterInTarget = toTarget * S->scene.world(*cutter) *
+        glm::scale(glm::mat4(1.f), cutter->scale);
+    const float cutterDeterminant = glm::determinant(cutterInTarget);
+    if (!std::isfinite(cutterDeterminant) || cutterDeterminant < 1e-8f)
+        return luaL_error(L, "engine.subtract: cutter has a zero, invalid, or mirrored transform");
+
+    csg::Solid a, b;
+    if (!makeEntitySolid(S->scene, *target, toTarget, a) ||
+        !makeEntitySolid(S->scene, *cutter, toTarget, b))
+        return luaL_error(L, "engine.subtract: failed to build input geometry");
+    csg::Solid result = csg::subtract(a, b);
+
+    std::array<std::vector<float>, 6> slots;
+    for (const csg::Poly& poly : result) {
+        if (poly.v.size() < 3) continue;
+        const int slot = std::clamp(poly.tag, 0, 5);
+        for (size_t k = 1; k + 1 < poly.v.size(); ++k) {
+            const csg::Vtx* tri[3] = {&poly.v[0], &poly.v[k], &poly.v[k + 1]};
+            for (const csg::Vtx* v : tri) {
+                const glm::vec3 p((float)v->p.x, (float)v->p.y, (float)v->p.z);
+                const glm::vec3 n((float)poly.pn.x, (float)poly.pn.y, (float)poly.pn.z);
+                slots[slot].insert(slots[slot].end(), {
+                    p.x, p.y, p.z, n.x, n.y, n.z,
+                    (float)v->uv.x, (float)v->uv.y
+                });
+            }
+        }
+    }
+
+    size_t vertexCount = 0;
+    for (const auto& slot : slots) vertexCount += slot.size() / 8;
+    if (vertexCount > 2000000u)
+        return luaL_error(L, "engine.subtract: result is too complex (over 2 million vertices)");
+
+    target->geometry.clear();
+    target->geometry.reserve(vertexCount * 8);
+    for (int slot = 0; slot < 6; ++slot) {
+        target->geometryFirst[slot] = (int)(target->geometry.size() / 8);
+        target->geometryCount[slot] = (int)(slots[slot].size() / 8);
+        target->geometry.insert(target->geometry.end(), slots[slot].begin(), slots[slot].end());
+    }
+    target->mesh = target->geometry.empty() ? "none" : "custom";
+    target->sides = 4;
+    target->rings = 8;
+    target->smooth = false;
+
+    // Rebuild the static Jolt collider only because this explicit operation changed the mesh.
+    S->phys.removeEntity(targetId);
+    if (target->body) S->phys.sync(true);
+    if (removeCutter) S->removeEntity(cutterId);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 LF(l_set_shape) {   // id, sides, rings, inner, smooth — параметры формы (см. Entity)
     if (auto* e = E_(L, 1)) { e->sides = (int)luaL_optinteger(L, 2, e->sides); e->rings = (int)luaL_optinteger(L, 3, e->rings); e->inner = (float)luaL_optnumber(L, 4, e->inner); if (lua_gettop(L) >= 5) e->smooth = lua_toboolean(L, 5); }
     return 0;
@@ -100,7 +245,91 @@ LF(l_set_light) {
     }
     return 0;
 }
-LF(l_spawn_point) { return pushV(L, S->nextSpawn()); }                          // следующая точка спавна по кругу
+LF(l_spawn_point) {
+    const int spawnId = S->nextSpawnId();
+    const Entity* spawn = S->scene.get(spawnId);
+    const glm::vec3 position = spawn ? glm::vec3(S->scene.world(*spawn)[3]) : glm::vec3(0, 2, 0);
+    pushV(L, position);
+    lua_pushinteger(L, spawnId);
+    return 4;
+}
+LF(l_configure_player) {
+    Entity* player = E_(L, 1);
+    const int spawnId = (int)luaL_checkinteger(L, 2);
+    const int owner = (int)luaL_checkinteger(L, 3);
+    const Entity* spawner = S->scene.get(spawnId);
+    if (!player) return 0;
+    Entity fallback;
+    if (!spawner || spawner->type != "spawn") spawner = &fallback;
+
+    // Copy the preset before spawning children: inserting into unordered_map may rehash it.
+    const Entity preset = *spawner;
+    const std::array<PlayerSlot, 9> slots = preset.playerSlots;
+    const int playerId = player->id;
+    // Player root is a physics-only capsule controller; visuals and view rig are children.
+    player->mesh = "none";
+    player->scale = preset.playerScale;
+    player->color = preset.playerColor;
+    player->body = preset.playerBody;
+    player->dynamic = preset.playerDynamic;
+    player->lockrot = true;
+    player->playerCapsule = preset.playerCapsule;
+    player->mass = std::clamp(preset.playerMass, 1.f, 5.f);
+    player->playerSpeed = std::clamp(preset.playerSpeed, 0.f, 10000.f);
+    player->playerJump = std::clamp(preset.playerJump, 0.f, 10000.f);
+    player->owner = owner;
+    player->script = preset.playerScript;
+
+    Entity& model = S->scene.add("PlayerModel");
+    defaultShape(model, preset.playerMesh);
+    model.scale = preset.playerScale;
+    model.color = preset.playerColor;
+    model.owner = owner;
+    S->scene.setParent(model.id, playerId);
+
+    Entity& pivot = S->scene.add("CameraPivot");
+    const float cameraEyeHeight = std::max(0.1f, std::abs(preset.playerScale.y) * 0.36f);
+    pivot.mesh = "none"; pivot.pos = {0.f, cameraEyeHeight, 0.f}; pivot.owner = owner;
+    S->scene.setParent(pivot.id, playerId);
+    const int pivotId = pivot.id;
+
+    Entity& camera = S->scene.add("Camera");
+    camera.mesh = "none"; camera.owner = owner;
+    S->scene.setParent(camera.id, pivotId);
+    const int cameraId = camera.id;
+
+    Entity& weaponAnchor = S->scene.add("WeaponAnchor");
+    weaponAnchor.mesh = "none"; weaponAnchor.owner = owner;
+    S->scene.setParent(weaponAnchor.id, cameraId);
+    const int weaponAnchorId = weaponAnchor.id;
+
+    // Store rig handles only on the root; they are runtime-only and are rebuilt on join.
+    if (Entity* root = S->scene.get(playerId)) {
+        root->cameraPivotId = pivotId;
+        root->cameraId = cameraId;
+    }
+
+    for (const PlayerSlot& slot : slots) {
+        if (!slot.enabled) continue;
+        Entity& item = S->scene.add(slot.name.empty() ? slot.category : slot.name);
+        defaultShape(item, slot.mesh.empty() ? "cube" : slot.mesh);
+        item.pos = slot.pos; item.rot = slot.rot; item.scale = slot.scale; item.color = slot.color;
+        item.script = slot.script; item.owner = owner;
+        if (slot.category == "weapon") item.shadow = false;
+        const int parentId = slot.category == "weapon" ? weaponAnchorId : playerId;
+        if (!S->scene.setParent(item.id, parentId))
+            S->scene.remove(item.id);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+LF(l_player_movement) {
+    const Entity* player = E_(L, 1);
+    if (!player) return 0;
+    lua_pushnumber(L, player->playerSpeed);
+    lua_pushnumber(L, player->playerJump);
+    return 2;
+}
 LF(l_load_scene) { S->pendingScene = luaL_checkstring(L, 1); return 0; }        // смена уровня (выполнится в конце кадра)
 LF(l_get_name) { auto* e = E_(L, 1); lua_pushstring(L, e ? e->name.c_str() : ""); return 1; }
 LF(l_destroy) { S->removeEntity((int)luaL_checkinteger(L, 1)); return 0; }
@@ -109,6 +338,7 @@ LF(l_set_pos) { if (auto* e = E_(L, 1)) e->pos = V_(L, 2); return 0; }
 LF(l_get_pos) { auto* e = E_(L, 1); return e ? pushV(L, e->pos) : 0; }
 LF(l_world_pos) { auto* e = E_(L, 1); return e ? pushV(L, glm::vec3(S->scene.world(*e)[3])) : 0; }
 LF(l_set_rot) { if (auto* e = E_(L, 1)) e->rot = V_(L, 2); return 0; }
+LF(l_get_rot) { auto* e = E_(L, 1); return e ? pushV(L, e->rot) : 0; }
 LF(l_set_scale) { if (auto* e = E_(L, 1)) e->scale = V_(L, 2); return 0; }
 LF(l_set_color) { if (auto* e = E_(L, 1)) e->color = V_(L, 2); return 0; }
 LF(l_set_vel) { if (auto* e = E_(L, 1)) e->vel = V_(L, 2); return 0; }
@@ -125,6 +355,7 @@ LF(l_set_body) {
     return 0;
 }
 LF(l_grounded) { auto* e = E_(L, 1); lua_pushboolean(L, e && e->grounded); return 1; }
+LF(l_surface_friction) { const int id = (int)luaL_checkinteger(L, 1); lua_pushnumber(L, S->phys.surfaceFriction(id)); return 1; }
 LF(l_attach) {
     auto* child = E_(L, 1);
     if (child) {
@@ -179,11 +410,12 @@ inline void Sim::start() {
     envs.clear(); started.clear(); inside.clear();
     S = this; L = luaL_newstate(); luaL_openlibs(L);
     static const luaL_Reg fns[] = {
-        {"spawn", l_spawn}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
+        {"spawn", l_spawn}, {"subtract", l_subtract}, {"set_shape", l_set_shape}, {"set_room", l_set_room}, {"spawn_light", l_spawn_light}, {"set_light", l_set_light}, {"spawn_point", l_spawn_point},
         {"load_scene", l_load_scene}, {"get_name", l_get_name}, {"destroy", l_destroy}, {"exists", l_exists},
-        {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot},
+        {"configure_player", l_configure_player}, {"player_movement", l_player_movement},
+        {"set_pos", l_set_pos}, {"get_pos", l_get_pos}, {"world_pos", l_world_pos}, {"set_rot", l_set_rot}, {"get_rot", l_get_rot},
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
-        {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"attach", l_attach},
+        {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"surface_friction", l_surface_friction}, {"attach", l_attach},
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
         {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast}, {nullptr, nullptr}};
     luaL_newlib(L, fns); lua_setglobal(L, "engine");
@@ -201,12 +433,17 @@ inline int Sim::join(int pid) {   // вызывает on_player_join(pid) из g
     int id = (int)lua_tointeger(L, -1); lua_pop(L, 1); return id;
 }
 
-inline glm::vec3 Sim::nextSpawn() {
+inline int Sim::nextSpawnId() {
     std::vector<int> ids;
     for (auto& [k, e] : scene.ents) if (e.type == "spawn") ids.push_back(k);
-    if (ids.empty()) return {0, 2, 0};
+    if (ids.empty()) return -1;
     std::sort(ids.begin(), ids.end());
-    return glm::vec3(scene.world(scene.ents[ids[spawnIdx++ % ids.size()]])[3]);
+    return ids[spawnIdx++ % ids.size()];
+}
+inline glm::vec3 Sim::nextSpawn() {
+    const int id = nextSpawnId();
+    const Entity* spawn = scene.get(id);
+    return spawn ? glm::vec3(scene.world(*spawn)[3]) : glm::vec3(0, 2, 0);
 }
 
 inline void Sim::setScript(int id, const std::string& path) {
@@ -319,18 +556,124 @@ inline void Sim::triggers() {
     }
 }
 
+inline bool Sim::saveCurrentScene() const {
+    if (!persistentStateEnabled) return true;
+    if (scenePath.empty()) return false;
+    if (!scene.saveRuntime(scenePath, runtimeStateScope)) {
+        std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\n", scenePath.c_str());
+        return false;
+    }
+    return true;
+}
+
 inline void Sim::switchScene(const std::string& path) {
-    Scene n; if (!n.load(path)) { std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str()); return; }
-    std::vector<int> pids; for (auto& [p, i] : inputs) pids.push_back(p);
-    scene = n; inside.clear(); spawnIdx = 0; rejoined.clear();
-    ensureRooms(scene);
-    phys.sync(true);
-    start();                                                  // перезапуск Lua под новую сцену
-    for (int p : pids) rejoined[p] = join(p);
-    sceneChanged = true;
+    if (path.empty() || path == scenePath || isSceneLoading()) return;
+    loadingScenePath = path;
+    sceneLoadError.clear();
+    stagedScene.reset();
+    stagedPlayerIds.clear();
+    roomBuildJob.reset();
+    sceneLoadProgress = 0.f;
+    sceneLoadPhase = SceneLoadPhase::Saving;
+}
+
+inline void Sim::processSceneTransition() {
+    switch (sceneLoadPhase) {
+        case SceneLoadPhase::Idle:
+        case SceneLoadPhase::Failed:
+            return;
+
+        case SceneLoadPhase::Complete:
+            sceneLoadPhase = SceneLoadPhase::Idle;
+            return;
+
+        case SceneLoadPhase::Saving:
+            if (persistentStateEnabled && !scenePath.empty() && !saveCurrentScene()) {
+                sceneLoadError = "Cannot save current scene: " + scenePath;
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
+                return;
+            }
+            sceneLoadProgress = 0.15f;
+            sceneLoadPhase = SceneLoadPhase::Reading;
+            return;
+
+        case SceneLoadPhase::Reading: {
+            stagedScene = std::make_unique<Scene>();
+            const bool loaded = persistentStateEnabled
+                ? stagedScene->loadRuntime(loadingScenePath, runtimeStateScope)
+                : stagedScene->load(loadingScenePath);
+            if (!loaded) {
+                sceneLoadError = "Cannot load scene: " + loadingScenePath;
+                stagedScene.reset();
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
+                return;
+            }
+            sceneLoadProgress = 0.35f;
+            sceneLoadPhase = SceneLoadPhase::Geometry;
+            return;
+        }
+
+        case SceneLoadPhase::Geometry: {
+            if (!stagedScene) {
+                sceneLoadError = "Staged scene is missing during geometry preparation";
+                sceneLoadPhase = SceneLoadPhase::Failed;
+                return;
+            }
+            if (roomBuildJob.stage == RoomBuildJob::Stage::Idle)
+                roomBuildJob.begin(*stagedScene);
+            const bool done = roomBuildJob.step(8, 64);
+            if (!done) {
+                sceneLoadProgress = 0.35f + 0.15f * roomBuildJob.progress();
+                return;
+            }
+            static const uint64_t emptyRoomSignature = 1469598103934665603ull;
+            const uint64_t signature = roomSignature(*stagedScene);
+            if (signature == emptyRoomSignature) {
+                stagedScene->rooms.reset();
+                stagedScene->roomSig = signature;
+            } else {
+                stagedScene->rooms = std::move(roomBuildJob.result);
+                stagedScene->roomSig = signature;
+            }
+            roomBuildJob.reset();
+            sceneLoadProgress = 0.5f;
+            sceneLoadPhase = SceneLoadPhase::Resources;
+            return;
+        }
+
+        case SceneLoadPhase::Resources:
+            return;
+
+        case SceneLoadPhase::Physics:
+            stagedPlayerIds.reserve(inputs.size());
+            for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
+            scene = std::move(*stagedScene);
+            stagedScene.reset();
+            scenePath = loadingScenePath;
+            inside.clear();
+            spawnIdx = 0;
+            rejoined.clear();
+            phys.sync(true);
+            sceneLoadProgress = 0.85f;
+            sceneLoadPhase = SceneLoadPhase::Activating;
+            return;
+
+        case SceneLoadPhase::Activating:
+            start();
+            for (int pid : stagedPlayerIds) rejoined[pid] = join(pid);
+            stagedPlayerIds.clear();
+            sceneChanged = true;
+            sceneLoadProgress = 1.f;
+            loadingScenePath.clear();
+            sceneLoadPhase = SceneLoadPhase::Complete;
+            return;
+    }
 }
 
 inline void Sim::update(float dt) {
+    if (isSceneLoading()) return;
     S = this;
     std::vector<int> ids; for (auto& [k, e] : scene.ents) if (!e.script.empty()) ids.push_back(k);
     for (int id : ids) {
