@@ -1169,6 +1169,7 @@ int main(int argc, char** argv) {
     Scene edit; NetHost nhost; NetClient ncl;
     int netMode = 0;                        // 0 = одиночная, 1 = хост (listen-server), 2 = клиент
     bool playing = false;                   // идёт игра (есть мир)
+    bool hostAfterInitialLoad = false;
     bool preview = false;                   // редактор: тест меню без мира
     bool connectedOnce = false;
     int myEnt = -1, sel = -1;
@@ -1212,20 +1213,20 @@ int main(int argc, char** argv) {
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
-    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); audio.stopAll(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); sim->audio = &audio; playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto stopGame = [&]() { hostAfterInitialLoad = false; if (playing && netMode != 2 && sim) sim->saveCurrentScene(); audio.stopAll(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); sim->audio = &audio; playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
+        if (path.empty()) { setStatus("No start scene is configured"); return false; }
         stopGame();
         // Play-in-editor is deliberately isolated: it must never read or write persistent world saves.
         sim->persistentStateEnabled = !editorMode;
-        Scene s;
-        const bool loaded = editorMode ? s.load(path) : s.loadRuntime(path);
-        if (!loaded) { setStatus("Cannot load scene: " + path); return false; }
-        curGameScene = path; sim->scene = s; sim->scenePath = path; sim->start(); myEnt = sim->join(0); playing = true; netMode = 0; menu.clear(); yaw = pitch = 0; return true;
+        curGameScene = path;
+        sim->beginInitialSceneLoad(path);
+        playing = true; netMode = 0; menu.clear(); yaw = pitch = 0;
+        return true;
     };
     auto startHost = [&](const std::string& path) {
         if (!startSingle(path)) return;
-        if (nhost.open(PORT)) { netMode = 1; setStatus("Hosting on port " + std::to_string(PORT) + " - friends can join with your IP"); }
-        else setStatus("Cannot open port " + std::to_string(PORT) + " (already in use?)");
+        hostAfterInitialLoad = true;
     };
     auto startJoin = [&](const std::string& ip) {
         stopGame();
@@ -1467,7 +1468,19 @@ int main(int argc, char** argv) {
             }
             const std::string& loadError = sim->getSceneLoadError();
             if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
+            if (sim->initialSceneLoad && sim->sceneLoadPhase == Sim::SceneLoadPhase::Failed) {
+                sim->initialSceneLoad = false;
+                sim->sceneLoadPhase = Sim::SceneLoadPhase::Idle;
+                sim->loadingScenePath.clear();
+                playing = false; netMode = 0; myEnt = -1; hostAfterInitialLoad = false;
+                if (screens.count(proj.mainMenu)) menu = proj.mainMenu;
+            }
             if (!sim->isSceneLoading()) runtimeResourcesReleased = false;
+            if (hostAfterInitialLoad && sim->sceneLoadPhase == Sim::SceneLoadPhase::Idle && playing) {
+                hostAfterInitialLoad = false;
+                if (nhost.open(PORT)) { netMode = 1; setStatus("Hosting on port " + std::to_string(PORT) + " - friends can join with your IP"); }
+                else setStatus("Cannot open port " + std::to_string(PORT) + " (already in use?)");
+            }
         }
         if (editorLoadPhase != EditorSceneLoadPhase::Idle) {
             if (!editorResourcesReleased) {
@@ -1913,9 +1926,12 @@ int main(int argc, char** argv) {
                 const ImVec2 barMin(center.x - barW * 0.5f, center.y + 24.f);
                 const ImVec2 barMax(barMin.x + barW, barMin.y + barH);
                 fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(5, 8, 13, 238));
-                const char* title = "LOADING SCENE";
+                const char* title = "LOADING LEVEL";
                 const ImVec2 titleSize = ImGui::CalcTextSize(title);
-                fg->AddText(ImVec2(center.x - titleSize.x * 0.5f, center.y - 48.f), IM_COL32(235, 240, 245, 255), title);
+                fg->AddText(ImVec2(center.x - titleSize.x * 0.5f, center.y - 58.f), IM_COL32(235, 240, 245, 255), title);
+                const std::string levelName = fs::path(sim->loadingScenePath).filename().string();
+                const ImVec2 levelSize = ImGui::CalcTextSize(levelName.c_str());
+                fg->AddText(ImVec2(center.x - levelSize.x * 0.5f, center.y - 34.f), IM_COL32(225, 155, 48, 255), levelName.c_str());
                 const std::string stage = sim->getSceneLoadStage();
                 const ImVec2 stageSize = ImGui::CalcTextSize(stage.c_str());
                 fg->AddText(ImVec2(center.x - stageSize.x * 0.5f, center.y - 12.f), IM_COL32(170, 185, 200, 255), stage.c_str());
