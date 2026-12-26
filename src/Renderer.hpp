@@ -1053,6 +1053,27 @@ void main(){
         if (!planarCapture) resources.collectUnused();
     }
 
+    // Release GPU caches owned by the active scene while keeping renderer programs and shadow targets.
+    // The next scene will lazily rebuild the resources it actually needs.
+    void releaseSceneResources() {
+        resources.clear();
+        for (auto& entry : environmentCubemaps)
+            if (entry.second) glDeleteTextures(1, &entry.second);
+        environmentCubemaps.clear();
+        for (auto& entry : planarTargets) {
+            if (entry.second.color) glDeleteTextures(1, &entry.second.color);
+            if (entry.second.depth) glDeleteTextures(1, &entry.second.depth);
+            if (entry.second.fbo) glDeleteFramebuffers(1, &entry.second.fbo);
+        }
+        planarTargets.clear();
+        for (auto& [key, entry] : roomGL) {
+            if (entry.mesh.vbo) glDeleteBuffers(1, &entry.mesh.vbo);
+            if (entry.mesh.vao) glDeleteVertexArrays(1, &entry.mesh.vao);
+        }
+        roomGL.clear();
+        planarFrame = 0;
+    }
+
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
