@@ -361,6 +361,19 @@ void AudioSystem::setSpatialReverb(uint64_t voiceId, float amount, float decay) 
     ma_delay_node_set_decay(&voice.acousticDelay, decay);
 }
 
+void AudioSystem::setSpatialReverbForAll(float amount, float decay) {
+    if (!isReady() || !std::isfinite(amount) || !std::isfinite(decay)) return;
+    amount = std::clamp(amount, 0.f, 1.f);
+    decay = std::clamp(decay, 0.f, 0.95f);
+    for (auto& item : impl->voices) {
+        auto& voice = *item.second;
+        if (!voice.spatial || !voice.acousticDelayReady) continue;
+        ma_delay_node_set_wet(&voice.acousticDelay, amount);
+        ma_delay_node_set_dry(&voice.acousticDelay, 1.f - amount * 0.55f);
+        ma_delay_node_set_decay(&voice.acousticDelay, decay);
+    }
+}
+
 void AudioSystem::setListener(float x, float y, float z,
                               float forwardX, float forwardY, float forwardZ,
                               float upX, float upY, float upZ) {
