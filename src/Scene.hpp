@@ -71,6 +71,9 @@ struct Entity {
     float triggerAudioVolume = 1.f, triggerAudioDelay = 0.f, triggerAudioFadeOut = 0.5f;
     bool triggerAudioLooping = false, triggerAudioSpatial = false;
     bool triggerAudioStopOnExit = false, triggerAudioOnce = false;
+    // Listener-centered acoustic volume affecting spatial voices only.
+    bool acousticZoneEnabled = false;
+    float acousticReverb = 0.35f, acousticDecay = 0.28f, acousticBlendDistance = 1.5f;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
     bool cameraSpace = false; // Legacy: рендер в camera-space.
@@ -396,6 +399,8 @@ struct Scene {
               << " tadelay=" << e.triggerAudioDelay << " tafade=" << e.triggerAudioFadeOut
               << " taloop=" << (int)e.triggerAudioLooping << " taspatial=" << (int)e.triggerAudioSpatial
               << " tastop=" << (int)e.triggerAudioStopOnExit << " taonce=" << (int)e.triggerAudioOnce;
+              << " azone=" << (int)e.acousticZoneEnabled << " areverb=" << e.acousticReverb
+              << " adecay=" << e.acousticDecay << " abl=" << e.acousticBlendDistance;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
@@ -673,6 +678,10 @@ struct Scene {
                     else if (k == "taspatial") e.triggerAudioSpatial = v == "1";
                     else if (k == "tastop") e.triggerAudioStopOnExit = v == "1";
                     else if (k == "taonce") e.triggerAudioOnce = v == "1";
+                    else if (k == "azone") e.acousticZoneEnabled = v == "1";
+                    else if (k == "areverb") e.acousticReverb = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "adecay") e.acousticDecay = std::clamp(std::stof(v), 0.f, 0.95f);
+                    else if (k == "abl") e.acousticBlendDistance = std::clamp(std::stof(v), 0.f, 100.f);
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
