@@ -5,7 +5,7 @@
 
 namespace ui {
 
-using UIID = uint64_t;
+using UIID = std::uint64_t;
 constexpr UIID InvalidUIID = 0;
 
 struct UIVec2 {
@@ -43,7 +43,7 @@ struct UITransform {
     float rotation = 0.f;
 };
 
-enum class UILayoutMode : uint8_t {
+enum class UILayoutMode : std::uint8_t {
     Absolute,
     Anchors,
     Horizontal,
@@ -52,7 +52,7 @@ enum class UILayoutMode : uint8_t {
     Auto
 };
 
-enum class UIDisplaySpace : uint8_t {
+enum class UIDisplaySpace : std::uint8_t {
     ScreenOverlay,
     ScreenCamera,
     World
@@ -62,7 +62,7 @@ struct UILayoutData {
     UILayoutMode mode = UILayoutMode::Absolute;
     UIVec2 spacing{};
     UIMargins padding{};
-    uint32_t columns = 1;
+    std::uint32_t columns = 1;
 };
 
 struct UIAppearance {
