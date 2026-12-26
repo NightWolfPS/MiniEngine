@@ -286,6 +286,13 @@ LF(l_configure_player) {
     player->mass = std::clamp(preset.playerMass, 1.f, 5.f);
     player->playerSpeed = std::clamp(preset.playerSpeed, 0.f, 10000.f);
     player->playerJump = std::clamp(preset.playerJump, 0.f, 10000.f);
+    player->playerFootsteps = preset.playerFootsteps;
+    player->playerRunning = preset.playerRunning;
+    player->playerJumpAudio = preset.playerJumpAudio;
+    player->playerLanding = preset.playerLanding;
+    player->playerHurt = preset.playerHurt;
+    player->playerDeath = preset.playerDeath;
+    player->playerRespawn = preset.playerRespawn;
     player->owner = owner;
     player->script = preset.playerScript;
 
@@ -529,6 +536,29 @@ LF(l_engine_stop_audio_source) {
     S->stopAudioSource((int)luaL_checkinteger(L, 1));
     return 0;
 }
+LF(l_player_audio_event) {
+    Entity* player = E_(L, 1);
+    const char* eventName = luaL_checkstring(L, 2);
+    if (!player || !S->audio || !S->audio->isReady()) return 0;
+
+    const PlayerAudioCue* cue = nullptr;
+    if (std::strcmp(eventName, "footsteps") == 0) cue = &player->playerFootsteps;
+    else if (std::strcmp(eventName, "running") == 0) cue = &player->playerRunning;
+    else if (std::strcmp(eventName, "jump") == 0) cue = &player->playerJumpAudio;
+    else if (std::strcmp(eventName, "landing") == 0) cue = &player->playerLanding;
+    else if (std::strcmp(eventName, "hurt") == 0) cue = &player->playerHurt;
+    else if (std::strcmp(eventName, "death") == 0) cue = &player->playerDeath;
+    else if (std::strcmp(eventName, "respawn") == 0) cue = &player->playerRespawn;
+    else return luaL_error(L, "unknown player audio event '%s'", eventName);
+
+    if (cue->path.empty()) return 0;
+    const glm::vec3 position(S->scene.world(*player)[3]);
+    const uint64_t voice = S->audio->play3D(
+        cue->path, AudioBus::Effects, position.x, position.y, position.z,
+        std::clamp(cue->volume, 0.f, 1.f), false, 1.f, 24.f, 1.f);
+    lua_pushinteger(L, static_cast<lua_Integer>(voice));
+    return 1;
+}
 
 inline void Sim::clearAudioSources() {
     if (audio) for (const auto& [id, voice] : audioSourceVoices) {
@@ -603,7 +633,8 @@ inline void Sim::start() {
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
         {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast},
         {"set_audio_source", l_engine_set_audio_source}, {"play_audio_source", l_engine_play_audio_source},
-        {"stop_audio_source", l_engine_stop_audio_source}, {nullptr, nullptr}};
+        {"stop_audio_source", l_engine_stop_audio_source},
+        {"player_audio_event", l_player_audio_event}, {nullptr, nullptr}};
     luaL_newlib(L, fns); lua_setglobal(L, "engine");
     static const luaL_Reg audioFns[] = {
         {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
