@@ -1,5 +1,6 @@
 #pragma once
 #include "Vfs.hpp"
+#include <algorithm>
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
