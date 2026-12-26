@@ -330,7 +330,7 @@ struct Renderer {
             glDrawBuffer(GL_NONE);
             glReadBuffer(GL_NONE);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                std::fprintf(stderr, "[gl] shadow framebuffer incomplete\\n");
+                std::fprintf(stderr, "[gl] shadow framebuffer incomplete\n");
             sunRes = res;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
