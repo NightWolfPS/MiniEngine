@@ -38,8 +38,10 @@ struct AudioSystem::Impl {
         std::vector<unsigned char> encoded;
         ma_decoder decoder{};
         ma_sound sound{};
+        ma_delay_node acousticDelay{};
         bool decoderReady = false;
         bool soundReady = false;
+        bool acousticDelayReady = false;
         bool spatial = false;
         float currentVolume = 1.f;
         float fadeStartVolume = 1.f;
@@ -51,6 +53,7 @@ struct AudioSystem::Impl {
 
         ~Voice() {
             if (soundReady) ma_sound_uninit(&sound);
+            if (acousticDelayReady) ma_delay_node_uninit(&acousticDelay, nullptr);
             if (decoderReady) ma_decoder_uninit(&decoder);
         }
     };
@@ -277,15 +280,45 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     voice->decoderReady = true;
 
     const size_t index = busIndex(bus);
+    // Spatial voices have an individual reflection node; ordinary voices bypass it.
     result = ma_sound_init_from_data_source(
-        &impl->engine, &voice->decoder, 0, &impl->buses[index], &voice->sound);
+        &impl->engine, &voice->decoder, 0, nullptr, &voice->sound);
     if (result != MA_SUCCESS) {
-        std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\n",
+        std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\\n",
                      assetPath.c_str(), (int)result);
         return 0;
     }
     voice->soundReady = true;
     voice->spatial = true;
+
+    const ma_uint32 sampleRate = ma_engine_get_sample_rate(&impl->engine);
+    ma_delay_node_config delayConfig = ma_delay_node_config_init(
+        2, sampleRate, (ma_uint32)(sampleRate * 0.047f), 0.28f);
+    result = ma_delay_node_init(ma_engine_get_node_graph(&impl->engine),
+                                &delayConfig, nullptr, &voice->acousticDelay);
+    if (result == MA_SUCCESS) {
+        voice->acousticDelayReady = true;
+        ma_delay_node_set_wet(&voice->acousticDelay, 0.f);
+        ma_delay_node_set_dry(&voice->acousticDelay, 1.f);
+        result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
+            reinterpret_cast<ma_node*>(&voice->acousticDelay), 0);
+        if (result == MA_SUCCESS)
+            result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->acousticDelay), 0,
+                reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
+        if (result != MA_SUCCESS) {
+            std::fprintf(stderr, "[audio] Cannot connect spatial reflection node (%d); using dry route.\\n",
+                         (int)result);
+            ma_delay_node_uninit(&voice->acousticDelay, nullptr);
+            voice->acousticDelayReady = false;
+            ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
+                reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
+        }
+    } else {
+        std::fprintf(stderr, "[audio] Cannot initialize spatial reflection node (%d); using dry route.\\n",
+                     (int)result);
+        ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
+            reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
+    }
     ma_sound_set_volume(&voice->sound, clampVolume(volume));
     ma_sound_set_looping(&voice->sound, looping ? MA_TRUE : MA_FALSE);
     ma_sound_set_position(&voice->sound, x, y, z);
@@ -312,6 +345,20 @@ void AudioSystem::setPosition(uint64_t voiceId, float x, float y, float z) {
     auto it = impl->voices.find(voiceId);
     if (it == impl->voices.end() || !it->second->spatial || !it->second->soundReady) return;
     ma_sound_set_position(&it->second->sound, x, y, z);
+}
+
+void AudioSystem::setSpatialReverb(uint64_t voiceId, float amount, float decay) {
+    if (!isReady() || !std::isfinite(amount) || !std::isfinite(decay)) return;
+    auto it = impl->voices.find(voiceId);
+    if (it == impl->voices.end()) return;
+    auto& voice = *it->second;
+    if (!voice.spatial || !voice.acousticDelayReady) return;
+
+    amount = std::clamp(amount, 0.f, 1.f);
+    decay = std::clamp(decay, 0.f, 0.95f);
+    ma_delay_node_set_wet(&voice.acousticDelay, amount);
+    ma_delay_node_set_dry(&voice.acousticDelay, 1.f - amount * 0.55f);
+    ma_delay_node_set_decay(&voice.acousticDelay, decay);
 }
 
 void AudioSystem::setListener(float x, float y, float z,
