@@ -27,6 +27,7 @@ struct Sim {
     std::vector<uint64_t> sceneAudioVoices;               // music and non-spatial ambience for the active scene
     std::string currentMusicState;
     uint64_t currentMusicVoice = 0;
+    uint64_t legacyMusicVoice = 0;
     size_t currentMusicTrack = 0;
     std::unordered_map<uint64_t, uint64_t> triggerAudioVoices;
     std::unordered_set<int> triggerAudioFired;
@@ -591,25 +592,27 @@ inline void Sim::startSceneAudio() {
     sceneAudioVoices.clear();
     currentMusicState.clear();
     currentMusicVoice = 0;
+    legacyMusicVoice = 0;
     currentMusicTrack = 0;
     if (!audio || !audio->isReady()) return;
 
     auto start = [&](const std::string& path, AudioBus bus, float volume,
-                     bool looping, float fadeIn) {
-        if (path.empty()) return;
+                     bool looping, float fadeIn) -> uint64_t {
+        if (path.empty()) return 0;
         volume = std::clamp(std::isfinite(volume) ? volume : 1.f, 0.f, 1.f);
         fadeIn = std::clamp(std::isfinite(fadeIn) ? fadeIn : 0.f, 0.f, 30.f);
         const uint64_t id = audio->play(path, bus, fadeIn > 0.f ? 0.f : volume, looping);
-        if (!id) return;
+        if (!id) return 0;
         sceneAudioVoices.push_back(id);
         if (fadeIn > 0.f) audio->fade(id, volume, fadeIn, false);
+        return id;
     };
 
     if (!scene.defaultMusicState.empty() && setMusicState(scene.defaultMusicState)) {
         // The selected state owns the music channel for this scene.
     } else {
-        start(scene.musicPath, AudioBus::Music, scene.musicVolume,
-              scene.musicLooping, scene.musicFadeIn);
+        legacyMusicVoice = start(scene.musicPath, AudioBus::Music, scene.musicVolume,
+                                 scene.musicLooping, scene.musicFadeIn);
     }
     start(scene.ambiencePath, AudioBus::Environment, scene.ambienceVolume,
           scene.ambienceLooping, scene.ambienceFadeIn);
@@ -625,9 +628,15 @@ inline bool Sim::setMusicState(const std::string& name) {
     if (it == scene.musicStates.end() || it->tracks.empty()) return false;
     if (currentMusicState == name && currentMusicVoice && audio && audio->isPlaying(currentMusicVoice))
         return true;
+    const bool hasTrack = std::any_of(it->tracks.begin(), it->tracks.end(),
+        [](const SceneMusicTrack& track) { return !track.path.empty(); });
+    if (!hasTrack) return false;
     const float fade = std::clamp(std::isfinite(it->fadeSeconds) ? it->fadeSeconds : 0.f, 0.f, 30.f);
-    if (audio && audio->isReady() && currentMusicVoice)
-        audio->fade(currentMusicVoice, 0.f, fade, true);
+    if (audio && audio->isReady()) {
+        if (currentMusicVoice) audio->fade(currentMusicVoice, 0.f, fade, true);
+        if (legacyMusicVoice) audio->fade(legacyMusicVoice, 0.f, fade, true);
+    }
+    legacyMusicVoice = 0;
     currentMusicState = name;
     currentMusicTrack = 0;
     playMusicTrack(0);
@@ -639,16 +648,21 @@ inline void Sim::playMusicTrack(size_t index) {
     auto state = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
         [&](const SceneMusicState& item) { return item.name == currentMusicState; });
     if (state == scene.musicStates.end() || state->tracks.empty()) return;
-    currentMusicTrack = index % state->tracks.size();
-    const auto& track = state->tracks[currentMusicTrack];
-    if (!audio || !audio->isReady() || track.path.empty()) return;
-    const float volume = std::clamp(std::isfinite(track.volume) ? track.volume : 1.f, 0.f, 1.f);
-    const float fade = std::clamp(std::isfinite(state->fadeSeconds) ? state->fadeSeconds : 0.f, 0.f, 30.f);
-    const uint64_t voice = audio->play(track.path, AudioBus::Music, fade > 0.f ? 0.f : volume, track.looping);
-    if (!voice) return;
-    currentMusicVoice = voice;
-    sceneAudioVoices.push_back(voice);
-    if (fade > 0.f) audio->fade(voice, volume, fade, false);
+    if (!audio || !audio->isReady()) return;
+    const size_t count = state->tracks.size();
+    for (size_t attempt = 0; attempt < count; ++attempt) {
+        currentMusicTrack = (index + attempt) % count;
+        const auto& track = state->tracks[currentMusicTrack];
+        if (track.path.empty()) continue;
+        const float volume = std::clamp(std::isfinite(track.volume) ? track.volume : 1.f, 0.f, 1.f);
+        const float fade = std::clamp(std::isfinite(state->fadeSeconds) ? state->fadeSeconds : 0.f, 0.f, 30.f);
+        const uint64_t voice = audio->play(track.path, AudioBus::Music, fade > 0.f ? 0.f : volume, track.looping);
+        if (!voice) continue;
+        currentMusicVoice = voice;
+        sceneAudioVoices.push_back(voice);
+        if (fade > 0.f) audio->fade(voice, volume, fade, false);
+        return;
+    }
 }
 
 inline void Sim::updateMusicPlaylist() {
@@ -715,6 +729,7 @@ inline void Sim::fadeOutSceneAudio(float durationSeconds) {
         triggerAudioVoices.clear();
         pendingAudioTriggers.clear();
         currentMusicVoice = 0;
+        legacyMusicVoice = 0;
         currentMusicState.clear();
         return;
     }
@@ -727,6 +742,7 @@ inline void Sim::fadeOutSceneAudio(float durationSeconds) {
     triggerAudioVoices.clear();
     pendingAudioTriggers.clear();
     currentMusicVoice = 0;
+    legacyMusicVoice = 0;
     currentMusicState.clear();
 }
 
@@ -796,6 +812,7 @@ inline void Sim::start() {
     pendingAudioTriggers.clear();
     currentMusicState.clear();
     currentMusicVoice = 0;
+    legacyMusicVoice = 0;
     currentMusicTrack = 0;
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
