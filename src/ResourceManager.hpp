@@ -6,6 +6,11 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
 #include "Mesh.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -29,6 +34,141 @@ struct ResourceManager {
     uint64_t frame = 0;
     uint64_t unusedFrameLimit = 600; // 10 seconds at 60 FPS; avoids churn when switching scenes/UI panels.
 
+    struct DecodedTexture {
+        int width = 0, height = 0;
+        std::vector<unsigned char> pixels;
+        bool ready = false, valid = false;
+    };
+    struct DecodeJob {
+        std::string path;
+        uint64_t generation = 0;
+        std::shared_ptr<DecodedTexture> result;
+    };
+    std::mutex decodeMutex;
+    std::condition_variable decodeWake;
+    std::deque<DecodeJob> decodeQueue;
+    std::unordered_map<std::string, std::shared_ptr<DecodedTexture>> decodedTextures;
+    std::thread decodeThread;
+    bool decodeStopping = false;
+    uint64_t decodeGeneration = 1;
+
+    ResourceManager() : decodeThread([this]() { decodeWorker(); }) {}
+    ResourceManager(const ResourceManager&) = delete;
+    ResourceManager& operator=(const ResourceManager&) = delete;
+    ~ResourceManager() { stopDecodeWorker(); }
+
+    void stopDecodeWorker() {
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex);
+            decodeStopping = true;
+            decodeQueue.clear();
+        }
+        decodeWake.notify_all();
+        if (decodeThread.joinable()) decodeThread.join();
+    }
+
+    void decodeWorker() {
+        for (;;) {
+            DecodeJob job;
+            {
+                std::unique_lock<std::mutex> lock(decodeMutex);
+                decodeWake.wait(lock, [&]() { return decodeStopping || !decodeQueue.empty(); });
+                if (decodeStopping) return;
+                job = std::move(decodeQueue.front());
+                decodeQueue.pop_front();
+            }
+
+            std::string bytes;
+            DecodedTexture decoded;
+            if (vfs::read(job.path, bytes) && !bytes.empty() && bytes.size() <= (size_t)0x7fffffff) {
+                int channels = 0;
+                unsigned char* data = stbi_load_from_memory(
+                    (const stbi_uc*)bytes.data(), (int)bytes.size(),
+                    &decoded.width, &decoded.height, &channels, 4);
+                if (data && decoded.width > 0 && decoded.height > 0) {
+                    const size_t byteCount = (size_t)decoded.width * (size_t)decoded.height * 4;
+                    decoded.pixels.assign(data, data + byteCount);
+                    decoded.valid = true;
+                }
+                if (data) stbi_image_free(data);
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(decodeMutex);
+                auto it = decodedTextures.find(job.path);
+                if (job.generation == decodeGeneration && it != decodedTextures.end() && it->second == job.result) {
+                    job.result->width = decoded.width;
+                    job.result->height = decoded.height;
+                    job.result->pixels = std::move(decoded.pixels);
+                    job.result->valid = decoded.valid;
+                    job.result->ready = true;
+                }
+            }
+        }
+    }
+
+    void requestTextureDecode(const std::string& path0) {
+        const std::string key = vfs::norm(path0);
+        if (key.empty() || textures.find(key) != textures.end()) return;
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex);
+            if (decodeStopping || decodedTextures.find(key) != decodedTextures.end()) return;
+            auto result = std::make_shared<DecodedTexture>();
+            decodedTextures.emplace(key, result);
+            decodeQueue.push_back({key, decodeGeneration, std::move(result)});
+        }
+        decodeWake.notify_one();
+    }
+
+    void discardDecodedTextures() {
+        std::lock_guard<std::mutex> lock(decodeMutex);
+        ++decodeGeneration;
+        decodeQueue.clear();
+        decodedTextures.clear();
+    }
+
+    GLuint createTexture(const std::string& key, int w, int h, const unsigned char* pixels) {
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        textures.emplace(key, Texture{id, frame});
+        return id;
+    }
+
+    bool uploadDecodedTexture(const std::string& path0) {
+        const std::string key = vfs::norm(path0);
+        if (textures.find(key) != textures.end()) return true;
+        std::shared_ptr<DecodedTexture> decoded;
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex);
+            auto it = decodedTextures.find(key);
+            if (it == decodedTextures.end() || !it->second->ready) return false;
+            decoded = std::move(it->second);
+            decodedTextures.erase(it);
+        }
+
+        if (decoded->valid) {
+            createTexture(key, decoded->width, decoded->height, decoded->pixels.data());
+        } else {
+            std::fprintf(stderr, "[tex] cannot load %s\\n", key.c_str());
+            std::vector<unsigned char> checker(8 * 8 * 4);
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+                const bool magenta = ((x / 4) + (y / 4)) % 2 != 0;
+                unsigned char* p = &checker[(y * 8 + x) * 4];
+                p[0] = magenta ? 255 : 30; p[1] = magenta ? 0 : 30;
+                p[2] = magenta ? 255 : 30; p[3] = 255;
+            }
+            createTexture(key, 8, 8, checker.data());
+        }
+        return true;
+    }
+
     void beginFrame() { ++frame; }
 
     GLuint texture(const std::string& path) {
@@ -39,41 +179,26 @@ struct ResourceManager {
             return it->second.id;
         }
 
-        int w = 0, h = 0, n = 0;
+        int w = 0, h = 0, channels = 0;
         unsigned char* data = nullptr;
         std::string bytes;
         if (vfs::read(key, bytes) && !bytes.empty() && bytes.size() <= (size_t)0x7fffffff)
-            data = stbi_load_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &w, &h, &n, 4);
-
-        std::vector<unsigned char> checker;
-        if (!data) {
-            std::fprintf(stderr, "[tex] cannot load %s\n", key.c_str());
-            w = h = 8;
-            checker.resize(8 * 8 * 4);
-            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
-                const bool magenta = ((x / 4) + (y / 4)) % 2 != 0;
-                unsigned char* p = &checker[(y * 8 + x) * 4];
-                p[0] = magenta ? 255 : 30;
-                p[1] = magenta ? 0 : 30;
-                p[2] = magenta ? 255 : 30;
-                p[3] = 255;
-            }
+            data = stbi_load_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &w, &h, &channels, 4);
+        if (data) {
+            GLuint id = createTexture(key, w, h, data);
+            stbi_image_free(data);
+            return id;
         }
 
-        GLuint id = 0;
-        glGenTextures(1, &id);
-        glBindTexture(GL_TEXTURE_2D, id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                     data ? (const void*)data : (const void*)checker.data());
-        if (data) stbi_image_free(data);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glGenerateMipmap(GL_TEXTURE_2D);
-
-        textures.emplace(key, Texture{id, frame});
-        return id;
+        std::fprintf(stderr, "[tex] cannot load %s\\n", key.c_str());
+        std::vector<unsigned char> checker(8 * 8 * 4);
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+            const bool magenta = ((x / 4) + (y / 4)) % 2 != 0;
+            unsigned char* p = &checker[(y * 8 + x) * 4];
+            p[0] = magenta ? 255 : 30; p[1] = magenta ? 0 : 30;
+            p[2] = magenta ? 255 : 30; p[3] = 255;
+        }
+        return createTexture(key, 8, 8, checker.data());
     }
 
     GLMesh& mesh(const MeshData& data) {
@@ -126,6 +251,7 @@ struct ResourceManager {
     }
 
     void clear() {
+        discardDecodedTextures();
         for (auto& [key, texture] : textures)
             if (texture.id) glDeleteTextures(1, &texture.id);
         for (auto& [key, gpu] : meshes) {
