@@ -28,6 +28,8 @@ struct Renderer {
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
     struct RoomGpuEntry { GLMesh mesh; uint64_t geometryHash = 0, lastSeen = 0; };
+    struct RoomGpuUpload { GLMesh mesh; uint64_t geometryHash = 0, lastSeen = 0; size_t nextFloat = 0; };
+    std::unordered_map<uint64_t, RoomGpuUpload> roomUploads;
     ResourceManager resources;
     std::unordered_map<uint64_t, RoomGpuEntry> roomGL; // стабильный ключ корзины -> переиспользуемый GPU-буфер
     std::unordered_map<GLuint, std::unordered_map<std::string, GLint>> uniformCache; // program -> uniform name -> location
@@ -52,6 +54,12 @@ struct Renderer {
     GLMesh& gl(const MeshData& md) { return resources.mesh(md); }
     GLMesh& roomMesh(const RoomData& rd, size_t i) {
         const RoomBucket& b = rd.buckets[i];
+        auto pending = roomUploads.find(b.cacheKey);
+        if (pending != roomUploads.end()) {
+            if (pending->second.mesh.vbo) glDeleteBuffers(1, &pending->second.mesh.vbo);
+            if (pending->second.mesh.vao) glDeleteVertexArrays(1, &pending->second.mesh.vao);
+            roomUploads.erase(pending);
+        }
         auto it = roomGL.find(b.cacheKey);
         if (it != roomGL.end()) {
             if (it->second.geometryHash == b.geometryHash) {
@@ -72,6 +80,67 @@ struct Renderer {
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
         auto inserted = roomGL.emplace(b.cacheKey, RoomGpuEntry{g, b.geometryHash, rd.version});
         return inserted.first->second.mesh;
+    }
+
+    // Upload one room bucket over multiple frames. The buffer is published to roomGL
+    // only after every vertex has reached the GPU, so rendering never sees partial data.
+    bool prepareRoomMeshStep(const RoomData& rd, size_t i, size_t maxFloats = 262144) {
+        if (i >= rd.buckets.size()) return true;
+        const RoomBucket& b = rd.buckets[i];
+        auto ready = roomGL.find(b.cacheKey);
+        if (ready != roomGL.end()) {
+            if (ready->second.geometryHash == b.geometryHash) {
+                ready->second.lastSeen = rd.version;
+                return true;
+            }
+            if (ready->second.mesh.vbo) glDeleteBuffers(1, &ready->second.mesh.vbo);
+            if (ready->second.mesh.vao) glDeleteVertexArrays(1, &ready->second.mesh.vao);
+            roomGL.erase(ready);
+        }
+
+        auto it = roomUploads.find(b.cacheKey);
+        if (it == roomUploads.end() || it->second.geometryHash != b.geometryHash) {
+            if (it != roomUploads.end()) {
+                if (it->second.mesh.vbo) glDeleteBuffers(1, &it->second.mesh.vbo);
+                if (it->second.mesh.vao) glDeleteVertexArrays(1, &it->second.mesh.vao);
+                roomUploads.erase(it);
+            }
+            RoomGpuUpload upload;
+            upload.geometryHash = b.geometryHash;
+            upload.lastSeen = rd.version;
+            upload.mesh.verts = (int)b.v.size() / 8;
+            glGenVertexArrays(1, &upload.mesh.vao);
+            glGenBuffers(1, &upload.mesh.vbo);
+            glBindVertexArray(upload.mesh.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, upload.mesh.vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(b.v.size() * sizeof(float)), nullptr, GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0); glEnableVertexAttribArray(0);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void*)12); glEnableVertexAttribArray(1);
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
+            it = roomUploads.emplace(b.cacheKey, std::move(upload)).first;
+        }
+
+        RoomGpuUpload& upload = it->second;
+        upload.lastSeen = rd.version;
+        const size_t totalFloats = b.v.size();
+        const size_t remaining = totalFloats - upload.nextFloat;
+        const size_t chunkFloats = std::min(remaining, std::max<size_t>(8, maxFloats / 8 * 8));
+        if (chunkFloats) {
+            glBindBuffer(GL_ARRAY_BUFFER, upload.mesh.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER,
+                (GLintptr)(upload.nextFloat * sizeof(float)),
+                (GLsizeiptr)(chunkFloats * sizeof(float)),
+                b.v.data() + upload.nextFloat);
+            upload.nextFloat += chunkFloats;
+        }
+        if (upload.nextFloat < totalFloats) return false;
+
+        auto inserted = roomGL.emplace(b.cacheKey,
+            RoomGpuEntry{upload.mesh, upload.geometryHash, rd.version});
+        upload.mesh.vao = 0;
+        upload.mesh.vbo = 0;
+        roomUploads.erase(it);
+        return inserted.first != roomGL.end();
     }
     void reload(const std::string& path) {
         const std::string key = vfs::norm(path);
@@ -337,7 +406,10 @@ struct Renderer {
                     }
                     break;
                 case ScenePrepareTask::Type::RoomMesh:
-                    if (task.rooms) roomMesh(*task.rooms, task.index);
+                    if (task.rooms && !prepareRoomMeshStep(*task.rooms, task.index)) {
+                        ++processed;
+                        continue;
+                    }
                     break;
                 case ScenePrepareTask::Type::ShadowMaps:
                     if (s.shadows) ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
@@ -1281,6 +1353,11 @@ void main(){
             if (entry.second.fbo) glDeleteFramebuffers(1, &entry.second.fbo);
         }
         planarTargets.clear();
+        for (auto& [key, upload] : roomUploads) {
+            if (upload.mesh.vbo) glDeleteBuffers(1, &upload.mesh.vbo);
+            if (upload.mesh.vao) glDeleteVertexArrays(1, &upload.mesh.vao);
+        }
+        roomUploads.clear();
         for (auto& [key, entry] : roomGL) {
             if (entry.mesh.vbo) glDeleteBuffers(1, &entry.mesh.vbo);
             if (entry.mesh.vao) glDeleteVertexArrays(1, &entry.mesh.vao);
