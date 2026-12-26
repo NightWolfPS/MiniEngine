@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
+#include <chrono>
 #include <unordered_map>
 #include <vector>
 
@@ -40,6 +41,12 @@ struct AudioSystem::Impl {
         bool decoderReady = false;
         bool soundReady = false;
         bool spatial = false;
+        float fadeStartVolume = 1.f;
+        float fadeTargetVolume = 1.f;
+        std::chrono::steady_clock::time_point fadeStarted{};
+        float fadeDuration = 0.f;
+        bool fading = false;
+        bool stopAfterFade = false;
 
         ~Voice() {
             if (soundReady) ma_sound_uninit(&sound);
@@ -330,6 +337,33 @@ void AudioSystem::stop(uint64_t voiceId) {
     impl->voices.erase(it);
 }
 
+void AudioSystem::fade(uint64_t voiceId, float targetVolume, float durationSeconds, bool stopAtEnd) {
+    if (!impl || !impl->ready) return;
+    auto it = impl->voices.find(voiceId);
+    if (it == impl->voices.end() || !it->second->soundReady) return;
+
+    auto& voice = *it->second;
+    targetVolume = clampVolume(targetVolume);
+    durationSeconds = std::isfinite(durationSeconds) ? std::max(0.f, durationSeconds) : 0.f;
+    const float currentVolume = ma_sound_get_volume(&voice.sound);
+    if (durationSeconds <= 0.f) {
+        ma_sound_set_volume(&voice.sound, targetVolume);
+        voice.fading = false;
+        if (stopAtEnd && targetVolume <= 0.f) {
+            ma_sound_stop(&voice.sound);
+            impl->voices.erase(it);
+        }
+        return;
+    }
+
+    voice.fadeStartVolume = currentVolume;
+    voice.fadeTargetVolume = targetVolume;
+    voice.fadeStarted = std::chrono::steady_clock::now();
+    voice.fadeDuration = durationSeconds;
+    voice.fading = true;
+    voice.stopAfterFade = stopAtEnd && targetVolume <= 0.f;
+}
+
 void AudioSystem::stopAll() {
     if (impl) impl->clearVoices();
 }
@@ -369,11 +403,29 @@ float AudioSystem::equalizerHigh() const { return impl->eqDb[2]; }
 
 void AudioSystem::update() {
     if (!isReady()) return;
+    const auto now = std::chrono::steady_clock::now();
     for (auto it = impl->voices.begin(); it != impl->voices.end();) {
-        const auto& voice = it->second;
-        if (!voice->soundReady || !ma_sound_is_playing(&voice->sound))
+        auto& voice = *it->second;
+        if (!voice.soundReady || !ma_sound_is_playing(&voice.sound)) {
             it = impl->voices.erase(it);
-        else
-            ++it;
+            continue;
+        }
+        if (voice.fading) {
+            const float elapsed = std::chrono::duration<float>(now - voice.fadeStarted).count();
+            const float t = voice.fadeDuration > 0.f
+                ? std::clamp(elapsed / voice.fadeDuration, 0.f, 1.f) : 1.f;
+            const float volume = voice.fadeStartVolume +
+                (voice.fadeTargetVolume - voice.fadeStartVolume) * t;
+            ma_sound_set_volume(&voice.sound, volume);
+            if (t >= 1.f) {
+                voice.fading = false;
+                if (voice.stopAfterFade) {
+                    ma_sound_stop(&voice.sound);
+                    it = impl->voices.erase(it);
+                    continue;
+                }
+            }
+        }
+        ++it;
     }
 }
