@@ -125,6 +125,8 @@ struct Scene {
     int next = 1;
     std::string gameScript = "scripts/game.lua", nextScene;   // nextScene: куда ведёт "конец уровня" без явной цели
     glm::vec3 ambient{0.3f}; float sun = 0.8f;
+    bool skyboxEnabled = false;
+    std::string skyboxHdri;
     float sunYaw = 53.f, sunPitch = 63.f;           // направление солнца: азимут и высота над горизонтом (градусы)
     bool lightIsolation = true; float roomAmbient = 0.25f;   // комнаты герметичны для света; фоновый свет внутри комнат = ambient * roomAmbient
     std::shared_ptr<RoomData> rooms; uint64_t roomSig = 0;     // кэш геометрии комнат (пересобирается при изменении, см. ensureRooms)
@@ -294,7 +296,7 @@ struct Scene {
     std::string serialize() const {
         std::ostringstream f;
         f << std::setprecision(9);
-        f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\n";
+        f << "scene 2\ngame " << tok(gameScript) << "\nnext " << tok(nextScene) << "\nambient " << s3(ambient) << "\nsun " << sun << "\nsundir " << sunYaw << " " << sunPitch << "\nshadows " << (int)shadows << " " << shadowRes << " " << shadowDist << "\nroomlight " << (int)lightIsolation << " " << roomAmbient << "\nskybox " << (int)skyboxEnabled << " " << enc(skyboxHdri) << "\n";
         std::vector<int> ids; ids.reserve(ents.size());
         for (const auto& item : ents) ids.push_back(item.first);
         std::sort(ids.begin(), ids.end());
@@ -470,6 +472,7 @@ struct Scene {
             else if (t == "next") { s >> nextScene; nextScene = untok(nextScene); }
             else if (t == "ambient") { std::string v; s >> v; ambient = v3(v); }
             else if (t == "sun") s >> sun;
+            else if (t == "skybox") { int enabled = 0; std::string hdri; s >> enabled >> hdri; skyboxEnabled = enabled != 0; skyboxHdri = dec(hdri); }
             else if (t == "sundir") s >> sunYaw >> sunPitch;
             else if (t == "roomlight") { int on = 1; s >> on >> roomAmbient; lightIsolation = on != 0; }
             else if (t == "shadows") { int on = 1; s >> on >> shadowRes >> shadowDist; shadows = on != 0; }
