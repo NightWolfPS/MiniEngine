@@ -1252,6 +1252,10 @@ void main(){
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
+        for (auto& [key, build] : environmentBuilds)
+            if (build.cube) glDeleteTextures(1, &build.cube);
+        environmentBuilds.clear();
+        environmentFailures.clear();
         for (auto& entry : environmentCubemaps) if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
         for (auto& entry : planarTargets) {
