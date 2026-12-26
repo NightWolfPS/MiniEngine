@@ -2434,7 +2434,7 @@ int main(int argc, char** argv) {
                     if (!spawner || spawner->type != "spawn") {
                         ImGui::SetNextWindowPos(ImVec2(600, 80), ImGuiCond_FirstUseEver);
                     }
-                    ImGui::SetNextWindowSize(ImVec2(390, 620), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(410, 820), ImGuiCond_FirstUseEver);
                     if (ImGui::Begin("Player Settings", &playerSettingsOpen)) {
                         if (!spawner || spawner->type != "spawn") {
                             ImGui::TextUnformatted("Select a Spawn object in Hierarchy to edit its player preset.");
@@ -2453,6 +2453,26 @@ int main(int argc, char** argv) {
                             ImGui::Separator(); ImGui::TextUnformatted("Movement");
                             ImGui::DragFloat("Move speed", &spawner->playerSpeed, 0.1f, 0.f, 1000.f);
                             ImGui::DragFloat("Jump force", &spawner->playerJump, 0.1f, 0.f, 1000.f);
+                            ImGui::Separator();
+                            if (ImGui::CollapsingHeader("Player audio profile", ImGuiTreeNodeFlags_DefaultOpen)) {
+                                ImGui::TextDisabled("OGG Vorbis files; paths are relative to the project.");
+                                auto playerAudioCueUI = [&](const char* id, const char* label, PlayerAudioCue& cue) {
+                                    ImGui::PushID(id);
+                                    ImGui::TextUnformatted(label);
+                                    textField("OGG file", cue.path);
+                                    ImGui::SameLine();
+                                    ImGui::SetNextItemWidth(110.f);
+                                    ImGui::SliderFloat("Volume", &cue.volume, 0.f, 1.f, "%.2f");
+                                    ImGui::PopID();
+                                };
+                                playerAudioCueUI("footsteps", "Walking footsteps", spawner->playerFootsteps);
+                                playerAudioCueUI("running", "Running footsteps", spawner->playerRunning);
+                                playerAudioCueUI("jump", "Jump", spawner->playerJumpAudio);
+                                playerAudioCueUI("landing", "Landing", spawner->playerLanding);
+                                playerAudioCueUI("hurt", "Damage received", spawner->playerHurt);
+                                playerAudioCueUI("death", "Death", spawner->playerDeath);
+                                playerAudioCueUI("respawn", "Respawn", spawner->playerRespawn);
+                            }
                             ImGui::Separator(); ImGui::TextUnformatted("Equipment slots (up to 9)");
                             static int activePlayerSlot = 0;
                             char slotLabel[32]; std::snprintf(slotLabel, sizeof(slotLabel), "Slot %d", activePlayerSlot + 1);
