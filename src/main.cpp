@@ -1978,14 +1978,14 @@ int main(int argc, char** argv) {
                         ImGui::EndCombo();
                     }
                     if (!edit.skyboxHdri.empty()) {
-                        if (editorSkyboxBuildPath == edit.skyboxHdri ||
-                            R.skyboxPreparationProgress(edit.skyboxHdri) < 1.f) {
+                        if (R.skyboxPreparationFailed(edit.skyboxHdri)) {
+                            ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f),
+                                "Skybox cubemap generation failed.");
+                        } else if (editorSkyboxBuildPath == edit.skyboxHdri ||
+                                   R.skyboxPreparationProgress(edit.skyboxHdri) < 1.f) {
                             const float progress = R.skyboxPreparationProgress(edit.skyboxHdri);
                             ImGui::Text("Building skybox cubemap: %.0f%%", progress * 100.f);
                             ImGui::ProgressBar(progress, ImVec2(-1.f, 0.f));
-                        } else if (R.skyboxPreparationFailed(edit.skyboxHdri)) {
-                            ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f),
-                                "Skybox cubemap generation failed.");
                         } else {
                             ImGui::TextDisabled("Skybox cubemap is ready.");
                         }
