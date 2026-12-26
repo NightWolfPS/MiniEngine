@@ -446,6 +446,16 @@ LF(l_audio_set_bus_volume) {
     return 0;
 }
 
+LF(l_audio_set_equalizer) {
+    float low = (float)luaL_checknumber(L, 1);
+    float mid = (float)luaL_checknumber(L, 2);
+    float high = (float)luaL_checknumber(L, 3);
+    if (!std::isfinite(low) || !std::isfinite(mid) || !std::isfinite(high))
+        return luaL_error(L, "equalizer gains must be finite numbers");
+    if (S->audio) S->audio->setEqualizer(low, mid, high);
+    return 0;
+}
+
 inline void Sim::start() {
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
@@ -464,6 +474,7 @@ inline void Sim::start() {
     static const luaL_Reg audioFns[] = {
         {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
         {"set_master_volume", l_audio_set_master_volume}, {"set_bus_volume", l_audio_set_bus_volume},
+        {"set_equalizer", l_audio_set_equalizer},
         {nullptr, nullptr}};
     luaL_newlib(L, audioFns); lua_setglobal(L, "audio");
     if (!scene.gameScript.empty() && (loadLuaFile(L, scene.gameScript) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)) {
