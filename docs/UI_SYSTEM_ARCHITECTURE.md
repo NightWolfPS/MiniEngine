@@ -1,0 +1,672 @@
+# MiniEngine UI System Architecture
+
+> **Document status:** Architecture draft — decisions agreed with the project owner are marked **Approved**; design directions that still need technical review are marked **Proposed**; unresolved topics are listed at the end.
+>
+> **Scope:** UI Editor, UI Runtime, HUD, UI rendering, visual behavior, Lua integration, animation, Storyboard, and the shared Input System.
+>
+> **Target branch:** `feature/ui-editor-system`, created from `feature/audio-music-system`.
+>
+> **Important:** This document describes the intended architecture. It does not claim that the described systems or APIs have already been implemented.
+
+## 1. Goals and principles
+
+MiniEngine should gain a full interface authoring and runtime system, not merely a collection of hardcoded HUD drawing calls.
+
+The system should support:
+
+- Main menus, settings screens, pause menus, dialogs, inventories, HUDs, notifications, and in-world labels.
+- A visual editor combining the freeform workflow of Figma/Photoshop with the hierarchy, containers, and behavior concepts of Unreal UMG.
+- A reusable widget model with a hierarchy and customizable properties.
+- Visual event/action graphs for common behavior and Lua scripts for advanced behavior.
+- Screen navigation through a separate Storyboard editor.
+- Timeline-based UI animations.
+- A standalone UI Runtime that can operate with or without a loaded game scene.
+- Keyboard, mouse, gamepad, and future touch input through a shared Input System.
+- Physical-key bindings that do not depend on the active keyboard layout.
+- A project format that is versioned and can be migrated as the engine evolves.
+
+### 1.1 Approved top-level decisions
+
+| Area | Decision | Status |
+|---|---|---|
+| Editor approach | Hybrid: freeform visual editor + structured widget/component tools | **Approved** |
+| UI logic | Visual events/actions + Lua scripts | **Approved** |
+| Runtime | Independent subsystem, not owned by a scene | **Approved** |
+| UI documents | One screen per `.ui` document | **Approved** |
+| Component instances | Copy-based; inserted instances become independent copies | **Approved** |
+| HUD | Managed through a dedicated UI Layer, not treated as a special screen type | **Approved** |
+| Input action organization | Hybrid centralized registry with system-owned groups/contexts | **Approved** |
+| Input profiles | Project defaults plus user profiles and overrides | **Approved** |
+| Input contexts | Multiple simultaneous contexts with priorities, blocking, and routing | **Approved** |
+| Keyboard bindings | Physical key identity, independent of keyboard layout | **Approved** |
+| Display spaces | Overlay, Camera, and World Space in the architecture | **Approved** |
+| Display-space implementation | Implement sequentially, starting with Overlay | **Approved** |
+
+## 2. High-level architecture
+
+The UI system is divided into two major parts:
+
+1. **UI Editor** — authoring tools used inside the MiniEngine editor.
+2. **UI Runtime** — loading, layout, rendering, input, animation, and behavior at runtime.
+
+The editor and runtime should operate on the same logical UI document model. The editor should not invent a separate representation that must later be translated into an incompatible runtime format.
+
+The UI Runtime is independent of scene lifetime. A game may load UI before a scene, replace a scene while keeping selected UI layers alive, or run UI-only flows such as a main menu.
+
+### 2.1 Conceptual subsystem map
+
+```text
+MiniEngine
+├── UI Editor
+│   ├── Document / Screen Editor
+│   ├── Canvas and Widget Hierarchy
+│   ├── Inspector and Widget Library
+│   ├── Storyboard Editor
+│   ├── Event Graph Editor
+│   └── Animation Timeline
+│
+├── UI Runtime (independent)
+│   ├── Document Loader
+│   ├── Widget Tree
+│   ├── Layout and Coordinate System
+│   ├── UI Layer Manager
+│   ├── UI Renderer
+│   ├── Input / Focus / Hit Testing
+│   ├── Event and Script Runtime
+│   └── Animation Runtime
+│
+└── Input System (shared engine subsystem)
+    ├── Platform Input Backends
+    ├── Input Normalization
+    ├── Input Context Manager
+    ├── Input Action Registry
+    ├── Mapping Contexts
+    └── Project and User Profiles
+```
+
+This is a logical decomposition, not a final C++ class or source-file layout. The exact boundaries should be aligned with the existing MiniEngine code after repository inspection.
+
+## 3. UI documents and file organization
+
+### 3.1 One screen per document — Approved
+
+Each screen is stored in its own `.ui` file. Storyboards refer to these files rather than embedding the contents of multiple screens.
+
+Illustrative project structure:
+
+```text
+Project/
+└── UI/
+    ├── Screens/
+    │   ├── MainMenu.ui
+    │   ├── Settings.ui
+    │   ├── ServerBrowser.ui
+    │   ├── PauseMenu.ui
+    │   └── Inventory.ui
+    ├── Components/
+    │   ├── Buttons/
+    │   ├── Windows/
+    │   ├── Sliders/
+    │   └── Notifications/
+    ├── Storyboards/
+    │   └── MainFlow.uistory
+    ├── Animations/
+    ├── Scripts/
+    ├── Styles/
+    ├── Fonts/
+    └── Textures/
+```
+
+The directory names and extensions are proposed conventions, not yet frozen implementation requirements.
+
+A `.ui` document represents one screen and its widget tree. A HUD can also be authored as a UI document, but its runtime placement and lifetime are controlled by a HUD/UI Layer configuration. This keeps the document model consistent while preserving the approved distinction between a screen and a runtime layer.
+
+### 3.2 Versioning and migration
+
+UI documents must carry a format version. The loader should be able to identify unsupported versions and, when migration support is implemented, upgrade older documents through explicit migration steps.
+
+The format should be human-inspectable where practical, but the final serialization format and schema are still to be designed.
+
+## 4. Widget model
+
+### 4.1 Common base node
+
+**Proposed:** all interface objects derive conceptually from a common `UINode` model.
+
+Common data groups:
+
+- Identity: stable ID, display name, widget type.
+- Transform: position, size, rotation, scale.
+- Appearance: opacity, visibility, tint.
+- Layout: anchors, margins, alignment, layout participation.
+- Hierarchy: parent, children, sibling order / Z-order.
+- Behavior: event bindings and optional script references.
+- Animation: animation bindings and animated properties.
+
+The exact data representation and inheritance strategy (C++ inheritance, tagged data structures, or a hybrid) must be decided after inspecting the current engine architecture.
+
+### 4.2 Widget types
+
+Initial standard widget library should include:
+
+- Text, Image, Panel, Button.
+- Checkbox, Radio Button, Slider, Progress Bar.
+- Scroll View, Dropdown, Input Field, Tabs, List.
+- Tooltip, Color Picker, Numeric Input.
+- Key Binding Selector.
+- Generic containers and layout containers.
+
+Game-oriented widgets should reuse the same base model:
+
+- Health Bar, Armor Bar, Minimap.
+- Inventory Slot / Grid, Weapon Selector, Crosshair.
+- Damage Indicator, Quest Tracker, Notification Stack.
+- Interaction Prompt, Character Preview.
+
+For example, a Health Bar is a widget with additional data binding and presentation properties, not a separate rendering subsystem.
+
+### 4.3 Widget hierarchy and containers
+
+Users must be able to nest widgets, group elements, and use widgets as containers where appropriate. The editor should support selection, multi-selection, moving, resizing, rotating, alignment, distribution, grouping, locking, hiding, duplication, copy/paste, undo, and redo.
+
+## 5. Reusable components — Copy model approved
+
+The component library stores reusable templates. When a component is inserted into a screen, the editor creates an independent copy of its widget tree with new instance IDs and independent properties.
+
+Changes to the source template do **not** automatically propagate to previously inserted copies.
+
+The editor should support saving a selected widget or group as a new reusable template. Component nesting is desirable, provided that inserting a template produces a fully independent copied hierarchy.
+
+This is intentionally different from linked component instances with live overrides.
+
+## 6. Layout and coordinate system
+
+The editor must support both freeform placement and structured layouts. Auto Layout must not be mandatory.
+
+Proposed layout modes:
+
+1. **Absolute** — freely positioned elements on the canvas.
+2. **Anchors** — attachment to parent edges, corners, or center.
+3. **Horizontal / Vertical** — ordered layout along one axis.
+4. **Grid** — row/column-based layout.
+5. **Auto Layout** — automatic sizing, spacing, and distribution.
+
+Layout mode belongs to a parent/container. Nested containers may use different modes. For example, a settings window may use vertical layout, contain grid-based setting rows, and still include freely positioned decorative elements.
+
+### 6.1 Virtual Canvas and responsive layout
+
+**Approved direction:** support a virtual design resolution and adapt the UI to the actual viewport.
+
+The coordinate system should account for:
+
+- Virtual resolution and actual viewport dimensions.
+- Aspect ratio.
+- Anchors and margins.
+- UI scale.
+- Safe areas.
+- Minimum and maximum element dimensions.
+- Responsive layout containers and optional breakpoints.
+
+The system should avoid blindly stretching every element when aspect ratio changes.
+
+The exact pixel-to-unit convention, DPI policy, and anchor math remain to be specified.
+
+## 7. Display spaces
+
+**Approved:** the architecture supports three display spaces, implemented sequentially.
+
+### 7.1 Screen Space — Overlay
+
+Draws UI over the rendered frame. Intended for menus, HUD, settings, dialogs, and conventional game interface.
+
+**Implementation priority: first.**
+
+### 7.2 Screen Space — Camera
+
+UI is associated with a selected camera or viewport. Useful for camera-specific overlays and multiple-view scenarios.
+
+**Implementation priority: after Overlay.**
+
+### 7.3 World Space
+
+UI is placed in world coordinates and viewed through the game camera. Intended for NPC labels, world markers, health bars, and interaction prompts.
+
+**Implementation priority: after Camera.**
+
+All three modes should use the same logical widget types and behavior model. Differences belong in coordinate conversion, projection, viewport association, and rendering configuration rather than separate widget libraries.
+
+### 7.4 Multiple viewports
+
+The architecture should not assume a single viewport. Multiple independent UI viewports may later support split-screen, local multiplayer, multiple cameras, editor previews, and additional displays.
+
+## 8. UI Layers and HUD
+
+### 8.1 HUD is a layer — Approved
+
+HUD is not a special widget and is not intrinsically a screen. It is a runtime UI Layer that can host UI documents and other interface content.
+
+The UI Layer Manager should support multiple simultaneously active layers, with configurable ordering and input behavior.
+
+Illustrative layer stack, from lower to higher:
+
+1. World UI — labels and world interaction prompts.
+2. HUD Layer — health, armor, crosshair, ammunition.
+3. Notification Layer — quest updates and transient messages.
+4. Window Layer — inventory, map, settings.
+5. Modal Layer — confirmations, warnings, modal dialogs.
+6. System Layer — loading and system-level messages.
+
+This ordering is a starting convention, not a hardcoded requirement.
+
+### 8.2 Layer properties
+
+Proposed per-layer settings:
+
+- Draw order / Z-order.
+- Visibility and opacity.
+- Input participation and input blocking.
+- Whether lower layers receive unhandled input.
+- Update/pause behavior.
+- Show/hide transitions.
+- Scaling and viewport association.
+
+A modal window may block interaction with lower layers without destroying or unloading the HUD. UI Layers must also work in UI-only states where no game scene exists.
+
+## 9. UI Editor
+
+The editor combines freeform visual authoring with structured widget and component workflows.
+
+Proposed workspace:
+
+- **Left:** screen/document list, widget hierarchy, component library.
+- **Center:** editable Canvas with selection and transform handles.
+- **Right:** Inspector with widget properties and bindings.
+- **Bottom:** switchable Storyboard, Event Graph, and Animation Timeline panels.
+- **Top:** selection, transform, alignment, snapping, preview, and document tools.
+
+Canvas capabilities:
+
+- Pan and zoom.
+- Select and multi-select.
+- Move, resize, rotate.
+- Guides, snapping, and configurable grid.
+- Align and distribute.
+- Group and ungroup.
+- Lock and hide.
+- Context menu.
+- Undo and redo.
+- Preview at multiple resolutions and aspect ratios.
+
+The editor should support screen preview and, eventually, runtime preview without requiring manual reconstruction of the UI.
+
+## 10. Storyboard and navigation
+
+Storyboard is a separate visual tool for navigation between screen documents and high-level UI states.
+
+It should represent:
+
+- Screen/document nodes.
+- Entry/start state.
+- Transitions triggered by widget events or explicit actions.
+- Conditional transitions.
+- Parameters passed between screens.
+- Transition animations.
+- Error/fallback paths where appropriate.
+
+Illustrative flow:
+
+```text
+Main Menu
+   |
+   | Play button clicked
+   v
+Mode Selection
+   |
+   +---- Multiplayer ----> Server Browser
+   |
+   +---- Training -------> Training Screen
+```
+
+Storyboard is responsible for screen flow. It should not replace the Event Graph, which handles local widget and component behavior.
+
+## 11. Visual behavior and Lua
+
+### 11.1 Combined approach — Approved
+
+Common interactions should be possible without writing Lua. More complex behavior should remain extensible through Lua scripts.
+
+The visual behavior system should support event/action nodes such as:
+
+- OnClick, OnHover, OnFocus.
+- OnValueChanged.
+- Open / Close UI document.
+- Show / Hide widget or layer.
+- Set property.
+- Play animation.
+- Branch / condition.
+- Delay.
+- Call script function.
+
+Lua integration should allow scripts to be associated with a screen, component, or widget. The actual Lua API is not yet defined; names used in future examples must be treated as proposals until implemented.
+
+The visual graph and Lua runtime must have clear ownership and lifetime rules, including error reporting and safe handling of destroyed/unloaded widgets.
+
+## 12. Animation system
+
+A timeline-based animation editor is planned.
+
+Proposed capabilities:
+
+- Keyframes and tracks.
+- Linear, ease, and Bezier interpolation.
+- Loop and ping-pong playback.
+- Delays and synchronized tracks.
+- Animation events.
+- Play, pause, stop, preview, and scrubbing.
+
+Initially animatable properties should include:
+
+- Position, size, rotation, scale.
+- Opacity and tint/color.
+- Border and other visual properties.
+- Text-related properties where appropriate.
+
+Animation assets may be stored separately from screen documents and referenced by them. The exact file format and runtime clock/update policy remain open.
+
+## 13. Dialog and window behavior
+
+The system should support modal and non-modal windows.
+
+Proposed features:
+
+- Background dimming.
+- Input blocking.
+- Z-order management.
+- Optional movable windows.
+- Close policies and auto-close.
+- Result values such as Yes / No / Cancel.
+- Show/hide animations.
+
+Dialogs should be built from normal widgets and layers rather than hardcoded engine-specific windows.
+
+## 14. Settings UI and engine data binding
+
+Settings screens should use ordinary UI widgets connected to engine settings through a data-binding layer.
+
+Planned categories:
+
+- Controls — action bindings, device selection, profiles.
+- Audio — master, music, environment, effects, and other available mixer channels.
+- Graphics — resolution, fullscreen, VSync, FPS limit, shadows, lighting, SSAO, reflections, post-processing, anti-aliasing, and other implemented engine options.
+- Interface — UI scale, language, font size, accessibility options.
+
+These are intended categories; the available settings must reflect actual engine capabilities and must not expose controls for features that do not exist.
+
+A graphics change that may make the display unusable should use an apply/confirm/revert flow with a timeout before committing the new setting.
+
+Data binding identifiers such as `audio.music_volume` are illustrative only. A typed and validated binding registry still needs design.
+
+## 15. UI Renderer
+
+A dedicated UI Renderer is proposed as part of UI Runtime.
+
+Responsibilities:
+
+- Widget geometry.
+- Text and fonts.
+- Textures and icons.
+- Rounded corners, borders, gradients.
+- Shadows and blur effects.
+- Transparency and blending.
+- Clipping and masks.
+- Draw batching and performance.
+
+### 15.1 UI Materials
+
+The architecture should allow widgets to use UI-specific materials/effects rather than only flat colors and textures. This is intended to support different visual styles, including complex tactical HUDs.
+
+The material/shader interface, batching compatibility, and interaction with the engine's existing rendering pipeline require technical investigation before implementation.
+
+## 16. Shared Input System
+
+The Input System is an engine-wide subsystem used by UI and gameplay. UI must not implement a separate low-level keyboard/mouse system.
+
+### 16.1 Input pipeline
+
+```text
+Hardware Devices
+    |
+    v
+Platform Input Backend
+    |
+    v
+Input Normalization
+    |
+    v
+Input Context Manager
+    |
+    +---- UI widgets / focus / navigation
+    +---- Gameplay actions
+    +---- Lua and other engine systems
+```
+
+### 16.2 Separate physical input and text input
+
+**Approved principle:** gameplay and key bindings use physical key identity, not the character produced by the current keyboard layout.
+
+The architecture must distinguish:
+
+- **Physical keyboard input:** physical key identity for gameplay and rebinding.
+- **Text input:** Unicode/text events, including platform text composition/IME where supported.
+- **Logical key information:** optional layout-dependent key meaning for display or shortcuts where explicitly needed.
+- **Pointer input:** mouse position, buttons, wheel, and future pointer devices.
+- **Device input:** gamepad buttons, axes, and other supported controls.
+
+A key used for gameplay must continue to trigger the same action when the active keyboard layout changes. Text fields must still receive the character produced by the current layout.
+
+### 16.3 Scan codes and portable physical key identity
+
+A platform scan code is not by itself a universal cross-platform identifier. The intended design is to normalize platform events into a stable engine-level physical key identity.
+
+The normalized identity should preserve enough information to distinguish keys that may share a base code, including extended-key information where relevant. A USB HID usage or equivalent canonical physical-key identifier is a candidate for the portable identity; native scan codes should be retained as platform-specific metadata.
+
+For example, on a typical Windows keyboard mapping, the physical E key is associated with scan code decimal 18 (0x12). That example must not be interpreted as a guarantee that the same numeric scan code is valid on every platform or backend.
+
+The key-binding UI should display a human-readable key name, but save the physical identity. Display names may be localized or layout-aware without changing the binding.
+
+### 16.4 Input Actions and Mapping Contexts
+
+Gameplay and widgets should respond to named actions rather than checking raw keys directly.
+
+Illustrative actions:
+
+- MoveForward, MoveBackward, MoveLeft, MoveRight.
+- Fire, Reload, Interact.
+- OpenInventory, OpenMap.
+- UI_Confirm, UI_Cancel, UI_Navigate, UI_Submit.
+
+**Approved organization:** a hybrid registry.
+
+- A centralized action registry provides stable action identities and discoverability.
+- Individual systems can declare and own action groups and relevant contexts.
+- Mapping contexts associate actions with physical keys, mouse controls, gamepad buttons, or axes.
+- The same action may have different mappings in different modes.
+
+An action such as `Interact` can be declared once and mapped differently for on-foot, vehicle, or editor contexts.
+
+### 16.5 Input Contexts
+
+Multiple input contexts may coexist. Contexts can have priorities and participate in routing.
+
+Required conceptual operations:
+
+- Push and Pop.
+- Enable and Disable.
+- Priority changes.
+- Consume an event.
+- Block lower contexts.
+- Allow unhandled events to propagate.
+
+Illustrative priority order:
+
+| Context | Example priority | Purpose |
+|---|---:|---|
+| Modal UI | 1000 | Confirmation dialog |
+| Text Input | 900 | Text field focus |
+| Menu UI | 800 | Menus and settings |
+| Inventory | 700 | Inventory interaction |
+| Gameplay | 100 | Character control |
+| Debug | 50 | Debug shortcuts |
+
+These values are illustrative. Exact propagation semantics and whether priority is strictly stack-based or priority-based must be specified in the Input System design.
+
+The intended routing principle is that the highest relevant context gets the first opportunity to process input. Modal contexts can prevent lower contexts from receiving events. If UI does not consume an event, it may reach gameplay when permitted by context policy.
+
+### 16.6 Devices and rebinding
+
+The architecture should support multiple device classes:
+
+- Keyboard and mouse.
+- Gamepad.
+- Future touch input.
+- Multiple devices and device hot-plugging.
+
+A player may move between keyboard/mouse and gamepad during a session. The system should detect device activity and allow UI prompts to reflect the active device.
+
+Rebinding should support:
+
+- Multiple bindings per action.
+- Alternative bindings.
+- Modifier combinations (Ctrl, Shift, Alt).
+- Press, hold, and repeat behavior.
+- Analog axes and thresholds.
+- Conflict detection and resolution.
+- Reset to defaults.
+
+### 16.7 Project and user profiles — Approved
+
+Two levels of profiles are required:
+
+1. **Project defaults:** standard actions, mappings, and named profiles supplied by the game/project.
+2. **User profiles:** player-created profiles and overrides of project defaults.
+
+The runtime should resolve the effective mapping from project defaults plus user-selected profile/overrides. The precise merge, fallback, and serialization rules remain to be designed.
+
+### 16.8 Input contexts are not the same as mapping contexts
+
+The design should keep these concepts distinct:
+
+- An **Input Context** controls which systems can receive/process events and with what priority/blocking policy.
+- An **Input Mapping Context** defines how physical device inputs map to named actions.
+
+They may be activated together, but they solve different problems.
+
+## 17. UI and Input integration
+
+The UI Runtime should use the shared Input System for pointer, keyboard, gamepad navigation, and focus.
+
+The UI layer/widget system should provide:
+
+- Hit testing and pointer routing.
+- Focus management.
+- Keyboard/gamepad navigation.
+- Event consumption and propagation.
+- Modal input blocking.
+- Text-entry mode that does not confuse text characters with physical gameplay bindings.
+
+The exact focus navigation model (automatic spatial navigation, explicit navigation links, or both) remains open.
+
+## 18. Implementation sequence
+
+The following is a proposed order. It is not a claim that any phase has been implemented.
+
+### Phase 0 — Repository and architecture audit
+
+- Inspect existing editor, renderer, scene, Lua, input, and resource/VFS code.
+- Identify reusable engine infrastructure and constraints.
+- Refine this document with concrete module boundaries and file formats.
+
+### Phase 1 — Runtime foundation
+
+- UI document model and loader.
+- Widget tree and lifecycle.
+- Basic layout and coordinate system.
+- UI Layer Manager.
+- Overlay rendering and basic hit testing.
+
+### Phase 2 — First editor
+
+- Screen/document list.
+- Widget hierarchy.
+- Canvas selection and transforms.
+- Inspector.
+- Basic widget library.
+- Save/load and undo/redo.
+
+### Phase 3 — Input foundation and UI integration
+
+- Physical key normalization.
+- Input Action registry and mapping contexts.
+- Input Context Manager.
+- Keyboard/mouse navigation and focus.
+- Text input separation.
+- Rebinding widget and project/user profiles.
+
+### Phase 4 — UI controls and layers
+
+- Common interactive widgets.
+- Modal and non-modal windows.
+- Notification and HUD layers.
+- Settings data binding.
+
+### Phase 5 — Storyboard and behavior
+
+- Screen navigation graph.
+- Visual event/action graph.
+- Lua script integration.
+
+### Phase 6 — Animation and rendering expansion
+
+- Timeline and keyframes.
+- Transitions.
+- UI materials, clipping, masks, and additional effects.
+
+### Phase 7 — Additional display spaces and viewports
+
+- Camera Space.
+- World Space.
+- Multiple viewports and split-screen considerations.
+
+This sequence can change after the repository audit reveals dependencies or opportunities for reuse.
+
+## 19. Open design questions
+
+The following are intentionally not treated as approved decisions yet:
+
+1. Exact serialized schema and format for `.ui`, Storyboard, animations, and styles.
+2. Whether UI documents use JSON, a custom text format, or another serialization.
+3. Concrete C++ module/class boundaries and source-file organization.
+4. Exact layout unit convention, DPI scaling, and anchor calculations.
+5. Widget lifecycle and ownership when documents/layers are loaded and unloaded.
+6. Focus navigation rules for keyboard and gamepad.
+7. Event propagation semantics, including capture/bubble phases.
+8. Lua API, script lifecycle, and error isolation.
+9. Animation clock, time scaling, and behavior while a layer is paused.
+10. UI Renderer integration with the current graphics pipeline and material system.
+11. Data-binding type system, validation, and persistence.
+12. Input profile inheritance/override merge rules and conflict policy.
+13. Platform-specific physical-key normalization and backend support.
+14. Accessibility, localization, and responsive breakpoints.
+15. Resource loading, caching, and VFS packaging strategy for UI assets.
+
+## 20. Change control for this document
+
+When a new architectural decision is made:
+
+1. Add it to the relevant section.
+2. Mark it **Approved** only after explicit agreement.
+3. Keep unconfirmed ideas marked **Proposed**.
+4. Move resolved open questions out of the open-question list.
+5. Update the implementation sequence if dependencies change.
+
+This document is the current architectural reference for the UI Editor, UI Runtime, HUD, and shared Input System work in MiniEngine.
