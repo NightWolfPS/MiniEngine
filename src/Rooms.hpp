@@ -560,7 +560,7 @@ struct RoomBuildJob {
     std::vector<int> ids;
     std::vector<glm::mat4> world;
     std::vector<Entity> cavities;
-    std::vector<roomsdetail::Shape> outerShapes, innerShapes;
+    std::vector<Shape> outerShapes, innerShapes;
     std::vector<int> sweep;
     std::unique_ptr<roomsdetail::DSU> csgGroups, zoneGroups;
     size_t cursor = 0;
