@@ -553,7 +553,7 @@ inline void Sim::triggers() {
 }
 
 inline bool Sim::saveCurrentScene() const {
-    if (scenePath.empty() || vfs::packed()) return false;
+    if (scenePath.empty()) return false;
     if (!scene.saveRuntime(scenePath)) {
         std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\n", scenePath.c_str());
         return false;
@@ -582,7 +582,7 @@ inline void Sim::processSceneTransition() {
             return;
 
         case SceneLoadPhase::Saving:
-            if (!scenePath.empty() && !vfs::packed() && !saveCurrentScene()) {
+            if (!scenePath.empty() && !saveCurrentScene()) {
                 sceneLoadError = "Cannot save current scene: " + scenePath;
                 sceneLoadPhase = SceneLoadPhase::Failed;
                 std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
