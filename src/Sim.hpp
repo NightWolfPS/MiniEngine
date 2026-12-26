@@ -712,12 +712,22 @@ inline void Sim::updatePendingAudioTriggers(float dt) {
 inline void Sim::fadeOutSceneAudio(float durationSeconds) {
     if (!audio || !audio->isReady()) {
         sceneAudioVoices.clear();
+        triggerAudioVoices.clear();
+        pendingAudioTriggers.clear();
+        currentMusicVoice = 0;
+        currentMusicState.clear();
         return;
     }
     durationSeconds = std::clamp(std::isfinite(durationSeconds) ? durationSeconds : 0.f, 0.f, 30.f);
     for (uint64_t id : sceneAudioVoices)
         if (id) audio->fade(id, 0.f, durationSeconds, true);
+    for (const auto& item : triggerAudioVoices)
+        if (item.second) audio->fade(item.second, 0.f, durationSeconds, true);
     sceneAudioVoices.clear();
+    triggerAudioVoices.clear();
+    pendingAudioTriggers.clear();
+    currentMusicVoice = 0;
+    currentMusicState.clear();
 }
 
 inline void Sim::clearAudioSources() {
@@ -779,6 +789,14 @@ inline void Sim::updateAudioSources() {
 
 inline void Sim::start() {
     clearAudioSources();
+    if (audio) for (const auto& item : triggerAudioVoices)
+        if (item.second) audio->stop(item.second);
+    triggerAudioVoices.clear();
+    triggerAudioFired.clear();
+    pendingAudioTriggers.clear();
+    currentMusicState.clear();
+    currentMusicVoice = 0;
+    currentMusicTrack = 0;
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
     envs.clear(); started.clear(); inside.clear();
