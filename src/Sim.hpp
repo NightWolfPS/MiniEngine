@@ -468,7 +468,16 @@ LF(l_audio_stop) {
     return 0;
 }
 LF(l_audio_set_music_state) { S->setMusicState(luaL_checkstring(L, 1)); return 0; }
-LF(l_audio_stop_all) { if (S->audio) S->audio->stopAll(); return 0; }
+LF(l_audio_stop_all) {
+    if (S->audio) S->audio->stopAll();
+    S->sceneAudioVoices.clear();
+    S->triggerAudioVoices.clear();
+    S->pendingAudioTriggers.clear();
+    S->currentMusicState.clear();
+    S->currentMusicVoice = 0;
+    S->legacyMusicVoice = 0;
+    return 0;
+}
 LF(l_audio_set_master_volume) {
     float volume = (float)luaL_checknumber(L, 1);
     if (!std::isfinite(volume)) return luaL_error(L, "master volume must be finite");
