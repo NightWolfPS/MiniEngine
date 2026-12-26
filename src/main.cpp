@@ -1242,10 +1242,17 @@ int main(int argc, char** argv) {
         else if (act == "quit") { if (editorMode) { stopGame(); preview = false; menu.clear(); } else glfwSetWindowShouldClose(win, 1); }
     };
     auto saveAll = [&]() { edit.save(curPath); for (auto& [n, s] : screens) { fs::create_directories("ui"); s.save("ui/" + n + ".ui"); } proj.save(); };
-    auto openScene = [&](const std::string& p) {   // текущая сцена автоматически сохраняется
-        edit.save(curPath);
-        if (!edit.load(p)) edit = blankScene();
-        curPath = p; sel = -1; selectedEntities.clear(); selectedSurfaceEntity = selectedSurfaceId = -1; selectedSurfaces.clear(); refresh();
+    enum class EditorSceneLoadPhase { Idle, Saving, Reading, Geometry, Activating };
+    EditorSceneLoadPhase editorLoadPhase = EditorSceneLoadPhase::Idle;
+    std::string editorLoadingPath;
+    std::unique_ptr<Scene> editorStagedScene;
+    float editorLoadProgress = 0.f;
+    auto openScene = [&](const std::string& p) {
+        if (p.empty() || p == curPath || editorLoadPhase != EditorSceneLoadPhase::Idle) return;
+        editorLoadingPath = p;
+        editorStagedScene.reset();
+        editorLoadProgress = 0.f;
+        editorLoadPhase = EditorSceneLoadPhase::Saving;
     };
 
     if (editorMode) { edit.load(scenePath); refresh(); if (!screens.empty()) curUI = screens.begin()->first; }
@@ -1426,6 +1433,51 @@ int main(int argc, char** argv) {
             const std::string& loadError = sim->getSceneLoadError();
             if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
         }
+        if (editorLoadPhase != EditorSceneLoadPhase::Idle) {
+            switch (editorLoadPhase) {
+                case EditorSceneLoadPhase::Saving:
+                    if (!edit.save(curPath)) {
+                        setStatus("Cannot save scene: " + curPath);
+                        editorLoadPhase = EditorSceneLoadPhase::Idle;
+                    } else {
+                        editorLoadProgress = 0.2f;
+                        editorLoadPhase = EditorSceneLoadPhase::Reading;
+                    }
+                    break;
+                case EditorSceneLoadPhase::Reading:
+                    editorStagedScene = std::make_unique<Scene>();
+                    if (!editorStagedScene->load(editorLoadingPath)) {
+                        setStatus("Cannot load scene: " + editorLoadingPath);
+                        editorStagedScene.reset();
+                        editorLoadPhase = EditorSceneLoadPhase::Idle;
+                    } else {
+                        editorLoadProgress = 0.5f;
+                        editorLoadPhase = EditorSceneLoadPhase::Geometry;
+                    }
+                    break;
+                case EditorSceneLoadPhase::Geometry:
+                    ensureRooms(*editorStagedScene);
+                    editorLoadProgress = 0.8f;
+                    editorLoadPhase = EditorSceneLoadPhase::Activating;
+                    break;
+                case EditorSceneLoadPhase::Activating:
+                    edit = std::move(*editorStagedScene);
+                    editorStagedScene.reset();
+                    curPath = editorLoadingPath;
+                    editorLoadingPath.clear();
+                    sel = -1;
+                    selectedEntities.clear();
+                    selectedSurfaceEntity = selectedSurfaceId = -1;
+                    selectedSurfaces.clear();
+                    refresh();
+                    resetHistory();
+                    editorLoadProgress = 1.f;
+                    editorLoadPhase = EditorSceneLoadPhase::Idle;
+                    break;
+                case EditorSceneLoadPhase::Idle:
+                    break;
+            }
+        }
 
         // ----- Esc: пауза / возобновление / выход из теста меню -----
         bool escDown = key(GLFW_KEY_ESCAPE), escPressed = escDown && !escPrev; escPrev = escDown;
@@ -1434,7 +1486,7 @@ int main(int argc, char** argv) {
             else if (playing && menu == proj.pauseMenu) menu.clear();
             else if (editorMode && preview && !playing) { preview = false; menu.clear(); }
         }
-        const bool editing = editorMode && !playing && !preview;
+        const bool editing = editorMode && !playing && !preview && editorLoadPhase == EditorSceneLoadPhase::Idle;
         const bool ctrlDown = key(GLFW_KEY_LEFT_CONTROL) || key(GLFW_KEY_RIGHT_CONTROL);
         const bool shiftDown = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
         const bool undoDown = editing && ctrlDown && key(GLFW_KEY_Z) && !shiftDown;
@@ -1746,7 +1798,7 @@ int main(int argc, char** argv) {
                 selectedSurfaces.clear();
             }
         }
-        if ((editing || playing) && !(playing && sim && sim->isSceneLoading())) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaces : nullptr);
+        if ((editing || playing) && !(playing && sim && sim->isSceneLoading()) && editorLoadPhase == EditorSceneLoadPhase::Idle) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaces : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
@@ -1764,6 +1816,26 @@ int main(int argc, char** argv) {
             if (!editing && netMode == 2 && !connectedOnce) line = "Connecting to server...";
             else if (!editing && line.empty() && netMode == 1) line = "Hosting on port " + std::to_string(PORT);
             if (!line.empty()) { ImVec2 sz = ImGui::CalcTextSize(line.c_str()); ImVec2 p((ds.x - sz.x) * 0.5f, editing ? 30.f : 14.f); fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 220), line.c_str()); fg->AddText(p, IM_COL32(255, 235, 150, 255), line.c_str()); }
+            if (editorLoadPhase != EditorSceneLoadPhase::Idle) {
+                const ImVec2 center(ds.x * 0.5f, ds.y * 0.5f);
+                const float barW = std::min(420.f, ds.x * 0.72f), barH = 12.f;
+                const ImVec2 barMin(center.x - barW * 0.5f, center.y + 24.f);
+                const ImVec2 barMax(barMin.x + barW, barMin.y + barH);
+                fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(5, 8, 13, 225));
+                const char* title = "LOADING SCENE";
+                const ImVec2 titleSize = ImGui::CalcTextSize(title);
+                fg->AddText(ImVec2(center.x - titleSize.x * 0.5f, center.y - 36.f), IM_COL32(235, 240, 245, 255), title);
+                const char* stage = editorLoadPhase == EditorSceneLoadPhase::Saving ? "Saving current scene..." :
+                    editorLoadPhase == EditorSceneLoadPhase::Reading ? "Reading scene..." :
+                    editorLoadPhase == EditorSceneLoadPhase::Geometry ? "Preparing geometry..." : "Activating scene...";
+                const ImVec2 stageSize = ImGui::CalcTextSize(stage);
+                fg->AddText(ImVec2(center.x - stageSize.x * 0.5f, center.y - 8.f), IM_COL32(170, 185, 200, 255), stage);
+                fg->AddRectFilled(barMin, barMax, IM_COL32(35, 43, 52, 255), 3.f);
+                fg->AddRectFilled(barMin, ImVec2(barMin.x + barW * editorLoadProgress, barMax.y), IM_COL32(225, 155, 48, 255), 3.f);
+                char percent[16]; std::snprintf(percent, sizeof(percent), "%d%%", (int)std::round(editorLoadProgress * 100.f));
+                const ImVec2 percentSize = ImGui::CalcTextSize(percent);
+                fg->AddText(ImVec2(center.x - percentSize.x * 0.5f, barMax.y + 12.f), IM_COL32(205, 215, 225, 255), percent);
+            }
             if (!editing && playing && sim && sim->isSceneLoading()) {
                 const ImVec2 center(ds.x * 0.5f, ds.y * 0.5f);
                 const float barW = std::min(420.f, ds.x * 0.72f), barH = 12.f;
@@ -1787,7 +1859,7 @@ int main(int argc, char** argv) {
 
         // ----- UI редактора -----
         std::string toOpen, toNew; bool doBuild = false;
-        if (editorMode) {
+        if (editorMode && editorLoadPhase == EditorSceneLoadPhase::Idle) {
             if (!g_drops.empty()) {   // перетащенные в окно картинки -> textures/
                 for (auto& d : g_drops) { std::string r = importImage(d); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; } else texMsg = "Unsupported image (png/jpg/bmp/tga/hdr): " + d; }
                 g_drops.clear(); texFiles = listTextures(); hdriFiles = listHDRI();
@@ -2514,7 +2586,7 @@ int main(int argc, char** argv) {
             if (!fs::exists(path)) blankScene().save(path);
             toOpen = path;
         }
-        if (!toOpen.empty() && toOpen != curPath) { openScene(toOpen); resetHistory(); }
+        if (!toOpen.empty() && toOpen != curPath) openScene(toOpen);
         else if (!toOpen.empty()) refresh();
         if (editing && glfwGetTime() - history.lastProbe >= 0.10) captureHistory();
         glfwSwapBuffers(win);
