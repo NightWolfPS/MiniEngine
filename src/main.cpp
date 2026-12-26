@@ -40,6 +40,8 @@
 #include "ui/UILayoutEngine.hpp"
 #include "ui/UIDocumentSerializer.hpp"
 #include "ui/UIRuntime.hpp"
+#include "ui/UIPaintCommand.hpp"
+#include "ui/UIPaintBuilder.hpp"
 
 namespace fs = std::filesystem;
 static const int PORT = 7777;
