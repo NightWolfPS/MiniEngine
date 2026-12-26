@@ -725,11 +725,6 @@ void main() {
             orderedPlanarKeys.reserve(planarPlanes.size());
             for (const auto& entry : planarPlanes) orderedPlanarKeys.push_back(entry.first);
             std::sort(orderedPlanarKeys.begin(), orderedPlanarKeys.end());
-            // Keep every currently used target alive, even while it is outside the view.
-            for (uint64_t key : orderedPlanarKeys) {
-                auto targetIt = planarTargets.find(key);
-                if (targetIt != planarTargets.end()) targetIt->second.lastFrame = planarFrame;
-            }
             auto projectPlanarBounds = [&](uint64_t key, float& screenArea, float& distanceSq) {
                 const glm::vec3 bmin = planarBoundsMin.at(key);
                 const glm::vec3 bmax = planarBoundsMax.at(key);
@@ -776,10 +771,21 @@ void main() {
             std::vector<PlanarCandidate> candidates;
             candidates.reserve(orderedPlanarKeys.size());
             for (uint64_t key : orderedPlanarKeys) {
+                float screenArea = 0.f, distanceSq = 0.f;
+                if (!projectPlanarBounds(key, screenArea, distanceSq)) {
+                    // Invisible mirrors do not retain GPU targets. When they re-enter
+                    // the view, a fresh target is allocated and captured immediately.
+                    auto invisibleTarget = planarTargets.find(key);
+                    if (invisibleTarget != planarTargets.end()) {
+                        if (invisibleTarget->second.color) glDeleteTextures(1, &invisibleTarget->second.color);
+                        if (invisibleTarget->second.depth) glDeleteTextures(1, &invisibleTarget->second.depth);
+                        if (invisibleTarget->second.fbo) glDeleteFramebuffers(1, &invisibleTarget->second.fbo);
+                        planarTargets.erase(invisibleTarget);
+                    }
+                    continue;
+                }
                 PlanarTarget& target = planarTargets[key];
                 target.lastFrame = planarFrame;
-                float screenArea = 0.f, distanceSq = 0.f;
-                if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
                 if (planarAutoResolution[key]) {
                     int desiredResolution = target.autoResolution;
                     if (desiredResolution == 0) {
