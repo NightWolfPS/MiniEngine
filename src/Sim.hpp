@@ -23,7 +23,7 @@ struct Sim {
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
     std::string scenePath;
-    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Physics, Activating, Failed };
+    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Physics, Activating, Complete, Failed };
     SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
     std::string loadingScenePath, sceneLoadError;
     std::unique_ptr<Scene> stagedScene;
@@ -70,6 +70,7 @@ struct Sim {
             case SceneLoadPhase::Geometry: return "Preparing geometry...";
             case SceneLoadPhase::Physics: return "Building physics...";
             case SceneLoadPhase::Activating: return "Activating scene...";
+            case SceneLoadPhase::Complete: return "Ready";
             case SceneLoadPhase::Failed: return "Scene loading failed";
             default: return "";
         }
@@ -567,6 +568,10 @@ inline void Sim::processSceneTransition() {
         case SceneLoadPhase::Failed:
             return;
 
+        case SceneLoadPhase::Complete:
+            sceneLoadPhase = SceneLoadPhase::Idle;
+            return;
+
         case SceneLoadPhase::Saving:
             if (!scenePath.empty() && !vfs::packed() && !saveCurrentScene()) {
                 sceneLoadError = "Cannot save current scene: " + scenePath;
@@ -618,7 +623,7 @@ inline void Sim::processSceneTransition() {
             sceneChanged = true;
             sceneLoadProgress = 1.f;
             loadingScenePath.clear();
-            sceneLoadPhase = SceneLoadPhase::Idle;
+            sceneLoadPhase = SceneLoadPhase::Complete;
             return;
     }
 }
