@@ -44,6 +44,7 @@ FetchContent_Declare(enet  GIT_REPOSITORY https://github.com/lsalzman/enet.git  
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git        GIT_TAG v1.91.5)
 FetchContent_Declare(lua   GIT_REPOSITORY https://github.com/lua/lua.git              GIT_TAG v5.4.6)
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git        GIT_TAG master GIT_SHALLOW TRUE)
+FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaudio.git GIT_TAG 0.11.21 GIT_SHALLOW TRUE)
 FetchContent_Declare(JoltPhysics
   GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
   GIT_TAG v5.7.0
@@ -51,6 +52,10 @@ FetchContent_Declare(JoltPhysics
   SOURCE_SUBDIR Build
 )
 FetchContent_MakeAvailable(glfw glm glew enet imgui lua stb JoltPhysics)
+FetchContent_GetProperties(miniaudio)
+if(NOT miniaudio_POPULATED)
+  FetchContent_Populate(miniaudio)
+endif()
 
 # Lua (в репозитории нет CMake — собираем исходники сами)
 file(GLOB LUA_SRC ${lua_SOURCE_DIR}/*.c)
@@ -67,9 +72,9 @@ add_library(imgui_lib STATIC
 target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui_lib PUBLIC glfw)
 
-add_executable(engine src/main.cpp)
+add_executable(engine src/main.cpp src/Audio.cpp)
 target_compile_definitions(engine PRIVATE GLEW_STATIC NOMINMAX WIN32_LEAN_AND_MEAN)
-target_include_directories(engine PRIVATE ${enet_SOURCE_DIR}/include ${glew_SOURCE_DIR}/include ${stb_SOURCE_DIR})
+target_include_directories(engine PRIVATE ${enet_SOURCE_DIR}/include ${glew_SOURCE_DIR}/include ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR})
 target_link_libraries(engine PRIVATE glfw glm::glm libglew_static enet lua_lib imgui_lib Jolt)
 if(WIN32)
   target_link_libraries(engine PRIVATE ws2_32 winmm)
