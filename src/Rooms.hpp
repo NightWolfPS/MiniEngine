@@ -217,13 +217,10 @@ inline uint64_t roomSignature(Scene& s) {
     return h;
 }
 
-inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
+inline std::shared_ptr<RoomData> buildRoomsPrepared(Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav) {
     using namespace roomsdetail;
     auto rd = std::make_shared<RoomData>(); static uint64_t ver = 0; rd->version = ++ver;
-    std::vector<int> ids; for (auto& [k, e] : s.ents) if (e.room && e.type == "mesh" && e.mesh != "none") ids.push_back(k);
-    std::sort(ids.begin(), ids.end()); int n = (int)ids.size(); if (n == 0) return rd;
-    std::vector<glm::mat4> W(n); std::vector<Entity> cav(n);
-    for (int i = 0; i < n; i++) { W[i] = s.worldNoAlloc(s.ents[ids[i]]); cav[i] = innerEntityOf(s.ents[ids[i]]); }
+    const int n = (int)ids.size(); if (n == 0) return rd;
 
     // Группы сшивки и зоны света. Сначала sweep-and-prune по X:
     // пары с непересекающимися интервалами ограничивающих сфер заведомо
@@ -529,6 +526,74 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     }
     return rd;
 }
+
+
+inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
+    std::vector<int> ids;
+    ids.reserve(s.ents.size());
+    for (const auto& [id, entity] : s.ents)
+        if (entity.room && entity.type == "mesh" && entity.mesh != "none")
+            ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    std::vector<glm::mat4> world(ids.size());
+    std::vector<Entity> cavities(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const Entity* entity = s.get(ids[i]);
+        if (!entity) continue;
+        world[i] = s.worldNoAlloc(*entity);
+        cavities[i] = innerEntityOf(*entity);
+    }
+    return buildRoomsPrepared(s, std::move(ids), std::move(world), std::move(cavities));
+}
+
+// Подготовка входных данных комнат небольшими порциями.
+// Тяжёлые CSG/триангуляция пока остаются в buildRoomsPrepared;
+// следующие этапы загрузчика будут переносить их в этот же job.
+struct RoomBuildJob {
+    Scene* scene = nullptr;
+    std::vector<int> ids;
+    std::vector<glm::mat4> world;
+    std::vector<Entity> cavities;
+    size_t cursor = 0;
+    bool initialized = false;
+    bool complete = false;
+    std::shared_ptr<RoomData> result;
+
+    void begin(Scene& target) {
+        scene = &target;
+        ids.clear(); world.clear(); cavities.clear();
+        cursor = 0; initialized = false; complete = false; result.reset();
+        ids.reserve(target.ents.size());
+        for (const auto& [id, entity] : target.ents)
+            if (entity.room && entity.type == "mesh" && entity.mesh != "none")
+                ids.push_back(id);
+        std::sort(ids.begin(), ids.end());
+        world.resize(ids.size());
+        cavities.resize(ids.size());
+        initialized = true;
+    }
+
+    bool step(size_t maxRooms = 8) {
+        if (complete) return true;
+        if (!initialized || !scene) return false;
+        const size_t end = std::min(ids.size(), cursor + std::max<size_t>(1, maxRooms));
+        for (; cursor < end; ++cursor) {
+            const Entity* entity = scene->get(ids[cursor]);
+            if (!entity) continue;
+            world[cursor] = scene->worldNoAlloc(*entity);
+            cavities[cursor] = innerEntityOf(*entity);
+        }
+        if (cursor < ids.size()) return false;
+        result = buildRoomsPrepared(*scene, std::move(ids), std::move(world), std::move(cavities));
+        complete = true;
+        return true;
+    }
+
+    void reset() {
+        scene = nullptr; ids.clear(); world.clear(); cavities.clear();
+        cursor = 0; initialized = false; complete = false; result.reset();
+    }
+};
 
 // Пересобирает комнаты, если они изменились (по хэшу). throttle: в редакторе при перетаскивании не чаще раза в 250 мс.
 inline void ensureRooms(Scene& s, bool throttle = false) {
