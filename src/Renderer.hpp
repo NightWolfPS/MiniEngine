@@ -16,7 +16,7 @@ struct Renderer {
     GLuint reflectionProg = 0, reflectionVao = 0;
     int reflectionWidth = 0, reflectionHeight = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
-    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; };
+    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
     size_t planarUpdateCursor = 0;
@@ -564,6 +564,7 @@ void main() {
         // already group coplanar triangles, so coplanar mirrors share one target.
         std::unordered_map<uint64_t, uint64_t> planarSurfaceKeys;
         std::unordered_map<uint64_t, glm::vec4> planarPlanes;
+        std::unordered_map<uint64_t, glm::vec3> planarBoundsMin, planarBoundsMax;
         std::unordered_map<uint64_t, int> planarResolutions;
         std::unordered_map<uint64_t, float> planarClipBiases;
         auto surfaceLookupKey = [](int entityId, int sid) {
@@ -581,27 +582,44 @@ void main() {
             for (int v : q) { h ^= (uint32_t)v; h *= 1099511628211ull; }
             return h ? h : 1ull;
         };
-        auto planeFromMeshSurface = [&](const MeshData& md, const glm::mat4& model, int sid, glm::vec4& out) {
+        auto planeFromMeshSurface = [&](const MeshData& md, const glm::mat4& model, int sid, glm::vec4& out, glm::vec3& boundsMin, glm::vec3& boundsMax) {
+            boundsMin = glm::vec3(std::numeric_limits<float>::max());
+            boundsMax = glm::vec3(std::numeric_limits<float>::lowest());
+            bool found = false;
             for (size_t tri = 0; tri < md.triangleSurface.size(); ++tri) {
                 if (md.triangleSurface[tri] != sid) continue;
                 const size_t i = tri * 24;
-                if (i + 18 >= md.v.size()) break;
-                glm::vec3 p0 = glm::vec3(model * glm::vec4(md.v[i], md.v[i + 1], md.v[i + 2], 1.f));
-                glm::vec3 p1 = glm::vec3(model * glm::vec4(md.v[i + 8], md.v[i + 9], md.v[i + 10], 1.f));
-                glm::vec3 p2 = glm::vec3(model * glm::vec4(md.v[i + 16], md.v[i + 17], md.v[i + 18], 1.f));
-                glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
-                const float len = glm::length(n);
-                if (len < 1e-7f) return false;
-                n /= len; out = glm::vec4(n, -glm::dot(n, p0)); return true;
+                if (i + 23 >= md.v.size()) continue;
+                glm::vec3 p[3];
+                for (int vertex = 0; vertex < 3; ++vertex) {
+                    const size_t v = i + (size_t)vertex * 8;
+                    p[vertex] = glm::vec3(model * glm::vec4(md.v[v], md.v[v + 1], md.v[v + 2], 1.f));
+                    boundsMin = glm::min(boundsMin, p[vertex]);
+                    boundsMax = glm::max(boundsMax, p[vertex]);
+                }
+                if (!found) {
+                    glm::vec3 n = glm::cross(p[1] - p[0], p[2] - p[0]);
+                    const float len = glm::length(n);
+                    if (len < 1e-7f) continue;
+                    n /= len; out = glm::vec4(n, -glm::dot(n, p[0])); found = true;
+                }
             }
-            return false;
+            return found;
         };
-        auto registerPlanarSurface = [&](int entityId, int sid, const SurfaceProperties& properties, glm::vec4 plane) {
+        auto registerPlanarSurface = [&](int entityId, int sid, const SurfaceProperties& properties, glm::vec4 plane, glm::vec3 boundsMin, glm::vec3 boundsMax) {
             glm::vec3 n(plane);
             if (glm::dot(n, cam) + plane.w < 0.f) plane = -plane;
             const uint64_t key = canonicalPlaneKey(plane);
             planarSurfaceKeys[surfaceLookupKey(entityId, sid)] = key;
             planarPlanes.emplace(key, plane);
+            auto boundsIt = planarBoundsMin.find(key);
+            if (boundsIt == planarBoundsMin.end()) {
+                planarBoundsMin.emplace(key, boundsMin);
+                planarBoundsMax.emplace(key, boundsMax);
+            } else {
+                boundsIt->second = glm::min(boundsIt->second, boundsMin);
+                planarBoundsMax[key] = glm::max(planarBoundsMax[key], boundsMax);
+            }
             int resolution = std::clamp(properties.reflectionResolution, 128, 1024);
             resolution = 1 << (int)std::round(std::log2((float)resolution));
             auto it = planarResolutions.find(key);
@@ -620,8 +638,9 @@ void main() {
                     const SurfaceProperties& properties = entity.surfaceProperties[sid];
                     if (properties.reflectionMode != 2 || properties.reflectionStrength <= 0.003f) continue;
                     glm::vec4 plane;
-                    if (planeFromMeshSurface(md, model, (int)sid, plane))
-                        registerPlanarSurface(id, (int)sid, properties, plane);
+                    glm::vec3 boundsMin, boundsMax;
+                    if (planeFromMeshSurface(md, model, (int)sid, plane, boundsMin, boundsMax))
+                        registerPlanarSurface(id, (int)sid, properties, plane, boundsMin, boundsMax);
                 }
             }
             if (s.rooms) for (const RoomBucket& bucket : s.rooms->buckets) {
@@ -634,7 +653,17 @@ void main() {
                 glm::vec3 p2(bucket.v[16], bucket.v[17], bucket.v[18]);
                 glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
                 const float len = glm::length(n);
-                if (len > 1e-7f) { n /= len; registerPlanarSurface(bucket.ent, bucket.surface, properties, glm::vec4(n, -glm::dot(n, p0))); }
+                if (len > 1e-7f) {
+                    n /= len;
+                    glm::vec3 boundsMin(std::numeric_limits<float>::max());
+                    glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
+                    for (size_t v = 0; v + 7 < bucket.v.size(); v += 8) {
+                        const glm::vec3 p(bucket.v[v], bucket.v[v + 1], bucket.v[v + 2]);
+                        boundsMin = glm::min(boundsMin, p);
+                        boundsMax = glm::max(boundsMax, p);
+                    }
+                    registerPlanarSurface(bucket.ent, bucket.surface, properties, glm::vec4(n, -glm::dot(n, p0)), boundsMin, boundsMax);
+                }
             }
 
             ++planarFrame;
@@ -698,15 +727,88 @@ void main() {
                 auto targetIt = planarTargets.find(key);
                 if (targetIt != planarTargets.end()) targetIt->second.lastFrame = planarFrame;
             }
+            auto projectPlanarBounds = [&](uint64_t key, float& screenArea, float& distanceSq) {
+                const glm::vec3 bmin = planarBoundsMin.at(key);
+                const glm::vec3 bmax = planarBoundsMax.at(key);
+                const glm::vec3 center = (bmin + bmax) * 0.5f;
+                distanceSq = glm::dot(center - cam, center - cam);
+                const glm::mat4 vp = proj * view;
+                glm::vec4 clip[8];
+                int index = 0;
+                for (int x = 0; x < 2; ++x) for (int y = 0; y < 2; ++y) for (int z = 0; z < 2; ++z) {
+                    const glm::vec3 p(x ? bmax.x : bmin.x, y ? bmax.y : bmin.y, z ? bmax.z : bmin.z);
+                    clip[index++] = vp * glm::vec4(p, 1.f);
+                }
+                const auto outside = [&](auto test) {
+                    for (const glm::vec4& p : clip) if (test(p) >= 0.f) return false;
+                    return true;
+                };
+                if (outside([](const glm::vec4& p) { return p.x + p.w; }) ||
+                    outside([](const glm::vec4& p) { return p.w - p.x; }) ||
+                    outside([](const glm::vec4& p) { return p.y + p.w; }) ||
+                    outside([](const glm::vec4& p) { return p.w - p.y; }) ||
+                    outside([](const glm::vec4& p) { return p.z + p.w; }) ||
+                    outside([](const glm::vec4& p) { return p.w - p.z; })) {
+                    screenArea = 0.f;
+                    return false;
+                }
+                float minX = 1.f, minY = 1.f, maxX = -1.f, maxY = -1.f;
+                bool crossesCameraPlane = false;
+                for (const glm::vec4& p : clip) {
+                    if (p.w <= 1e-5f) { crossesCameraPlane = true; continue; }
+                    const float x = p.x / p.w, y = p.y / p.w;
+                    minX = std::min(minX, x); maxX = std::max(maxX, x);
+                    minY = std::min(minY, y); maxY = std::max(maxY, y);
+                }
+                if (crossesCameraPlane) screenArea = 1.f;
+                else {
+                    const float width = std::clamp(std::min(maxX, 1.f) - std::max(minX, -1.f), 0.f, 2.f);
+                    const float height = std::clamp(std::min(maxY, 1.f) - std::max(minY, -1.f), 0.f, 2.f);
+                    screenArea = width * height * 0.25f;
+                }
+                return true;
+            };
+
+            struct PlanarCandidate { uint64_t key; float priority; };
+            std::vector<PlanarCandidate> candidates;
+            candidates.reserve(orderedPlanarKeys.size());
+            for (uint64_t key : orderedPlanarKeys) {
+                PlanarTarget& target = planarTargets[key];
+                target.lastFrame = planarFrame;
+                const glm::vec4& plane = planarPlanes.at(key);
+                const glm::vec3 n(plane);
+                const glm::mat4 mirror = glm::mat4(
+                    1.f - 2.f*n.x*n.x, -2.f*n.x*n.y, -2.f*n.x*n.z, 0.f,
+                    -2.f*n.y*n.x, 1.f - 2.f*n.y*n.y, -2.f*n.y*n.z, 0.f,
+                    -2.f*n.z*n.x, -2.f*n.z*n.y, 1.f - 2.f*n.z*n.z, 0.f,
+                    -2.f*plane.w*n.x, -2.f*plane.w*n.y, -2.f*plane.w*n.z, 1.f);
+                target.vp = proj * view * mirror;
+                float screenArea = 0.f, distanceSq = 0.f;
+                if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
+                const bool periodicRefresh = (planarFrame % 30ull) == 0ull;
+                const bool needsCapture = !target.color ||
+                    target.cameraHash != cameraHash ||
+                    target.sceneHash != sceneHash ||
+                    periodicRefresh;
+                if (!needsCapture) continue;
+                const uint64_t age = target.lastCaptureFrame ? planarFrame - target.lastCaptureFrame : 120ull;
+                const float agePriority = (float)std::min<uint64_t>(age, 120ull) * 0.01f;
+                const float distancePriority = 1.f / (1.f + distanceSq * 0.0001f);
+                const float priority = screenArea * distancePriority + agePriority;
+                candidates.push_back({key, priority});
+            }
+            std::stable_sort(candidates.begin(), candidates.end(), [](const PlanarCandidate& a, const PlanarCandidate& b) {
+                return a.priority > b.priority;
+            });
+
             const size_t captureBudget = 2; // At most two planar scene renders per frame.
-            const size_t startIndex = orderedPlanarKeys.empty() ? 0 : planarUpdateCursor % orderedPlanarKeys.size();
             size_t capturesThisFrame = 0;
-            for (size_t offset = 0; offset < orderedPlanarKeys.size() && capturesThisFrame < captureBudget; ++offset) {
-                const uint64_t key = orderedPlanarKeys[(startIndex + offset) % orderedPlanarKeys.size()];
+            for (const PlanarCandidate& candidate : candidates) {
+                if (capturesThisFrame >= captureBudget) break;
+                const uint64_t key = candidate.key;
                 const glm::vec4& sourcePlane = planarPlanes.at(key);
                 const int resolution = planarResolutions[key];
                 PlanarTarget& target = planarTargets[key];
-                target.lastFrame = planarFrame;
                 GLint allocationFramebuffer = 0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &allocationFramebuffer);
                 if (target.width != resolution || target.height != resolution || !target.fbo) {
@@ -736,8 +838,6 @@ void main() {
                         std::fprintf(stderr, "[reflection] planar framebuffer incomplete for plane %llu\\n", (unsigned long long)key);
                 }
                 glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)allocationFramebuffer);
-                // Reallocation resets the whole target; refresh its age afterwards
-                // so the stale-target sweep cannot delete a newly resized mirror.
                 target.lastFrame = planarFrame;
 
                 glm::vec4 plane = sourcePlane;
@@ -751,13 +851,6 @@ void main() {
                 const glm::vec3 reflectedCam = cam - 2.f * (glm::dot(n, cam) + plane.w) * n;
                 target.vp = proj * reflectedView;
 
-                const bool periodicRefresh = (planarFrame % 30ull) == 0ull;
-                const bool needsCapture = !target.color ||
-                    target.cameraHash != cameraHash ||
-                    target.sceneHash != sceneHash ||
-                    periodicRefresh;
-                if (!needsCapture) continue;
-
                 GLint oldFramebuffer = 0, oldViewport[4];
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldFramebuffer);
                 glGetIntegerv(GL_VIEWPORT, oldViewport);
@@ -766,7 +859,7 @@ void main() {
                 glDrawBuffer(GL_COLOR_ATTACHMENT0);
                 glEnable(GL_CLIP_DISTANCE0);
                 glm::vec4 clipPlane = plane;
-                clipPlane.w -= planarClipBiases[key]; // keep geometry on the camera side, excluding the mirror itself
+                clipPlane.w -= planarClipBiases[key];
                 draw(s, reflectedView, proj, reflectedCam, -1, skipId, false, nullptr, false, -1, -1, nullptr, true, clipPlane);
                 glDisable(GL_CLIP_DISTANCE0);
                 glBindTexture(GL_TEXTURE_2D, target.color);
@@ -776,10 +869,9 @@ void main() {
                 glActiveTexture(GL_TEXTURE0);
                 target.cameraHash = cameraHash;
                 target.sceneHash = sceneHash;
+                target.lastCaptureFrame = planarFrame;
                 ++capturesThisFrame;
             }
-            if (!orderedPlanarKeys.empty())
-                planarUpdateCursor = (startIndex + std::max<size_t>(capturesThisFrame, 1)) % orderedPlanarKeys.size();
 
             for (auto it = planarTargets.begin(); it != planarTargets.end();) {
                 if (it->second.lastFrame + 120 < planarFrame) {
