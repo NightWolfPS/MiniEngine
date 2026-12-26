@@ -39,6 +39,7 @@ struct AudioSystem::Impl {
         ma_sound sound{};
         bool decoderReady = false;
         bool soundReady = false;
+        bool spatial = false;
 
         ~Voice() {
             if (soundReady) ma_sound_uninit(&sound);
@@ -232,6 +233,94 @@ uint64_t AudioSystem::play(const std::string& assetPath, AudioBus bus,
 
     impl->voices.emplace(id, std::move(voice));
     return id;
+}
+
+uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
+                              float x, float y, float z, float volume,
+                              bool looping, float minDistance,
+                              float maxDistance, float rolloff) {
+    if (!isReady() || assetPath.empty()) return 0;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(minDistance) || !std::isfinite(maxDistance) ||
+        !std::isfinite(rolloff) || maxDistance <= minDistance)
+        return 0;
+
+    minDistance = std::max(minDistance, 0.01f);
+    maxDistance = std::max(maxDistance, minDistance + 0.01f);
+    rolloff = std::clamp(rolloff, 0.f, 10.f);
+
+    auto voice = std::make_unique<Impl::Voice>();
+    std::string bytes;
+    if (!vfs::read(assetPath, bytes) || bytes.empty()) {
+        std::fprintf(stderr, "[audio] Cannot read spatial audio asset: %s\\n", assetPath.c_str());
+        return 0;
+    }
+    voice->encoded.assign(bytes.begin(), bytes.end());
+
+    ma_decoder_config decoderConfig = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_result result = ma_decoder_init_memory(
+        voice->encoded.data(), voice->encoded.size(), &decoderConfig, &voice->decoder);
+    if (result != MA_SUCCESS) {
+        std::fprintf(stderr, "[audio] Cannot decode spatial OGG/Vorbis asset '%s' (%d).\\n",
+                     assetPath.c_str(), (int)result);
+        return 0;
+    }
+    voice->decoderReady = true;
+
+    const size_t index = busIndex(bus);
+    result = ma_sound_init_from_data_source(
+        &impl->engine, &voice->decoder, 0, &impl->buses[index], &voice->sound);
+    if (result != MA_SUCCESS) {
+        std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\\n",
+                     assetPath.c_str(), (int)result);
+        return 0;
+    }
+    voice->soundReady = true;
+    voice->spatial = true;
+    ma_sound_set_volume(&voice->sound, clampVolume(volume));
+    ma_sound_set_looping(&voice->sound, looping ? MA_TRUE : MA_FALSE);
+    ma_sound_set_position(&voice->sound, x, y, z);
+    ma_sound_set_attenuation_model(&voice->sound, ma_attenuation_model_inverse);
+    ma_sound_set_min_distance(&voice->sound, minDistance);
+    ma_sound_set_max_distance(&voice->sound, maxDistance);
+    ma_sound_set_rolloff(&voice->sound, rolloff);
+
+    const uint64_t id = impl->nextVoiceId++;
+    voice->id = id;
+    result = ma_sound_start(&voice->sound);
+    if (result != MA_SUCCESS) {
+        std::fprintf(stderr, "[audio] Cannot start spatial sound '%s' (%d).\\n",
+                     assetPath.c_str(), (int)result);
+        return 0;
+    }
+
+    impl->voices.emplace(id, std::move(voice));
+    return id;
+}
+
+void AudioSystem::setPosition(uint64_t voiceId, float x, float y, float z) {
+    if (!isReady() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+    auto it = impl->voices.find(voiceId);
+    if (it == impl->voices.end() || !it->second->spatial || !it->second->soundReady) return;
+    ma_sound_set_position(&it->second->sound, x, y, z);
+}
+
+void AudioSystem::setListener(float x, float y, float z,
+                              float forwardX, float forwardY, float forwardZ,
+                              float upX, float upY, float upZ) {
+    if (!isReady()) return;
+    const float values[] = {x, y, z, forwardX, forwardY, forwardZ, upX, upY, upZ};
+    for (float value : values) if (!std::isfinite(value)) return;
+
+    const float forwardLength = std::sqrt(forwardX * forwardX + forwardY * forwardY + forwardZ * forwardZ);
+    const float upLength = std::sqrt(upX * upX + upY * upY + upZ * upZ);
+    if (forwardLength < 0.0001f || upLength < 0.0001f) return;
+
+    forwardX /= forwardLength; forwardY /= forwardLength; forwardZ /= forwardLength;
+    upX /= upLength; upY /= upLength; upZ /= upLength;
+    ma_engine_listener_set_position(&impl->engine, 0, x, y, z);
+    ma_engine_listener_set_direction(&impl->engine, 0, forwardX, forwardY, forwardZ);
+    ma_engine_listener_set_world_up(&impl->engine, 0, upX, upY, upZ);
 }
 
 void AudioSystem::stop(uint64_t voiceId) {
