@@ -349,10 +349,15 @@ struct Renderer {
         if (scenePrepareTasks.empty()) return scenePrepareTarget ? 1.f : 0.f;
         float partial = 0.f;
         for (size_t i = 0; i < scenePrepareTasks.size(); ++i) {
-            if (scenePrepareDone[i] || scenePrepareTasks[i].type != ScenePrepareTask::Type::Environment) continue;
-            auto it = environmentBuilds.find(scenePrepareTasks[i].path);
-            if (it != environmentBuilds.end())
-                partial += (float)it->second.nextFace / 6.f;
+            if (scenePrepareDone[i]) continue;
+            const ScenePrepareTask& task = scenePrepareTasks[i];
+            if (task.type == ScenePrepareTask::Type::Environment) {
+                auto it = environmentBuilds.find(task.path);
+                if (it != environmentBuilds.end())
+                    partial += (float)it->second.nextFace / 6.f;
+            } else if (task.type == ScenePrepareTask::Type::Texture) {
+                partial += resources.textureUploadProgress(task.path);
+            }
         }
         return std::clamp(((float)scenePrepareCompleted + partial) /
                           (float)scenePrepareTasks.size(), 0.f, 1.f);
