@@ -35,6 +35,7 @@
 #include <stb_image_write.h>
 #include "Project.hpp"
 #include "UI.hpp"
+#include "ui/UIDocument.hpp"
 
 namespace fs = std::filesystem;
 static const int PORT = 7777;
