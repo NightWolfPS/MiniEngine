@@ -1248,6 +1248,7 @@ int main(int argc, char** argv) {
     std::string editorLoadingPath;
     std::unique_ptr<Scene> editorStagedScene;
     float editorLoadProgress = 0.f;
+    std::string editorHdriBuildPath;
     auto openScene = [&](const std::string& p) {
         if (playing || p.empty() || p == curPath || editorLoadPhase != EditorSceneLoadPhase::Idle) return;
         editorLoadingPath = p;
@@ -1513,6 +1514,19 @@ int main(int argc, char** argv) {
                     break;
             }
             if (editorLoadPhase == EditorSceneLoadPhase::Idle) editorResourcesReleased = false;
+        }
+
+        // Prepare an HDRI immediately after it is selected in Surface Properties.
+        // Decoding runs on ResourceManager's worker; one cubemap face is built per frame.
+        if (!playing && editorLoadPhase == EditorSceneLoadPhase::Idle &&
+            !editorHdriBuildPath.empty()) {
+            if (R.prepareEnvironmentStep(editorHdriBuildPath)) {
+                if (R.environmentPreparationFailed(editorHdriBuildPath))
+                    setStatus("Cannot build HDRI cubemap: " + editorHdriBuildPath);
+                else
+                    setStatus("HDRI cubemap ready: " + editorHdriBuildPath);
+                editorHdriBuildPath.clear();
+            }
         }
 
         // ----- Esc: пауза / возобновление / выход из теста меню -----
@@ -2008,9 +2022,33 @@ int main(int argc, char** argv) {
                                 (reflectionModeLabel == "Planar (camera)" ? 2 : 0);
                         if (properties.reflectionMode == 1) {
                             if (ImGui::BeginCombo("HDRI panorama", properties.reflectionHdri.empty() ? "(none)" : properties.reflectionHdri.c_str())) {
-                                if (ImGui::Selectable("(none)", properties.reflectionHdri.empty())) properties.reflectionHdri.clear();
-                                for (const auto& hdri : hdriFiles) if (ImGui::Selectable(hdri.c_str(), properties.reflectionHdri == hdri)) properties.reflectionHdri = hdri;
+                                if (ImGui::Selectable("(none)", properties.reflectionHdri.empty())) {
+                                    properties.reflectionHdri.clear();
+                                    editorHdriBuildPath.clear();
+                                }
+                                for (const auto& hdri : hdriFiles) {
+                                    if (ImGui::Selectable(hdri.c_str(), properties.reflectionHdri == hdri)) {
+                                        if (properties.reflectionHdri != hdri) {
+                                            properties.reflectionHdri = hdri;
+                                            editorHdriBuildPath = hdri;
+                                            R.requestEnvironmentPreparation(hdri);
+                                        }
+                                    }
+                                }
                                 ImGui::EndCombo();
+                            }
+                            if (!properties.reflectionHdri.empty() &&
+                                editorHdriBuildPath == properties.reflectionHdri) {
+                                const float hdriProgress =
+                                    R.environmentPreparationProgress(editorHdriBuildPath);
+                                ImGui::Text("Building HDRI cubemap: %.0f%%", hdriProgress * 100.f);
+                                ImGui::ProgressBar(hdriProgress, ImVec2(-1.f, 0.f));
+                            } else if (!properties.reflectionHdri.empty() &&
+                                       R.environmentPreparationFailed(properties.reflectionHdri)) {
+                                ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f),
+                                    "HDRI cubemap generation failed.");
+                            } else if (!properties.reflectionHdri.empty()) {
+                                ImGui::TextDisabled("HDRI cubemap is ready or will be prepared on demand.");
                             }
                             ImGui::TextDisabled("Use an equirectangular .hdr panorama (2:1 recommended).");
                         } else if (properties.reflectionMode == 2) {
