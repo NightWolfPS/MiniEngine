@@ -398,7 +398,7 @@ struct Scene {
               << " tabus=" << tok(e.triggerAudioBus) << " tavol=" << e.triggerAudioVolume
               << " tadelay=" << e.triggerAudioDelay << " tafade=" << e.triggerAudioFadeOut
               << " taloop=" << (int)e.triggerAudioLooping << " taspatial=" << (int)e.triggerAudioSpatial
-              << " tastop=" << (int)e.triggerAudioStopOnExit << " taonce=" << (int)e.triggerAudioOnce;
+              << " tastop=" << (int)e.triggerAudioStopOnExit << " taonce=" << (int)e.triggerAudioOnce
               << " azone=" << (int)e.acousticZoneEnabled << " areverb=" << e.acousticReverb
               << " adecay=" << e.acousticDecay << " abl=" << e.acousticBlendDistance;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
