@@ -400,9 +400,33 @@ struct Scene {
         }
         return f.str();
     }
-    void save(const std::string& path) const {
-        std::ofstream f(path);
-        f << serialize();
+    bool save(const std::string& path) const {
+        std::ofstream f(path, std::ios::binary);
+        if (!f) return false;
+        const std::string data = serialize();
+        f.write(data.data(), (std::streamsize)data.size());
+        return f.good();
+    }
+
+    // Save persistent level state without runtime-owned entities (players and their attached objects).
+    bool saveRuntime(const std::string& path) const {
+        Scene persistent = *this;
+        std::unordered_set<int> transient;
+        for (const auto& [id, entity] : persistent.ents)
+            if (entity.owner >= 0) transient.insert(id);
+
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& [id, entity] : persistent.ents) {
+                if (!transient.count(id) && transient.count(entity.parent)) {
+                    transient.insert(id);
+                    changed = true;
+                }
+            }
+        }
+        for (int id : transient) persistent.ents.erase(id);
+        return persistent.save(path);
     }
     bool load(const std::string& path) {
         std::string data; if (!vfs::read(path, data)) return false;   // с диска или из архива внутри exe
