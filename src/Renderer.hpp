@@ -778,13 +778,13 @@ void main() {
                 target.lastFrame = planarFrame;
                 float screenArea = 0.f, distanceSq = 0.f;
                 if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
-                const bool periodicRefresh = (planarFrame % 30ull) == 0ull;
+                const uint64_t age = target.lastCaptureFrame ? planarFrame - target.lastCaptureFrame : 120ull;
+                const bool periodicRefresh = !target.lastCaptureFrame || age >= 30ull;
                 const bool needsCapture = !target.color ||
                     target.cameraHash != cameraHash ||
                     target.sceneHash != sceneHash ||
                     periodicRefresh;
                 if (!needsCapture) continue;
-                const uint64_t age = target.lastCaptureFrame ? planarFrame - target.lastCaptureFrame : 120ull;
                 const float agePriority = (float)std::min<uint64_t>(age, 120ull) * 0.01f;
                 const float distancePriority = 1.f / (1.f + distanceSq * 0.0001f);
                 const float priority = screenArea * distancePriority + agePriority;
