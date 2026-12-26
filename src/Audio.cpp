@@ -41,6 +41,7 @@ struct AudioSystem::Impl {
         bool decoderReady = false;
         bool soundReady = false;
         bool spatial = false;
+        float currentVolume = 1.f;
         float fadeStartVolume = 1.f;
         float fadeTargetVolume = 1.f;
         std::chrono::steady_clock::time_point fadeStarted{};
@@ -226,7 +227,8 @@ uint64_t AudioSystem::play(const std::string& assetPath, AudioBus bus,
         return 0;
     }
     voice->soundReady = true;
-    ma_sound_set_volume(&voice->sound, clampVolume(volume));
+    voice->currentVolume = clampVolume(volume);
+    ma_sound_set_volume(&voice->sound, voice->currentVolume);
     ma_sound_set_looping(&voice->sound, looping ? MA_TRUE : MA_FALSE);
 
     const uint64_t id = impl->nextVoiceId++;
@@ -345,8 +347,9 @@ void AudioSystem::fade(uint64_t voiceId, float targetVolume, float durationSecon
     auto& voice = *it->second;
     targetVolume = clampVolume(targetVolume);
     durationSeconds = std::isfinite(durationSeconds) ? std::max(0.f, durationSeconds) : 0.f;
-    const float currentVolume = ma_sound_get_volume(&voice.sound);
+    const float currentVolume = voice.currentVolume;
     if (durationSeconds <= 0.f) {
+        voice.currentVolume = targetVolume;
         ma_sound_set_volume(&voice.sound, targetVolume);
         voice.fading = false;
         if (stopAtEnd && targetVolume <= 0.f) {
@@ -416,6 +419,7 @@ void AudioSystem::update() {
                 ? std::clamp(elapsed / voice.fadeDuration, 0.f, 1.f) : 1.f;
             const float volume = voice.fadeStartVolume +
                 (voice.fadeTargetVolume - voice.fadeStartVolume) * t;
+            voice.currentVolume = volume;
             ma_sound_set_volume(&voice.sound, volume);
             if (t >= 1.f) {
                 voice.fading = false;
