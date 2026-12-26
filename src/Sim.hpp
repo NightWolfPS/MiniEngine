@@ -13,6 +13,7 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
 // Симуляция игры: сцена + физика + Lua + триггеры. Используется и в одиночной игре, и на сервере.
 struct Sim {
@@ -24,6 +25,13 @@ struct Sim {
     std::unordered_map<int, uint64_t> audioSourceVoices; // entity id -> managed spatial voice
     std::unordered_set<int> audioSourceStarted;          // prevents one-shot sources from auto-restarting
     std::vector<uint64_t> sceneAudioVoices;               // music and non-spatial ambience for the active scene
+    std::string currentMusicState;
+    uint64_t currentMusicVoice = 0;
+    size_t currentMusicTrack = 0;
+    std::unordered_map<uint64_t, uint64_t> triggerAudioVoices;
+    std::unordered_set<int> triggerAudioFired;
+    struct PendingAudioTrigger { uint64_t key = 0; int triggerId = -1, bodyId = -1; float remaining = 0.f; };
+    std::vector<PendingAudioTrigger> pendingAudioTriggers;
     std::unordered_set<int> started;
     std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
@@ -60,6 +68,11 @@ struct Sim {
     void clearAudioSources();
     void startSceneAudio();
     void fadeOutSceneAudio(float durationSeconds);
+    bool setMusicState(const std::string& name);
+    void playMusicTrack(size_t index);
+    void updateMusicPlaylist();
+    void playTriggerAudio(int triggerId, int bodyId, uint64_t key);
+    void updatePendingAudioTriggers(float dt);
     void playAudioSource(int id);
     void stopAudioSource(int id);
     void call(int id, const char* fn, float arg, bool hasArg);
@@ -452,6 +465,7 @@ LF(l_audio_stop) {
     if (S->audio) S->audio->stop((uint64_t)luaL_checkinteger(L, 1));
     return 0;
 }
+LF(l_audio_set_music_state) { S->setMusicState(luaL_checkstring(L, 1)); return 0; }
 LF(l_audio_stop_all) { if (S->audio) S->audio->stopAll(); return 0; }
 LF(l_audio_set_master_volume) {
     float volume = (float)luaL_checknumber(L, 1);
@@ -575,6 +589,9 @@ LF(l_player_audio_event) {
 
 inline void Sim::startSceneAudio() {
     sceneAudioVoices.clear();
+    currentMusicState.clear();
+    currentMusicVoice = 0;
+    currentMusicTrack = 0;
     if (!audio || !audio->isReady()) return;
 
     auto start = [&](const std::string& path, AudioBus bus, float volume,
@@ -588,13 +605,108 @@ inline void Sim::startSceneAudio() {
         if (fadeIn > 0.f) audio->fade(id, volume, fadeIn, false);
     };
 
-    start(scene.musicPath, AudioBus::Music, scene.musicVolume,
-          scene.musicLooping, scene.musicFadeIn);
+    if (!scene.defaultMusicState.empty() && setMusicState(scene.defaultMusicState)) {
+        // The selected state owns the music channel for this scene.
+    } else {
+        start(scene.musicPath, AudioBus::Music, scene.musicVolume,
+              scene.musicLooping, scene.musicFadeIn);
+    }
     start(scene.ambiencePath, AudioBus::Environment, scene.ambienceVolume,
           scene.ambienceLooping, scene.ambienceFadeIn);
     for (const auto& layer : scene.ambienceLayers)
         start(layer.path, AudioBus::Environment, layer.volume, layer.looping,
               scene.ambienceFadeIn);
+}
+
+inline bool Sim::setMusicState(const std::string& name) {
+    if (name.empty()) return false;
+    auto it = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
+        [&](const SceneMusicState& state) { return state.name == name; });
+    if (it == scene.musicStates.end() || it->tracks.empty()) return false;
+    if (currentMusicState == name && currentMusicVoice && audio && audio->isPlaying(currentMusicVoice))
+        return true;
+    const float fade = std::clamp(std::isfinite(it->fadeSeconds) ? it->fadeSeconds : 0.f, 0.f, 30.f);
+    if (audio && audio->isReady() && currentMusicVoice)
+        audio->fade(currentMusicVoice, 0.f, fade, true);
+    currentMusicState = name;
+    currentMusicTrack = 0;
+    playMusicTrack(0);
+    return true;
+}
+
+inline void Sim::playMusicTrack(size_t index) {
+    currentMusicVoice = 0;
+    auto state = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
+        [&](const SceneMusicState& item) { return item.name == currentMusicState; });
+    if (state == scene.musicStates.end() || state->tracks.empty()) return;
+    currentMusicTrack = index % state->tracks.size();
+    const auto& track = state->tracks[currentMusicTrack];
+    if (!audio || !audio->isReady() || track.path.empty()) return;
+    const float volume = std::clamp(std::isfinite(track.volume) ? track.volume : 1.f, 0.f, 1.f);
+    const float fade = std::clamp(std::isfinite(state->fadeSeconds) ? state->fadeSeconds : 0.f, 0.f, 30.f);
+    const uint64_t voice = audio->play(track.path, AudioBus::Music, fade > 0.f ? 0.f : volume, track.looping);
+    if (!voice) return;
+    currentMusicVoice = voice;
+    sceneAudioVoices.push_back(voice);
+    if (fade > 0.f) audio->fade(voice, volume, fade, false);
+}
+
+inline void Sim::updateMusicPlaylist() {
+    if (currentMusicState.empty() || !currentMusicVoice || !audio || !audio->isReady() ||
+        audio->isPlaying(currentMusicVoice)) return;
+    auto state = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
+        [&](const SceneMusicState& item) { return item.name == currentMusicState; });
+    if (state == scene.musicStates.end() || state->tracks.empty()) {
+        currentMusicVoice = 0;
+        return;
+    }
+    const size_t count = state->tracks.size();
+    size_t next = currentMusicTrack;
+    if (state->randomOrder && count > 1) {
+        next = static_cast<size_t>(std::rand()) % count;
+        if (next == currentMusicTrack) next = (next + 1) % count;
+    } else {
+        next = (currentMusicTrack + 1) % count;
+    }
+    playMusicTrack(next);
+}
+
+inline void Sim::playTriggerAudio(int triggerId, int bodyId, uint64_t key) {
+    Entity* trigger = scene.get(triggerId);
+    Entity* body = scene.get(bodyId);
+    if (!trigger || !body || body->owner < 0) return;
+    if (trigger->triggerAudioOnce && triggerAudioFired.count(triggerId)) return;
+    if (trigger->action == "music_state") {
+        if (setMusicState(trigger->triggerMusicState)) triggerAudioFired.insert(triggerId);
+        return;
+    }
+    if (trigger->action != "play_audio" || trigger->triggerAudioPath.empty()) return;
+    triggerAudioFired.insert(triggerId);
+    if (!audio || !audio->isReady()) return;
+    AudioBus bus = trigger->triggerAudioBus == "music" ? AudioBus::Music :
+        trigger->triggerAudioBus == "environment" ? AudioBus::Environment : AudioBus::Effects;
+    const float volume = std::clamp(std::isfinite(trigger->triggerAudioVolume) ? trigger->triggerAudioVolume : 1.f, 0.f, 1.f);
+    uint64_t voice = 0;
+    if (trigger->triggerAudioSpatial) {
+        const glm::vec3 position(scene.world(*trigger)[3]);
+        voice = audio->play3D(trigger->triggerAudioPath, bus,
+            position.x, position.y, position.z, volume, trigger->triggerAudioLooping,
+            1.f, 30.f, 1.f);
+    } else {
+        voice = audio->play(trigger->triggerAudioPath, bus, volume, trigger->triggerAudioLooping);
+    }
+    if (voice) triggerAudioVoices[key] = voice;
+}
+
+inline void Sim::updatePendingAudioTriggers(float dt) {
+    for (auto it = pendingAudioTriggers.begin(); it != pendingAudioTriggers.end();) {
+        if (!inside.count(it->key)) { it = pendingAudioTriggers.erase(it); continue; }
+        it->remaining -= std::max(0.f, dt);
+        if (it->remaining <= 0.f) {
+            playTriggerAudio(it->triggerId, it->bodyId, it->key);
+            it = pendingAudioTriggers.erase(it);
+        } else ++it;
+    }
 }
 
 inline void Sim::fadeOutSceneAudio(float durationSeconds) {
@@ -688,6 +800,7 @@ inline void Sim::start() {
         {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
         {"set_master_volume", l_audio_set_master_volume}, {"set_bus_volume", l_audio_set_bus_volume},
         {"set_equalizer", l_audio_set_equalizer},
+        {"set_music_state", l_audio_set_music_state},
         {"play_3d", l_audio_play_3d}, {"set_position", l_audio_set_position},
         {nullptr, nullptr}};
     luaL_newlib(L, audioFns); lua_setglobal(L, "audio");
@@ -809,6 +922,14 @@ inline void Sim::fire(int tid, int bid) {
     Entity* t = scene.get(tid); Entity* b = scene.get(bid); if (!t || !b) return;
     bool player = b->owner >= 0;
     if (t->action == "next_level") { if (player) pendingScene = t->target.empty() ? scene.nextScene : t->target; }
+    else if (t->action == "play_audio" || t->action == "music_state") {
+        if (!player) return;
+        if (t->triggerAudioOnce && triggerAudioFired.count(tid)) return;
+        const uint64_t key = triggerKey(tid, bid);
+        const float delay = std::clamp(std::isfinite(t->triggerAudioDelay) ? t->triggerAudioDelay : 0.f, 0.f, 60.f);
+        if (delay > 0.f) pendingAudioTriggers.push_back({key, tid, bid, delay});
+        else playTriggerAudio(tid, bid, key);
+    }
     else if (t->action == "respawn") {
         if (player) {
             b->pos = nextSpawn();
@@ -839,7 +960,18 @@ inline void Sim::triggers() {
         const glm::vec3 triggerCenter = glm::vec3(scene.world(*T)[3]);
         bool in = phys.overlapsBox(triggerCenter, glm::abs(T->scale) * 0.5f,
                                    T->rot, t, b);
-        if (!in) { inside.erase(key); continue; }
+        if (!in) {
+            inside.erase(key);
+            pendingAudioTriggers.erase(std::remove_if(pendingAudioTriggers.begin(), pendingAudioTriggers.end(),
+                [&](const PendingAudioTrigger& pending) { return pending.key == key; }), pendingAudioTriggers.end());
+            auto voice = triggerAudioVoices.find(key);
+            if (voice != triggerAudioVoices.end()) {
+                if (T->triggerAudioStopOnExit && audio && audio->isReady())
+                    audio->fade(voice->second, 0.f, T->triggerAudioFadeOut, true);
+                triggerAudioVoices.erase(voice);
+            }
+            continue;
+        }
         if (!inside.insert(key).second) continue;
         fire(t, b);
         if (!pendingScene.empty()) return;
@@ -994,6 +1126,8 @@ inline void Sim::update(float dt) {
     }
     phys.step(dt); time += dt;
     triggers();
+    updatePendingAudioTriggers(dt);
+    updateMusicPlaylist();
     updateAudioSources();
     if (!pendingScene.empty()) { std::string p = pendingScene; pendingScene.clear(); switchScene(p); }
 }
