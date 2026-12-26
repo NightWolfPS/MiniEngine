@@ -23,7 +23,7 @@ struct Sim {
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
     std::string scenePath;
-    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Physics, Activating, Complete, Failed };
+    enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Physics, Activating, Complete, Failed };
     SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
     std::string loadingScenePath, sceneLoadError;
     std::unique_ptr<Scene> stagedScene;
@@ -61,6 +61,14 @@ struct Sim {
     void processSceneTransition();
     bool saveCurrentScene() const;
     bool isSceneLoading() const { return sceneLoadPhase != SceneLoadPhase::Idle && sceneLoadPhase != SceneLoadPhase::Failed; }
+    bool needsSceneResourcePreparation() const { return sceneLoadPhase == SceneLoadPhase::Resources && stagedScene != nullptr; }
+    Scene* getStagedScene() { return stagedScene.get(); }
+    void completeSceneResourcePreparation() {
+        if (sceneLoadPhase == SceneLoadPhase::Resources) {
+            sceneLoadProgress = 0.7f;
+            sceneLoadPhase = SceneLoadPhase::Physics;
+        }
+    }
     float getSceneLoadProgress() const { return sceneLoadProgress; }
     const std::string& getSceneLoadError() const { return sceneLoadError; }
     const char* getSceneLoadStage() const {
@@ -68,6 +76,7 @@ struct Sim {
             case SceneLoadPhase::Saving: return "Saving current scene...";
             case SceneLoadPhase::Reading: return "Reading scene...";
             case SceneLoadPhase::Geometry: return "Preparing geometry...";
+            case SceneLoadPhase::Resources: return "Loading materials and GPU resources...";
             case SceneLoadPhase::Physics: return "Building physics...";
             case SceneLoadPhase::Activating: return "Activating scene...";
             case SceneLoadPhase::Complete: return "Ready";
@@ -598,8 +607,11 @@ inline void Sim::processSceneTransition() {
 
         case SceneLoadPhase::Geometry:
             ensureRooms(*stagedScene);
-            sceneLoadProgress = 0.55f;
-            sceneLoadPhase = SceneLoadPhase::Physics;
+            sceneLoadProgress = 0.5f;
+            sceneLoadPhase = SceneLoadPhase::Resources;
+            return;
+
+        case SceneLoadPhase::Resources:
             return;
 
         case SceneLoadPhase::Physics:
@@ -612,7 +624,7 @@ inline void Sim::processSceneTransition() {
             spawnIdx = 0;
             rejoined.clear();
             phys.sync(true);
-            sceneLoadProgress = 0.8f;
+            sceneLoadProgress = 0.85f;
             sceneLoadPhase = SceneLoadPhase::Activating;
             return;
 
