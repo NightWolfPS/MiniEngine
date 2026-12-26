@@ -339,6 +339,13 @@ void AudioSystem::stop(uint64_t voiceId) {
     impl->voices.erase(it);
 }
 
+bool AudioSystem::isPlaying(uint64_t voiceId) const {
+    if (!impl || !impl->ready || voiceId == 0) return false;
+    const auto it = impl->voices.find(voiceId);
+    return it != impl->voices.end() && it->second->soundReady &&
+           ma_sound_is_playing(&it->second->sound);
+}
+
 void AudioSystem::fade(uint64_t voiceId, float targetVolume, float durationSeconds, bool stopAtEnd) {
     if (!impl || !impl->ready) return;
     auto it = impl->voices.find(voiceId);
