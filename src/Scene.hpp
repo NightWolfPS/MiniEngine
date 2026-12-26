@@ -66,6 +66,11 @@ struct Entity {
     std::string audioSource, audioBus = "environment";
     float audioVolume = 1.f, audioMinDistance = 1.f, audioMaxDistance = 30.f, audioRolloff = 1.f;
     bool audioLooping = true;
+    // Trigger audio action settings. Kept on the trigger entity and serialized with the scene.
+    std::string triggerAudioPath, triggerMusicState, triggerAudioBus = "effects";
+    float triggerAudioVolume = 1.f, triggerAudioDelay = 0.f, triggerAudioFadeOut = 0.5f;
+    bool triggerAudioLooping = false, triggerAudioSpatial = false;
+    bool triggerAudioStopOnExit = false, triggerAudioOnce = false;
     glm::vec3 pos{0}, rot{0}, scale{1}, color{0.8f}, vel{0};
     bool body = false, dynamic = false, lockrot = false; float mass = 1, intensity = 1, range = 12;
     bool cameraSpace = false; // Legacy: рендер в camera-space.
@@ -139,6 +144,19 @@ struct SceneAudioLayer {
     bool looping = true;
 };
 
+struct SceneMusicTrack {
+    std::string path;
+    float volume = 1.f;
+    bool looping = true;
+};
+
+struct SceneMusicState {
+    std::string name = "Exploration";
+    std::vector<SceneMusicTrack> tracks;
+    float fadeSeconds = 1.f;
+    bool randomOrder = false;
+};
+
 struct Scene {
     // Scene-wide, non-spatial audio. Paths are relative to the project VFS.
     std::string musicPath, ambiencePath;
@@ -146,6 +164,8 @@ struct Scene {
     bool musicLooping = true, ambienceLooping = true;
     float musicFadeIn = 1.f, ambienceFadeIn = 1.f, audioFadeOut = 1.f;
     std::array<SceneAudioLayer, 4> ambienceLayers{};
+    std::string defaultMusicState;
+    std::vector<SceneMusicState> musicStates;
     std::unordered_map<int, Entity> ents;
     int next = 1;
     std::string gameScript = "scripts/game.lua", nextScene;   // nextScene: куда ведёт "конец уровня" без явной цели
@@ -326,7 +346,18 @@ struct Scene {
           << " musicloop=" << (int)musicLooping << " ambience=" << enc(ambiencePath)
           << " ambiencevol=" << ambienceVolume << " ambienceloop=" << (int)ambienceLooping
           << " musicfade=" << musicFadeIn << " ambiencefade=" << ambienceFadeIn
-          << " fadeout=" << audioFadeOut << "\n";
+          << " fadeout=" << audioFadeOut << " defaultstate=" << enc(defaultMusicState) << "\n";
+        for (size_t stateIndex = 0; stateIndex < musicStates.size(); ++stateIndex) {
+            const auto& state = musicStates[stateIndex];
+            f << "music_state index=" << stateIndex << " name=" << enc(state.name)
+              << " fade=" << state.fadeSeconds << " random=" << (int)state.randomOrder << "\n";
+            for (size_t trackIndex = 0; trackIndex < state.tracks.size(); ++trackIndex) {
+                const auto& track = state.tracks[trackIndex];
+                f << "music_track state=" << stateIndex << " index=" << trackIndex
+                  << " path=" << enc(track.path) << " volume=" << track.volume
+                  << " looping=" << (int)track.looping << "\n";
+            }
+        }
         for (size_t i = 0; i < ambienceLayers.size(); ++i) {
             const auto& layer = ambienceLayers[i];
             f << "ambience_layer index=" << i << " path=" << enc(layer.path)
@@ -359,7 +390,12 @@ struct Scene {
               << " audio=" << enc(e.audioSource) << " abus=" << tok(e.audioBus)
               << " avol=" << e.audioVolume << " aloop=" << (int)e.audioLooping
               << " amin=" << e.audioMinDistance << " amax=" << e.audioMaxDistance
-              << " aroll=" << e.audioRolloff;
+              << " aroll=" << e.audioRolloff
+              << " tapath=" << enc(e.triggerAudioPath) << " tastate=" << enc(e.triggerMusicState)
+              << " tabus=" << tok(e.triggerAudioBus) << " tavol=" << e.triggerAudioVolume
+              << " tadelay=" << e.triggerAudioDelay << " tafade=" << e.triggerAudioFadeOut
+              << " taloop=" << (int)e.triggerAudioLooping << " taspatial=" << (int)e.triggerAudioSpatial
+              << " tastop=" << (int)e.triggerAudioStopOnExit << " taonce=" << (int)e.triggerAudioOnce;
             for (int i = 0; i < 6; i++) if (!e.faces[i].empty()) f << " face" << i << "=" << layersStr(e.faces[i]);
             for (int i = 0; i < 6; i++) if (!e.innerFaces[i].empty()) f << " iface" << i << "=" << layersStr(e.innerFaces[i]);
             f << "\n";
@@ -539,6 +575,43 @@ struct Scene {
                     else if (k == "musicfade") musicFadeIn = std::clamp(std::stof(v), 0.f, 30.f);
                     else if (k == "ambiencefade") ambienceFadeIn = std::clamp(std::stof(v), 0.f, 30.f);
                     else if (k == "fadeout") audioFadeOut = std::clamp(std::stof(v), 0.f, 30.f);
+                    else if (k == "defaultstate") defaultMusicState = dec(v);
+                }
+            }
+            else if (t == "music_state") {
+                size_t index = musicStates.size();
+                SceneMusicState state;
+                std::string w;
+                while (s >> w) {
+                    const auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "index") index = static_cast<size_t>(std::stoul(v));
+                    else if (k == "name") state.name = dec(v);
+                    else if (k == "fade") state.fadeSeconds = std::clamp(std::stof(v), 0.f, 30.f);
+                    else if (k == "random") state.randomOrder = v == "1";
+                }
+                if (index < 256) {
+                    if (musicStates.size() <= index) musicStates.resize(index + 1);
+                    musicStates[index] = std::move(state);
+                }
+            }
+            else if (t == "music_track") {
+                size_t stateIndex = musicStates.size(), trackIndex = 0;
+                SceneMusicTrack track;
+                std::string w;
+                while (s >> w) {
+                    const auto p = w.find('='); if (p == std::string::npos) continue;
+                    const std::string k = w.substr(0, p), v = w.substr(p + 1);
+                    if (k == "state") stateIndex = static_cast<size_t>(std::stoul(v));
+                    else if (k == "index") trackIndex = static_cast<size_t>(std::stoul(v));
+                    else if (k == "path") track.path = dec(v);
+                    else if (k == "volume") track.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "looping") track.looping = v == "1";
+                }
+                if (stateIndex < musicStates.size() && trackIndex < 1024) {
+                    auto& tracks = musicStates[stateIndex].tracks;
+                    if (tracks.size() <= trackIndex) tracks.resize(trackIndex + 1);
+                    tracks[trackIndex] = std::move(track);
                 }
             }
             else if (t == "ambience_layer") {
@@ -590,6 +663,16 @@ struct Scene {
                     else if (k == "amin") e.audioMinDistance = std::clamp(std::stof(v), 0.01f, 100000.f);
                     else if (k == "amax") e.audioMaxDistance = std::clamp(std::stof(v), 0.02f, 100000.f);
                     else if (k == "aroll") e.audioRolloff = std::clamp(std::stof(v), 0.f, 10.f);
+                    else if (k == "tapath") e.triggerAudioPath = dec(v);
+                    else if (k == "tastate") e.triggerMusicState = dec(v);
+                    else if (k == "tabus") e.triggerAudioBus = untok(v);
+                    else if (k == "tavol") e.triggerAudioVolume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "tadelay") e.triggerAudioDelay = std::clamp(std::stof(v), 0.f, 60.f);
+                    else if (k == "tafade") e.triggerAudioFadeOut = std::clamp(std::stof(v), 0.f, 30.f);
+                    else if (k == "taloop") e.triggerAudioLooping = v == "1";
+                    else if (k == "taspatial") e.triggerAudioSpatial = v == "1";
+                    else if (k == "tastop") e.triggerAudioStopOnExit = v == "1";
+                    else if (k == "taonce") e.triggerAudioOnce = v == "1";
                     else if (k.size() == 5 && k.compare(0, 4, "face") == 0 && k[4] >= '0' && k[4] <= '5') e.faces[k[4] - '0'] = parseLayers(v);
                     else if (k.size() == 6 && k.compare(0, 5, "iface") == 0 && k[5] >= '0' && k[5] <= '5') e.innerFaces[k[5] - '0'] = parseLayers(v);
                 }
