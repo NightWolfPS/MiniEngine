@@ -324,10 +324,17 @@ struct Renderer {
                     }
                     break;
                 case ScenePrepareTask::Type::Texture:
-                    if (!resources.uploadDecodedTexture(task.path)) continue;
+                    if (!resources.uploadDecodedTexture(task.path)) {
+                        if (resources.textureUploadProgress(task.path) > 0.f) ++processed;
+                        continue;
+                    }
                     break;
                 case ScenePrepareTask::Type::Environment:
-                    if (!prepareEnvironmentStep(task.path)) continue;
+                    if (!prepareEnvironmentStep(task.path)) {
+                        auto it = environmentBuilds.find(task.path);
+                        if (it != environmentBuilds.end()) ++processed;
+                        continue;
+                    }
                     break;
                 case ScenePrepareTask::Type::RoomMesh:
                     if (task.rooms) roomMesh(*task.rooms, task.index);
