@@ -20,7 +20,6 @@ struct Renderer {
     struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
-    size_t planarUpdateCursor = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
@@ -722,8 +721,7 @@ void main() {
             orderedPlanarKeys.reserve(planarPlanes.size());
             for (const auto& entry : planarPlanes) orderedPlanarKeys.push_back(entry.first);
             std::sort(orderedPlanarKeys.begin(), orderedPlanarKeys.end());
-            // Mark every currently used target as active, including targets waiting
-            // in the round-robin queue, so a large mirror set is never evicted.
+            // Keep every currently used target alive, even while it is outside the view.
             for (uint64_t key : orderedPlanarKeys) {
                 auto targetIt = planarTargets.find(key);
                 if (targetIt != planarTargets.end()) targetIt->second.lastFrame = planarFrame;
