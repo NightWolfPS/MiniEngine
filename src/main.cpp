@@ -2432,9 +2432,28 @@ int main(int argc, char** argv) {
                         if (ImGui::Button("Edit Player Settings...")) playerSettingsOpen = true;
                     } else if (e->type == "trigger") {
                         ImGui::DragFloat3("Size", &e->scale.x, 0.05f);
-                        strCombo("Action", e->action, {"next_level", "respawn", "lua"});
+                        strCombo("Action", e->action, {"next_level", "respawn", "lua", "play_audio", "music_state"});
                         if (e->action == "next_level") { sceneCombo("Target scene", e->target, sceneFiles); ImGui::TextUnformatted("Empty target = scene's 'Next scene'"); }
                         else if (e->action == "respawn") ImGui::TextUnformatted("Player -> spawn point.\nOther bodies are destroyed.");
+                        else if (e->action == "play_audio") {
+                            ImGui::TextDisabled("Plays when a player enters this trigger.");
+                            textField("OGG audio file", e->triggerAudioPath);
+                            strCombo("Audio bus", e->triggerAudioBus, {"effects", "environment", "music"});
+                            ImGui::SliderFloat("Volume", &e->triggerAudioVolume, 0.f, 1.f);
+                            ImGui::Checkbox("Loop playback", &e->triggerAudioLooping);
+                            ImGui::Checkbox("Spatial 3D sound", &e->triggerAudioSpatial);
+                            ImGui::DragFloat("Start delay (s)", &e->triggerAudioDelay, 0.05f, 0.f, 60.f);
+                            ImGui::Checkbox("Stop/fade when player exits", &e->triggerAudioStopOnExit);
+                            if (e->triggerAudioStopOnExit)
+                                ImGui::DragFloat("Exit fade (s)", &e->triggerAudioFadeOut, 0.05f, 0.f, 30.f);
+                            ImGui::Checkbox("Trigger only once", &e->triggerAudioOnce);
+                        }
+                        else if (e->action == "music_state") {
+                            std::vector<std::string> stateNames;
+                            for (const auto& state : edit.musicStates) stateNames.push_back(state.name);
+                            strCombo("Music state", e->triggerMusicState, stateNames);
+                            ImGui::TextDisabled("Changes the active scene music state.");
+                        }
                         else ImGui::TextUnformatted("Calls on_trigger(trigger_id, body_id)\nin game script.");
                     }
                     int requestedParent = e->parent;
@@ -2569,6 +2588,51 @@ int main(int argc, char** argv) {
                             ImGui::TreePop();
                         }
                         ImGui::PopID();
+                    }
+
+                    ImGui::SeparatorText("Music states / playlists");
+                    std::vector<std::string> musicStateNames;
+                    for (const auto& state : edit.musicStates) musicStateNames.push_back(state.name);
+                    strCombo("Default music state", edit.defaultMusicState, musicStateNames);
+                    int removeMusicState = -1;
+                    for (size_t stateIndex = 0; stateIndex < edit.musicStates.size(); ++stateIndex) {
+                        auto& state = edit.musicStates[stateIndex];
+                        ImGui::PushID((int)stateIndex);
+                        if (ImGui::TreeNode(state.name.c_str())) {
+                            textField("State name", state.name);
+                            ImGui::DragFloat("Crossfade (s)", &state.fadeSeconds, 0.05f, 0.f, 30.f, "%.2f");
+                            ImGui::Checkbox("Shuffle tracks", &state.randomOrder);
+                            int removeTrack = -1;
+                            for (size_t trackIndex = 0; trackIndex < state.tracks.size(); ++trackIndex) {
+                                auto& track = state.tracks[trackIndex];
+                                ImGui::PushID((int)trackIndex);
+                                ImGui::Separator();
+                                ImGui::Text("Track %d", (int)trackIndex + 1);
+                                textField("OGG file", track.path);
+                                ImGui::SliderFloat("Volume", &track.volume, 0.f, 1.f);
+                                ImGui::Checkbox("Loop", &track.looping);
+                                if (ImGui::SmallButton("Remove track")) removeTrack = (int)trackIndex;
+                                ImGui::PopID();
+                            }
+                            if (removeTrack >= 0) state.tracks.erase(state.tracks.begin() + removeTrack);
+                            if (ImGui::Button("Add track")) state.tracks.push_back(SceneMusicTrack{});
+                            ImGui::SameLine();
+                            if (ImGui::Button("Remove state")) removeMusicState = (int)stateIndex;
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+                    if (removeMusicState >= 0) {
+                        const std::string removedName = edit.musicStates[(size_t)removeMusicState].name;
+                        edit.musicStates.erase(edit.musicStates.begin() + removeMusicState);
+                        if (edit.defaultMusicState == removedName) edit.defaultMusicState.clear();
+                        for (auto& entity : edit.ents)
+                            if (entity.second.triggerMusicState == removedName) entity.second.triggerMusicState.clear();
+                    }
+                    if (ImGui::Button("Add music state")) {
+                        SceneMusicState state;
+                        state.name = "Music State " + std::to_string(edit.musicStates.size() + 1);
+                        edit.musicStates.push_back(std::move(state));
                     }
 
                     ImGui::Separator();
