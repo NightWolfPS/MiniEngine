@@ -410,6 +410,7 @@ struct Renderer {
         RoomData* rooms = nullptr;
         size_t index = 0;
         std::string path;
+        const MeshData* meshData = nullptr;
     };
     Scene* scenePrepareTarget = nullptr;
     std::vector<ScenePrepareTask> scenePrepareTasks;
@@ -484,13 +485,15 @@ struct Renderer {
         const size_t budget = std::max<size_t>(1, maxTasks);
         for (size_t i = 0; i < scenePrepareTasks.size() && processed < budget; ++i) {
             if (scenePrepareDone[i]) continue;
-            const ScenePrepareTask& task = scenePrepareTasks[i];
+            ScenePrepareTask& task = scenePrepareTasks[i];
             switch (task.type) {
                 case ScenePrepareTask::Type::Mesh:
                     if (task.entity) {
-                        const MeshData& md = getMesh(*task.entity);
-                        task.path = md.key;
-                        if (!prepareMeshStep(md)) { ++processed; continue; }
+                        if (!task.meshData) {
+                            task.meshData = &getMesh(*task.entity);
+                            task.path = task.meshData->key;
+                        }
+                        if (!prepareMeshStep(*task.meshData)) { ++processed; continue; }
                     }
                     break;
                 case ScenePrepareTask::Type::Texture:
