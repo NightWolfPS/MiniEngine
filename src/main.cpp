@@ -1161,6 +1161,9 @@ int main(int argc, char** argv) {
     int myEnt = -1, sel = -1;
     std::unordered_set<int> selectedEntities;
     std::vector<Entity> entityClipboard;
+    bool hierarchyOpen = true, surfacePropertiesOpen = true, inspectorOpen = true;
+    bool scenesOpen = true, texturesOpen = true, levelGraphOpen = true;
+    bool projectBuildOpen = true, uiEditorOpen = true;
     bool createObjectsOpen = true, booleanWindowOpen = true, playerSettingsOpen = false;
     std::string menu, curGameScene, status; double statusUntil = 0;
     struct ConsoleEntry { double time = 0.0; std::string level, message; };
@@ -1771,10 +1774,20 @@ int main(int argc, char** argv) {
                 }
                 if (ImGui::MenuItem("BUILD GAME (exe)")) doBuild = true;
                 if (ImGui::BeginMenu("Window")) {
-                    ImGui::MenuItem("Console", nullptr, &consoleOpen);
+                    ImGui::MenuItem("Hierarchy", nullptr, &hierarchyOpen);
+                    ImGui::MenuItem("Inspector", nullptr, &inspectorOpen);
+                    ImGui::MenuItem("Surface Properties", nullptr, &surfacePropertiesOpen);
+                    ImGui::Separator();
+                    ImGui::MenuItem("Scenes", nullptr, &scenesOpen);
+                    ImGui::MenuItem("Textures", nullptr, &texturesOpen);
+                    ImGui::MenuItem("Level graph", nullptr, &levelGraphOpen);
+                    ImGui::MenuItem("Project / Build", nullptr, &projectBuildOpen);
+                    ImGui::MenuItem("UI editor (menus)", nullptr, &uiEditorOpen);
+                    ImGui::Separator();
                     ImGui::MenuItem("Create Objects", nullptr, &createObjectsOpen);
                     ImGui::MenuItem("Boolean Operations", nullptr, &booleanWindowOpen);
                     ImGui::MenuItem("Player Settings", nullptr, &playerSettingsOpen);
+                    ImGui::MenuItem("Console", nullptr, &consoleOpen);
                     ImGui::EndMenu();
                 }
                 ImGui::Text("   Scene: %s | RMB + WASDQE: camera | Esc in game: pause menu", curPath.c_str()); ImGui::EndMainMenuBar();
@@ -1783,7 +1796,7 @@ int main(int argc, char** argv) {
                 glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
 
                 ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Hierarchy");
+                ImGui::Begin("Hierarchy", &hierarchyOpen);
                 if (ImGui::Button("Undo  (Ctrl+Z)")) undoScene();
                 ImGui::SameLine(); if (ImGui::Button("Redo  (Ctrl+Y)")) redoScene();
                 ImGui::Separator();
@@ -1824,7 +1837,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
 
                 // Физический тип и PBR-карты назначаются независимо от albedo-слоёв.
-                if (polygonPaintMode && selectedSurfaceEntity >= 0 && selectedSurfaceId >= 0) {
+                if (surfacePropertiesOpen && polygonPaintMode && selectedSurfaceEntity >= 0 && selectedSurfaceId >= 0) {
                     Entity* surfaceEntity = edit.get(selectedSurfaceEntity);
                     if (surfaceEntity) {
                         const size_t sid = static_cast<size_t>(selectedSurfaceId);
@@ -1833,7 +1846,7 @@ int main(int argc, char** argv) {
                         SurfaceProperties& properties = surfaceEntity->surfaceProperties[sid];
                         ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
                         ImGui::SetNextWindowSize(ImVec2(360, 500), ImGuiCond_FirstUseEver);
-                        ImGui::Begin("Surface Properties");
+                        ImGui::Begin("Surface Properties", &surfacePropertiesOpen);
                         ImGui::Text("%s / surface %d", surfaceEntity->name.c_str(), selectedSurfaceId);
                         if (strCombo("Surface type", properties.type,
                             {"concrete", "stone", "wood", "metal", "ice", "dirt", "sand", "grass"})) {
@@ -1849,9 +1862,9 @@ int main(int argc, char** argv) {
                         ImGui::SliderFloat("Roughness", &properties.roughness, 0.04f, 1.f, "%.2f");
                         ImGui::SliderFloat("Reflection strength", &properties.reflectionStrength, 0.f, 1.f, "%.2f");
                         std::string reflectionModeLabel = properties.reflectionMode == 1 ? "Cubemap (HDRI)" :
-                            (properties.reflectionMode == 2 ? "Planar (camera)" : "Screen-space (SSR)");
+                            (properties.reflectionMode == 2 ? "Planar (camera)" : "Off");
                         if (strCombo("Reflection mode", reflectionModeLabel,
-                            {"Screen-space (SSR)", "Cubemap (HDRI)", "Planar (camera)"}))
+                            {"Off", "Cubemap (HDRI)", "Planar (camera)"}))
                             properties.reflectionMode = reflectionModeLabel == "Cubemap (HDRI)" ? 1 :
                                 (reflectionModeLabel == "Planar (camera)" ? 2 : 0);
                         if (properties.reflectionMode == 1) {
@@ -1888,7 +1901,7 @@ int main(int argc, char** argv) {
                         ImGui::TextDisabled("Normal: tangent RGB; Specular / Ambient: R channel.");
                         ImGui::TextDisabled(properties.reflectionMode == 1 ? "Cubemap reflections use the selected HDRI panorama." :
                             (properties.reflectionMode == 2 ? "Planar reflections use a virtual camera and a clipped scene pass." :
-                                "Screen-space reflections use visible scene pixels."));
+                                "Reflections are disabled for this surface."));
                         ImGui::TextDisabled("Displacement: grayscale height; black = 0, white = full strength.");
                         ImGui::TextDisabled("Vertex displacement needs subdivided geometry for fine detail.");
                         size_t applyCount = 0;
@@ -2050,7 +2063,7 @@ int main(int argc, char** argv) {
                 }
 
                 ImGui::SetNextWindowPos(ImVec2(0, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Inspector");
+                ImGui::Begin("Inspector", &inspectorOpen);
                 if (auto* e = edit.get(sel)) {
                     textField("Name", e->name); strCombo("Type", e->type, {"mesh", "light", "spawn", "trigger"});
                     ImGui::DragFloat3("Position", &e->pos.x, 0.05f); ImGui::DragFloat3("Rotation", &e->rot.x, 0.5f);
@@ -2228,7 +2241,7 @@ int main(int argc, char** argv) {
                 }
 
                 ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Scenes");
+                ImGui::Begin("Scenes", &scenesOpen);
                 ImGui::Text("Open: %s", curPath.c_str());
                 for (auto& f : sceneFiles) if (ImGui::Selectable(f.c_str(), f == curPath)) toOpen = f;
                 ImGui::TextUnformatted("(switching auto-saves the current scene)");
@@ -2251,7 +2264,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
 
                 ImGui::SetNextWindowPos(ImVec2(940, 470), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Textures");
+                ImGui::Begin("Textures", &texturesOpen);
                 ImGui::InputText("Image path", impPath, sizeof impPath); ImGui::SameLine();
                 if (ImGui::Button("Import")) { std::string r = importImage(impPath); if (!r.empty()) { R.reload(r); texMsg = "Imported " + r; impPath[0] = 0; } else texMsg = "Cannot import (png/jpg/bmp/tga/hdr)"; texFiles = listTextures(); hdriFiles = listHDRI(); }
                 ImGui::TextUnformatted("or drag & drop an image into this window"); if (!texMsg.empty()) ImGui::TextUnformatted(texMsg.c_str());
@@ -2261,7 +2274,7 @@ int main(int argc, char** argv) {
                 ImGui::End();
 
                 ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Level graph");
+                ImGui::Begin("Level graph", &levelGraphOpen);
                 if (ImGui::Button("Refresh")) { edit.save(curPath); refresh(); }
                 for (auto& [f, ls] : graph) {
                     ImGui::PushID(f.c_str());
@@ -2276,7 +2289,7 @@ int main(int argc, char** argv) {
 
                 // ---------- Проект и сборка ----------
                 ImGui::SetNextWindowPos(ImVec2(610, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 330), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Project / Build");
+                ImGui::Begin("Project / Build", &projectBuildOpen);
                 std::vector<std::string> screenNames; for (auto& [n, s] : screens) screenNames.push_back(n); std::sort(screenNames.begin(), screenNames.end());
                 textField("Game name", proj.name); sceneCombo("Start scene", proj.start, sceneFiles);
                 sceneCombo("Main menu", proj.mainMenu, screenNames); sceneCombo("Pause menu", proj.pauseMenu, screenNames);
@@ -2291,7 +2304,7 @@ int main(int argc, char** argv) {
 
                 // ---------- Редактор меню ----------
                 ImGui::SetNextWindowPos(ImVec2(610, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 350), ImGuiCond_FirstUseEver);
-                ImGui::Begin("UI editor (menus)");
+                ImGui::Begin("UI editor (menus)", &uiEditorOpen);
                 for (auto& n : screenNames) if (ImGui::Selectable(n.c_str(), n == curUI)) { curUI = n; selEl = -1; }
                 ImGui::InputText("##newui", newUI, sizeof newUI); ImGui::SameLine();
                 if (ImGui::Button("New screen") && newUI[0]) {
