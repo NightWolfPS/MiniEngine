@@ -1057,7 +1057,6 @@ static int runServer(const std::string& scenePath) {
     sim.start();
     std::printf("Server started on port %d, scene %s\n", PORT, scenePath.c_str()); std::fflush(stdout);
     auto last = std::chrono::steady_clock::now(); float acc = 0;
-    std::string shownSceneLoadError;
     while (true) {
         h.service(sim);
         sim.processSceneTransition();
@@ -1423,6 +1422,7 @@ int main(int argc, char** argv) {
     bool prevUndoKey = false, prevRedoKey = false;
     bool prevDeleteKey = false, prevCopyKey = false, prevPasteKey = false;
     bool runtimeResourcesReleased = false, editorResourcesReleased = false;
+    std::string shownSceneLoadError;
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
