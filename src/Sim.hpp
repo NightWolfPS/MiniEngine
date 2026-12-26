@@ -620,14 +620,11 @@ inline void Sim::processSceneTransition() {
                 sceneLoadPhase = SceneLoadPhase::Failed;
                 return;
             }
-            if (!roomBuildJob.initialized) roomBuildJob.begin(*stagedScene);
-            const size_t total = roomBuildJob.ids.size();
-            const bool done = roomBuildJob.step(8);
+            if (roomBuildJob.stage == RoomBuildJob::Stage::Idle)
+                roomBuildJob.begin(*stagedScene);
+            const bool done = roomBuildJob.step(8, 64);
             if (!done) {
-                const float fraction = total
-                    ? (float)roomBuildJob.cursor / (float)total
-                    : 1.f;
-                sceneLoadProgress = 0.35f + 0.15f * fraction;
+                sceneLoadProgress = 0.35f + 0.15f * roomBuildJob.progress();
                 return;
             }
             static const uint64_t emptyRoomSignature = 1469598103934665603ull;
