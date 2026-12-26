@@ -1,6 +1,6 @@
 #pragma once
 
-#include "UINode.hpp"
+#include "UIWidgetFactory.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -41,7 +41,16 @@ public:
 
     std::unique_ptr<UINode> createNode(const std::string& type,
                                        const std::string& name = {}) {
-        return std::make_unique<UINode>(createId(), type, name);
+        const UIID id = createId();
+        if (id == InvalidUIID) return {};
+        return std::make_unique<UINode>(id, type, name);
+    }
+
+    std::unique_ptr<UIWidget> createWidget(const std::string& type,
+                                          const std::string& name = {}) {
+        const UIID id = createId();
+        if (id == InvalidUIID) return {};
+        return UIWidgetFactory::create(id, type, name);
     }
 
     UINode* find(UIID id) {
