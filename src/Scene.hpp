@@ -52,6 +52,11 @@ struct PlayerSlot {
     glm::vec3 pos{0.f}, rot{0.f}, scale{0.25f}, color{0.8f};
 };
 
+struct PlayerAudioCue {
+    std::string path;
+    float volume = 1.f;
+};
+
 // type: "mesh" (обычный объект), "light" (точечный свет), "spawn" (точка появления игрока),
 //       "trigger" (зона: action = next_level | respawn | lua, target = путь сцены)
 struct Entity {
@@ -71,6 +76,9 @@ struct Entity {
     glm::vec3 playerScale{0.8f, 1.8f, 0.8f}, playerColor{0.2f, 0.4f, 0.9f};
     bool playerBody = true, playerDynamic = true, playerLockrot = true;
     float playerMass = 5.f, playerSpeed = 7.f, playerJump = 9.f;
+    // Sound profile configured on the spawn point and copied to the runtime player.
+    PlayerAudioCue playerFootsteps, playerRunning, playerJumpAudio, playerLanding,
+                   playerHurt, playerDeath, playerRespawn;
     std::array<PlayerSlot, 9> playerSlots{};
     bool shadow = true;                              // mesh: отбрасывает тень; light: лампа создаёт тени
     // Параметры формы (mesh = cube | sphere | cone | torus):
@@ -316,6 +324,13 @@ struct Scene {
               << " pbody=" << (int)e.playerBody << " pdynamic=" << (int)e.playerDynamic
               << " plockrot=" << (int)e.playerLockrot << " pcapsule=" << (int)e.playerCapsule << " pmass=" << e.playerMass
               << " pspeed=" << e.playerSpeed << " pjump=" << e.playerJump
+              << " pstep=" << enc(e.playerFootsteps.path) << " pstepvol=" << e.playerFootsteps.volume
+              << " prun=" << enc(e.playerRunning.path) << " prunvol=" << e.playerRunning.volume
+              << " pjumpfx=" << enc(e.playerJumpAudio.path) << " pjumpvol=" << e.playerJumpAudio.volume
+              << " pland=" << enc(e.playerLanding.path) << " plandvol=" << e.playerLanding.volume
+              << " phurt=" << enc(e.playerHurt.path) << " phurtvol=" << e.playerHurt.volume
+              << " pdeath=" << enc(e.playerDeath.path) << " pdeathvol=" << e.playerDeath.volume
+              << " prespawn=" << enc(e.playerRespawn.path) << " prespawnvol=" << e.playerRespawn.volume
               << " audio=" << enc(e.audioSource) << " abus=" << tok(e.audioBus)
               << " avol=" << e.audioVolume << " aloop=" << (int)e.audioLooping
               << " amin=" << e.audioMinDistance << " amax=" << e.audioMaxDistance
@@ -502,6 +517,13 @@ struct Scene {
                     else if (k == "pbody") e.playerBody = v == "1"; else if (k == "pdynamic") e.playerDynamic = v == "1";
                     else if (k == "plockrot") e.playerLockrot = v == "1"; else if (k == "pcapsule") e.playerCapsule = v == "1"; else if (k == "pmass") e.playerMass = std::stof(v);
                     else if (k == "pspeed") e.playerSpeed = std::stof(v); else if (k == "pjump") e.playerJump = std::stof(v);
+                    else if (k == "pstep") e.playerFootsteps.path = dec(v); else if (k == "pstepvol") e.playerFootsteps.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "prun") e.playerRunning.path = dec(v); else if (k == "prunvol") e.playerRunning.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "pjumpfx") e.playerJumpAudio.path = dec(v); else if (k == "pjumpvol") e.playerJumpAudio.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "pland") e.playerLanding.path = dec(v); else if (k == "plandvol") e.playerLanding.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "phurt") e.playerHurt.path = dec(v); else if (k == "phurtvol") e.playerHurt.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "pdeath") e.playerDeath.path = dec(v); else if (k == "pdeathvol") e.playerDeath.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "prespawn") e.playerRespawn.path = dec(v); else if (k == "prespawnvol") e.playerRespawn.volume = std::clamp(std::stof(v), 0.f, 1.f);
                     else if (k == "audio") e.audioSource = dec(v); else if (k == "abus") e.audioBus = untok(v);
                     else if (k == "avol") e.audioVolume = std::clamp(std::stof(v), 0.f, 1.f);
                     else if (k == "aloop") e.audioLooping = v == "1";
