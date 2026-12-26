@@ -1061,6 +1061,8 @@ static int runServer(const std::string& scenePath) {
     while (true) {
         h.service(sim);
         sim.processSceneTransition();
+        if (sim.needsSceneResourcePreparation())
+            sim.completeSceneResourcePreparation(); // Dedicated server has no renderer/GPU resources.
         auto now = std::chrono::steady_clock::now(); acc += std::chrono::duration<float>(now - last).count(); last = now;
         constexpr int MAX_CATCHUP_STEPS = 5;
         int steps = 0;
