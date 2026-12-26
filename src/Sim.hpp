@@ -627,8 +627,8 @@ inline bool Sim::setMusicState(const std::string& name) {
     auto it = std::find_if(scene.musicStates.begin(), scene.musicStates.end(),
         [&](const SceneMusicState& state) { return state.name == name; });
     if (it == scene.musicStates.end() || it->tracks.empty()) return false;
-    if (currentMusicState == name && currentMusicVoice && audio && audio->isPlaying(currentMusicVoice))
-        return true;
+    // Repeated requests for the active state must not restart its current playlist track.
+    if (currentMusicState == name) return true;
     const bool hasTrack = std::any_of(it->tracks.begin(), it->tracks.end(),
         [](const SceneMusicTrack& track) { return !track.path.empty(); });
     if (!hasTrack) return false;
