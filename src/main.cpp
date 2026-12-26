@@ -2336,6 +2336,8 @@ int main(int argc, char** argv) {
                     ImGui::Separator();
                     ImGui::Checkbox("Acoustic zone (3D audio only)", &e->acousticZoneEnabled);
                     if (e->acousticZoneEnabled) {
+                        if (e->type != "mesh" && e->type != "trigger")
+                            ImGui::DragFloat3("Zone bounds", &e->scale.x, 0.05f, 0.01f, 1000.f);
                         ImGui::DragFloat("Reverb amount", &e->acousticReverb, 0.01f, 0.f, 1.f, "%.2f");
                         ImGui::DragFloat("Reverb decay", &e->acousticDecay, 0.01f, 0.f, 0.95f, "%.2f");
                         ImGui::DragFloat("Blend distance", &e->acousticBlendDistance, 0.05f, 0.f, 100.f, "%.2f");
