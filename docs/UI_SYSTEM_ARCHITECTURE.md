@@ -47,6 +47,7 @@ The system should support:
 | UI texture atlases | Both manually authored atlases and automatically packed atlases | **Approved** |
 | UI resource loading | Asynchronous loading | **Approved** |
 | UI resource lifetime | Automatic reference/dependency tracking; release when no longer referenced | **Approved** |
+| UI document dependencies and preloading | Documents declare resource dependencies; runtime can preload them asynchronously into the shared cache before opening | **Approved** |
 
 ## 2. High-level architecture
 
@@ -630,7 +631,28 @@ A pending asynchronous request must also be protected from premature destruction
 
 The exact implementation may use reference counting, dependency handles, or an equivalent ownership mechanism, but consumers should not need to coordinate manual unload calls. Explicit pinning as a separate user-facing lifetime mode is not part of the approved baseline.
 
-### 16.8 Asset import and VFS integration
+### 16.8 Document-declared dependencies and preloading — Approved
+
+**Approved:** a UI document may declare its resource dependencies independently of whether the document is currently open. The UI Runtime may request these dependencies to be loaded asynchronously before opening the document.
+
+This separates resource declaration from resource activation:
+
+- **Dependency declaration** describes which resources the document may need (directly or through widgets, styles, materials, and atlas regions).
+- **Preloading** asks the Resource Manager to resolve and prepare those dependencies ahead of use.
+- **Document opening** acquires the document's active resource references and begins normal layout, behavior, and rendering.
+- **Document closing** releases active references according to the automatic reference/dependency lifetime model. A preload operation or another consumer may still keep a resource alive.
+
+Preloaded resources are stored in the **shared UI Resource Cache**, not in a private cache owned by each document. This allows multiple documents and UI layers to reuse the same loaded font, texture, atlas, style dependency, or material dependency without duplicating the underlying resource.
+
+To prevent naming collisions and accidental resource substitution, cache identity must be based on a canonical resource identity (for example, a project-qualified resource ID or resolved asset identity), plus any import/runtime variant that changes the actual resource representation. A short display name or a document-local alias must not be sufficient as a global cache key. Different resources with the same filename or local name must remain distinct; references to the same canonical resource and compatible variant should resolve to the same cache entry.
+
+The Resource Manager should support dependency-graph traversal so preloading a document also discovers transitive dependencies. Repeated requests for an already queued, loading, or ready cache entry should join/reuse the existing work rather than starting duplicate loads.
+
+The asynchronous preload request should expose progress/state and a completion result. Opening a document while its dependencies are still loading should follow a defined policy: wait for required resources, or open in a pending state with placeholders until required resources become ready. The exact user-facing loading policy, preload priority, cancellation behavior, and whether optional dependencies may be deferred remain **Open**.
+
+Preloading does not itself imply permanent ownership. Resource lifetime remains governed by active references and dependency handles. If a preload request is abandoned before any document or layer acquires the resource, the manager may cancel the request when safe or complete it into the cache and release it according to cache policy.
+
+### 16.9 Asset import and VFS integration
 
 Source assets should be imported/prepared by editor-side tooling or the project build pipeline, not repeatedly converted at game startup.
 
@@ -809,8 +831,9 @@ The following is a proposed order. It is not a claim that any phase has been imp
 - Widget tree and lifecycle.
 - Basic layout and coordinate system.
 - UI Layer Manager.
-- UI Resource Manager foundation and resource reference/dependency model.
-- Asynchronous texture/font requests and pending/ready/failed states.
+- UI Resource Manager foundation, document-declared dependency graph, and resource reference model.
+- Asynchronous texture/font requests, shared-cache deduplication, and pending/ready/failed states.
+- Document dependency preloading before screen opening.
 - Runtime TTF/OTF font loading and glyph cache/atlas foundation.
 - Overlay rendering and basic hit testing.
 
@@ -878,7 +901,7 @@ The following are intentionally not treated as approved decisions yet:
 12. Input profile inheritance/override merge rules and conflict policy.
 13. Platform-specific physical-key normalization and backend support.
 14. Accessibility, localization, and responsive breakpoints.
-15. Exact UI resource ID/metadata schema, async threading and cancellation policy, cache eviction, glyph-atlas strategy, atlas packing rules, and compiled asset/VFS packaging formats.
+15. Exact UI resource ID/metadata schema, async threading and cancellation policy, preload priority and open-while-loading policy, cache eviction, glyph-atlas strategy, atlas packing rules, and compiled asset/VFS packaging formats.
 
 ## 21. Change control for this document
 
