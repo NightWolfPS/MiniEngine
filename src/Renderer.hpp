@@ -17,7 +17,7 @@ struct Renderer {
     GLuint reflectionProg = 0, reflectionVao = 0;
     int reflectionWidth = 0, reflectionHeight = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
-    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; };
+    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; int autoResolution = 0, pendingAutoResolution = 0, pendingAutoFrames = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
@@ -566,6 +566,7 @@ void main() {
         std::unordered_map<uint64_t, glm::vec4> planarPlanes;
         std::unordered_map<uint64_t, glm::vec3> planarBoundsMin, planarBoundsMax;
         std::unordered_map<uint64_t, int> planarResolutions;
+        std::unordered_map<uint64_t, bool> planarAutoResolution;
         std::unordered_map<uint64_t, float> planarClipBiases;
         auto surfaceLookupKey = [](int entityId, int sid) {
             return ((uint64_t)(uint32_t)entityId << 32) | (uint32_t)sid;
@@ -625,6 +626,9 @@ void main() {
             auto it = planarResolutions.find(key);
             if (it == planarResolutions.end()) planarResolutions.emplace(key, resolution);
             else it->second = std::max(it->second, resolution);
+            auto autoIt = planarAutoResolution.find(key);
+            if (autoIt == planarAutoResolution.end()) planarAutoResolution.emplace(key, properties.reflectionAutoResolution);
+            else autoIt->second = autoIt->second && properties.reflectionAutoResolution;
             auto biasIt = planarClipBiases.find(key);
             if (biasIt == planarClipBiases.end()) planarClipBiases.emplace(key, properties.reflectionClipBias);
             else biasIt->second = std::max(biasIt->second, properties.reflectionClipBias);
@@ -776,6 +780,42 @@ void main() {
                 target.lastFrame = planarFrame;
                 float screenArea = 0.f, distanceSq = 0.f;
                 if (!projectPlanarBounds(key, screenArea, distanceSq)) continue;
+                if (planarAutoResolution[key]) {
+                    int desiredResolution = target.autoResolution;
+                    if (desiredResolution == 0) {
+                        desiredResolution = screenArea >= 0.20f ? 1024 :
+                            (screenArea >= 0.06f ? 512 : (screenArea >= 0.015f ? 256 : 128));
+                        target.autoResolution = desiredResolution;
+                        target.pendingAutoResolution = 0;
+                        target.pendingAutoFrames = 0;
+                    } else {
+                        // Hysteresis: use wider thresholds when stepping down than when stepping up.
+                        if (desiredResolution == 128 && screenArea >= 0.018f) desiredResolution = 256;
+                        else if (desiredResolution == 256) {
+                            if (screenArea >= 0.072f) desiredResolution = 512;
+                            else if (screenArea < 0.012f) desiredResolution = 128;
+                        } else if (desiredResolution == 512) {
+                            if (screenArea >= 0.24f) desiredResolution = 1024;
+                            else if (screenArea < 0.054f) desiredResolution = 256;
+                        } else if (desiredResolution == 1024 && screenArea < 0.18f) desiredResolution = 512;
+                        if (desiredResolution == target.autoResolution) {
+                            target.pendingAutoResolution = 0;
+                            target.pendingAutoFrames = 0;
+                        } else if (target.pendingAutoResolution != desiredResolution) {
+                            target.pendingAutoResolution = desiredResolution;
+                            target.pendingAutoFrames = 1;
+                        } else if (++target.pendingAutoFrames >= 8) {
+                            target.autoResolution = desiredResolution;
+                            target.pendingAutoResolution = 0;
+                            target.pendingAutoFrames = 0;
+                        }
+                    }
+                    planarResolutions[key] = target.autoResolution;
+                } else {
+                    target.autoResolution = 0;
+                    target.pendingAutoResolution = 0;
+                    target.pendingAutoFrames = 0;
+                }
                 const uint64_t age = target.lastCaptureFrame ? planarFrame - target.lastCaptureFrame : 120ull;
                 const bool periodicRefresh = !target.lastCaptureFrame || age >= 30ull;
                 const int requestedResolution = planarResolutions[key];
