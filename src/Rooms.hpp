@@ -692,6 +692,19 @@ struct RoomBuildJob {
 
     bool complete() const { return stage == Stage::Complete; }
 
+    float progress() const {
+        const float count = (float)std::max<size_t>(1, ids.size());
+        switch (stage) {
+            case Stage::Inputs: return 0.15f * (float)cursor / count;
+            case Stage::Shapes: return 0.15f + 0.20f * (float)cursor / count;
+            case Stage::PairSetup: return 0.35f;
+            case Stage::Pairs: return 0.35f + (outerCursor >= sweep.size() ? 0.55f : 0.45f * (float)outerCursor / (float)std::max<size_t>(1, sweep.size()));
+            case Stage::Finalize: return 0.90f;
+            case Stage::Complete: return 1.f;
+            default: return 0.f;
+        }
+    }
+
     void reset() {
         scene = nullptr;
         ids.clear(); world.clear(); cavities.clear();
