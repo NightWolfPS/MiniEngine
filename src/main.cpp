@@ -1212,7 +1212,7 @@ int main(int argc, char** argv) {
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
-    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); sim->audio = &audio; playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); audio.stopAll(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); sim->audio = &audio; playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
         stopGame();
         // Play-in-editor is deliberately isolated: it must never read or write persistent world saves.
