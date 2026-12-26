@@ -72,7 +72,13 @@ struct ResourceManager {
             DecodeJob job;
             {
                 std::unique_lock<std::mutex> lock(decodeMutex);
-                decodeWake.wait(lock, [&]() { return decodeStopping || !decodeQueue.empty(); });
+                decodeWake.wait(lock, [&]() {
+                    if (decodeStopping) return true;
+                    size_t readyCount = 0;
+                    for (const auto& entry : decodedTextures)
+                        if (entry.second->ready) ++readyCount;
+                    return !decodeQueue.empty() && readyCount < 2;
+                });
                 if (decodeStopping) return;
                 job = std::move(decodeQueue.front());
                 decodeQueue.pop_front();
@@ -152,6 +158,7 @@ struct ResourceManager {
             decoded = std::move(it->second);
             decodedTextures.erase(it);
         }
+        decodeWake.notify_one();
 
         if (decoded->valid) {
             createTexture(key, decoded->width, decoded->height, decoded->pixels.data());
