@@ -581,9 +581,9 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     return buildRoomsPrepared(s, std::move(ids), std::move(world), std::move(cavities));
 }
 
-// Поэтапная подготовка групп комнат. Входные данные, формы и sweep-and-prune
-// обрабатываются порциями; тяжёлые CSG-поверхности и триангуляция пока остаются
-// в финальной части buildRoomsPrepared().
+// Поэтапная подготовка комнат. Входные данные, формы, пары пересечений,
+// зоны и индекс полостей обрабатываются порциями. CSG-поверхности,
+// триангуляция и сборка корзин пока остаются в финальной стадии.
 struct RoomBuildJob {
     enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, ZoneIds, RoomInfos, ZoneGrid, Finalize, Complete };
 
@@ -775,11 +775,11 @@ struct RoomBuildJob {
             case Stage::Inputs: return 0.15f * (float)cursor / count;
             case Stage::Shapes: return 0.15f + 0.20f * (float)cursor / count;
             case Stage::PairSetup: return 0.35f;
-            case Stage::Pairs: return 0.35f + (outerCursor >= sweep.size() ? 0.55f : 0.45f * (float)outerCursor / (float)std::max<size_t>(1, sweep.size()));
-            case Stage::ZoneIds: return 0.90f + 0.02f * (float)cursor / count;
-            case Stage::RoomInfos: return 0.92f + 0.03f * (float)cursor / count;
-            case Stage::ZoneGrid: return 0.95f + 0.04f * (float)cursor / count;
-            case Stage::Finalize: return 0.99f;
+            case Stage::Pairs: return 0.35f + 0.45f * (float)outerCursor / (float)std::max<size_t>(1, sweep.size());
+            case Stage::ZoneIds: return 0.80f + 0.04f * (float)cursor / count;
+            case Stage::RoomInfos: return 0.84f + 0.04f * (float)cursor / count;
+            case Stage::ZoneGrid: return 0.88f + 0.06f * (float)cursor / count;
+            case Stage::Finalize: return 0.95f;
             case Stage::Complete: return 1.f;
             default: return 0.f;
         }
