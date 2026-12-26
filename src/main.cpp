@@ -1052,7 +1052,9 @@ struct NetClient {
 static int runServer(const std::string& scenePath) {
     NetHost h; h.verbose = true;
     if (!h.open(PORT)) { std::fprintf(stderr, "Cannot open port %d\n", PORT); return 1; }
-    Sim sim; if (!sim.scene.load(scenePath)) { std::fprintf(stderr, "Cannot load scene %s\n", scenePath.c_str()); return 1; }
+    Sim sim;
+    sim.persistentStateEnabled = true;
+    if (!sim.scene.loadRuntime(scenePath)) { std::fprintf(stderr, "Cannot load scene %s\n", scenePath.c_str()); return 1; }
     sim.scenePath = scenePath;
     sim.start();
     std::printf("Server started on port %d, scene %s\n", PORT, scenePath.c_str()); std::fflush(stdout);
