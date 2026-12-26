@@ -84,11 +84,11 @@ struct AudioSystem::Impl {
         if (result != MA_SUCCESS) { shutdownEqualizer(); return false; }
         eqHighReady = true;
 
-        result = ma_node_attach_output_bus(&eqLow, 0, &eqMid, 0);
-        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(&eqMid, 0, &eqHigh, 0);
-        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(&eqHigh, 0, ma_engine_get_endpoint(&engine), 0);
+        result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&eqLow), 0, reinterpret_cast<ma_node*>(&eqMid), 0);
+        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&eqMid), 0, reinterpret_cast<ma_node*>(&eqHigh), 0);
+        if (result == MA_SUCCESS) result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&eqHigh), 0, ma_engine_get_endpoint(&engine), 0);
         for (size_t i = 0; result == MA_SUCCESS && i < 3; ++i)
-            result = ma_node_attach_output_bus(&buses[i], 0, &eqLow, 0);
+            result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&buses[i]), 0, reinterpret_cast<ma_node*>(&eqLow), 0);
 
         if (result != MA_SUCCESS) {
             std::fprintf(stderr, "[audio] Failed to connect master equalizer graph (%d).\\n", (int)result);
