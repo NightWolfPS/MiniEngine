@@ -2472,6 +2472,11 @@ int main(int argc, char** argv) {
                                 playerAudioCueUI("hurt", "Damage received", spawner->playerHurt);
                                 playerAudioCueUI("death", "Death", spawner->playerDeath);
                                 playerAudioCueUI("respawn", "Respawn", spawner->playerRespawn);
+                                ImGui::Separator();
+                                ImGui::TextUnformatted("3D sound distance");
+                                ImGui::DragFloat("Min distance", &spawner->playerAudioMinDistance, 0.1f, 0.01f, 1000.f);
+                                ImGui::DragFloat("Max distance", &spawner->playerAudioMaxDistance, 0.5f, 0.02f, 10000.f);
+                                ImGui::DragFloat("Rolloff", &spawner->playerAudioRolloff, 0.05f, 0.f, 10.f);
                             }
                             ImGui::Separator(); ImGui::TextUnformatted("Equipment slots (up to 9)");
                             static int activePlayerSlot = 0;
