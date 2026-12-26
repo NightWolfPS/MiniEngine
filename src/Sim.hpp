@@ -293,6 +293,9 @@ LF(l_configure_player) {
     player->playerHurt = preset.playerHurt;
     player->playerDeath = preset.playerDeath;
     player->playerRespawn = preset.playerRespawn;
+    player->playerAudioMinDistance = preset.playerAudioMinDistance;
+    player->playerAudioMaxDistance = preset.playerAudioMaxDistance;
+    player->playerAudioRolloff = preset.playerAudioRolloff;
     player->owner = owner;
     player->script = preset.playerScript;
 
@@ -555,9 +558,12 @@ LF(l_player_audio_event) {
         cue = &player->playerFootsteps;
     if (cue->path.empty()) return 0;
     const glm::vec3 position(S->scene.world(*player)[3]);
+    const float minDistance = std::clamp(player->playerAudioMinDistance, 0.01f, 100000.f);
+    const float maxDistance = std::max(player->playerAudioMaxDistance, minDistance + 0.01f);
+    const float rolloff = std::clamp(player->playerAudioRolloff, 0.f, 10.f);
     const uint64_t voice = S->audio->play3D(
         cue->path, AudioBus::Effects, position.x, position.y, position.z,
-        std::clamp(cue->volume, 0.f, 1.f), false, 1.f, 24.f, 1.f);
+        std::clamp(cue->volume, 0.f, 1.f), false, minDistance, maxDistance, rolloff);
     lua_pushinteger(L, static_cast<lua_Integer>(voice));
     return 1;
 }
@@ -768,10 +774,13 @@ inline void Sim::fire(int tid, int bid) {
             b->vel = glm::vec3(0);
             if (audio && audio->isReady() && !b->playerRespawn.path.empty()) {
                 const glm::vec3 position(scene.world(*b)[3]);
+                const float minDistance = std::clamp(b->playerAudioMinDistance, 0.01f, 100000.f);
+                const float maxDistance = std::max(b->playerAudioMaxDistance, minDistance + 0.01f);
+                const float rolloff = std::clamp(b->playerAudioRolloff, 0.f, 10.f);
                 audio->play3D(b->playerRespawn.path, AudioBus::Effects,
                     position.x, position.y, position.z,
                     std::clamp(b->playerRespawn.volume, 0.f, 1.f),
-                    false, 1.f, 24.f, 1.f);
+                    false, minDistance, maxDistance, rolloff);
             }
         } else removeEntity(bid);
     }
