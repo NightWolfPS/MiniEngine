@@ -888,6 +888,7 @@ inline void Sim::processSceneTransition() {
 
         case SceneLoadPhase::Complete:
             sceneLoadPhase = SceneLoadPhase::Idle;
+            loadingScenePath.clear();
             return;
 
         case SceneLoadPhase::Saving:
@@ -977,7 +978,6 @@ inline void Sim::processSceneTransition() {
             sceneChanged = true;
             initialSceneLoad = false;
             sceneLoadProgress = 1.f;
-            loadingScenePath.clear();
             sceneLoadPhase = SceneLoadPhase::Complete;
             return;
     }
