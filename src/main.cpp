@@ -1165,6 +1165,7 @@ int main(int argc, char** argv) {
 
     // ---- состояние ----
     std::unique_ptr<Sim> sim = std::make_unique<Sim>();
+    sim->audio = &audio;
     Scene edit; NetHost nhost; NetClient ncl;
     int netMode = 0;                        // 0 = одиночная, 1 = хост (listen-server), 2 = клиент
     bool playing = false;                   // идёт игра (есть мир)
@@ -1211,7 +1212,7 @@ int main(int argc, char** argv) {
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
-    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); sim->audio = &audio; playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
         stopGame();
         // Play-in-editor is deliberately isolated: it must never read or write persistent world saves.
