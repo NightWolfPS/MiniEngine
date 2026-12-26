@@ -2,7 +2,9 @@
 
 #include "UINode.hpp"
 
+#include <algorithm>
 #include <memory>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -35,7 +37,7 @@ public:
     UINode* root() { return root_.get(); }
     const UINode* root() const { return root_.get(); }
 
-    UIID createId() { return nextId_++; }
+    UIID createId() { return nextId_ == InvalidUIID ? InvalidUIID : nextId_++; }
 
     std::unique_ptr<UINode> createNode(const std::string& type,
                                        const std::string& name = {}) {
@@ -51,10 +53,17 @@ public:
     }
 
     bool addChild(UIID parentId, std::unique_ptr<UINode> child) {
-        if (!root_ || !child || !find(parentId)) return false;
-        if (!hasUniqueIds(*child)) return false;
-        if (containsAnyId(*child)) return false;
-        return find(parentId)->addChild(std::move(child));
+        if (!root_ || !child) return false;
+        UINode* parent = find(parentId);
+        if (!parent || !hasUniqueIds(*child) || containsAnyId(*child)) return false;
+
+        const UIID maxId = maximumId(*child);
+        if (!parent->addChild(std::move(child))) return false;
+        if (maxId >= nextId_) {
+            nextId_ = maxId == std::numeric_limits<UIID>::max()
+                ? InvalidUIID : maxId + 1;
+        }
+        return true;
     }
 
     std::unique_ptr<UINode> removeNode(UIID id) {
@@ -85,6 +94,13 @@ private:
     static bool hasUniqueIds(const UINode& node) {
         std::unordered_set<UIID> ids;
         return collectIds(node, ids);
+    }
+
+    static UIID maximumId(const UINode& node) {
+        UIID result = node.id();
+        for (const auto& child : node.children())
+            result = std::max(result, maximumId(*child));
+        return result;
     }
 
     bool containsAnyId(const UINode& subtree) const {
