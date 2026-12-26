@@ -53,10 +53,25 @@ struct ResourceManager {
     bool decodeStopping = false;
     uint64_t decodeGeneration = 1;
 
-    ResourceManager() : decodeThread([this]() { decodeWorker(); }) {}
+    struct DecodedHDRI {
+        int width = 0, height = 0;
+        std::vector<float> pixels;
+        bool ready = false, valid = false;
+    };
+    std::mutex hdriMutex;
+    std::condition_variable hdriWake;
+    std::deque<std::pair<std::string, uint64_t>> hdriQueue;
+    std::unordered_map<std::string, std::shared_ptr<DecodedHDRI>> decodedHDRIs;
+    std::thread hdriThread;
+    bool hdriStopping = false;
+    uint64_t hdriGeneration = 1;
+
+    ResourceManager()
+        : decodeThread([this]() { decodeWorker(); }),
+          hdriThread([this]() { hdriDecodeWorker(); }) {}
     ResourceManager(const ResourceManager&) = delete;
     ResourceManager& operator=(const ResourceManager&) = delete;
-    ~ResourceManager() { stopDecodeWorker(); }
+    ~ResourceManager() { stopDecodeWorker(); stopHDRIWorker(); }
 
     void stopDecodeWorker() {
         {
@@ -66,6 +81,92 @@ struct ResourceManager {
         }
         decodeWake.notify_all();
         if (decodeThread.joinable()) decodeThread.join();
+    }
+
+    void stopHDRIWorker() {
+        {
+            std::lock_guard<std::mutex> lock(hdriMutex);
+            hdriStopping = true;
+            hdriQueue.clear();
+        }
+        hdriWake.notify_all();
+        if (hdriThread.joinable()) hdriThread.join();
+    }
+
+    void hdriDecodeWorker() {
+        for (;;) {
+            std::string path;
+            uint64_t generation = 0;
+            std::shared_ptr<DecodedHDRI> result;
+            {
+                std::unique_lock<std::mutex> lock(hdriMutex);
+                hdriWake.wait(lock, [&]() { return hdriStopping || !hdriQueue.empty(); });
+                if (hdriStopping) return;
+                path = std::move(hdriQueue.front().first);
+                generation = hdriQueue.front().second;
+                hdriQueue.pop_front();
+                auto it = decodedHDRIs.find(path);
+                if (it == decodedHDRIs.end()) continue;
+                result = it->second;
+            }
+
+            std::string bytes;
+            DecodedHDRI decoded;
+            if (vfs::read(path, bytes) && !bytes.empty() && bytes.size() <= (size_t)0x7fffffff) {
+                int channels = 0;
+                float* data = stbi_loadf_from_memory(
+                    (const stbi_uc*)bytes.data(), (int)bytes.size(),
+                    &decoded.width, &decoded.height, &channels, 3);
+                if (data && decoded.width >= 4 && decoded.height >= 2) {
+                    const size_t count = (size_t)decoded.width * (size_t)decoded.height * 3;
+                    decoded.pixels.assign(data, data + count);
+                    decoded.valid = true;
+                }
+                if (data) stbi_image_free(data);
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(hdriMutex);
+                auto it = decodedHDRIs.find(path);
+                if (generation == hdriGeneration && it != decodedHDRIs.end() && it->second == result) {
+                    result->width = decoded.width;
+                    result->height = decoded.height;
+                    result->pixels = std::move(decoded.pixels);
+                    result->valid = decoded.valid;
+                    result->ready = true;
+                }
+            }
+        }
+    }
+
+    void requestHDRIDecode(const std::string& path0) {
+        const std::string key = vfs::norm(path0);
+        if (key.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(hdriMutex);
+            if (hdriStopping || decodedHDRIs.find(key) != decodedHDRIs.end()) return;
+            auto result = std::make_shared<DecodedHDRI>();
+            decodedHDRIs.emplace(key, result);
+            hdriQueue.emplace_back(key, hdriGeneration);
+        }
+        hdriWake.notify_one();
+    }
+
+    std::shared_ptr<DecodedHDRI> takeDecodedHDRI(const std::string& path0) {
+        const std::string key = vfs::norm(path0);
+        std::lock_guard<std::mutex> lock(hdriMutex);
+        auto it = decodedHDRIs.find(key);
+        if (it == decodedHDRIs.end() || !it->second->ready) return {};
+        auto result = std::move(it->second);
+        decodedHDRIs.erase(it);
+        return result;
+    }
+
+    void discardDecodedHDRIs() {
+        std::lock_guard<std::mutex> lock(hdriMutex);
+        ++hdriGeneration;
+        hdriQueue.clear();
+        decodedHDRIs.clear();
     }
 
     void decodeWorker() {
@@ -260,6 +361,7 @@ struct ResourceManager {
 
     void clear() {
         discardDecodedTextures();
+        discardDecodedHDRIs();
         for (auto& [key, texture] : textures)
             if (texture.id) glDeleteTextures(1, &texture.id);
         for (auto& [key, gpu] : meshes) {
