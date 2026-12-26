@@ -1796,6 +1796,7 @@ int main(int argc, char** argv) {
                 glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
 
                 if (hierarchyOpen) {
+                if (hierarchyOpen) {
                 ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Hierarchy", &hierarchyOpen);
                 if (ImGui::Button("Undo  (Ctrl+Z)")) undoScene();
@@ -1836,6 +1837,7 @@ int main(int argc, char** argv) {
                     if (ImGui::Selectable(l.c_str(), selectedEntities.count(id) != 0)) { sel = id; selectedEntities.clear(); selectedEntities.insert(id); if (!polygonPaintMode) { selectedSurfaceEntity = selectedSurfaceId = -1; selectedSurfaces.clear(); } }
                 }
                 ImGui::End();
+                }
 
                 // Физический тип и PBR-карты
                 } назначаются независимо от albedo-слоёв.
@@ -2065,6 +2067,7 @@ int main(int argc, char** argv) {
                 }
 
                 if (inspectorOpen) {
+                if (inspectorOpen) {
                 ImGui::SetNextWindowPos(ImVec2(0, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Inspector", &inspectorOpen);
                 if (auto* e = edit.get(sel)) {
@@ -2192,6 +2195,7 @@ int main(int argc, char** argv) {
                     }
                 } else ImGui::TextUnformatted("Nothing selected");
                 ImGui::End();
+                }
 
                 if (playerSettingsOpen)
                 } {
@@ -2245,6 +2249,7 @@ int main(int argc, char** argv) {
                 }
 
                 if (scenesOpen) {
+                if (scenesOpen) {
                 ImGui::SetNextWindowPos(ImVec2(940, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 440), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Scenes", &scenesOpen);
                 ImGui::Text("Open: %s", curPath.c_str());
@@ -2267,8 +2272,10 @@ int main(int argc, char** argv) {
                 ImGui::Separator();
                 if (sceneCombo("Start scene", proj.start, sceneFiles)) proj.save();
                 ImGui::End();
+                }
 
                 ImGui::SetNextWindowPos(ImVec2(940, 470)
+                if (texturesOpen) {
                 if (texturesOpen) {
                 }, ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(340, 240), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Textures", &texturesOpen);
@@ -2279,8 +2286,10 @@ int main(int argc, char** argv) {
                 for (auto& f : texFiles) { ImGui::Image((ImTextureID)(intptr_t)R.texture(f), ImVec2(40, 40)); ImGui::SameLine(); ImGui::TextUnformatted(f.c_str()); }
                 if (!hdriFiles.empty()) { ImGui::Separator(); ImGui::TextUnformatted("HDRI panoramas (.hdr):"); for (const auto& f : hdriFiles) ImGui::BulletText("%s", f.c_str()); }
                 ImGui::End();
+                }
 
                 ImGui::SetNextWindowPos(ImVec2(340, 22)
+                if (levelGraphOpen) {
                 if (levelGraphOpen) {
                 }, ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(260, 160), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Level graph", &levelGraphOpen);
@@ -2295,9 +2304,11 @@ int main(int argc, char** argv) {
                     ImGui::PopID();
                 }
                 ImGui::End();
+                }
 
                 // ---------- Проект и сборка ----------
                 }
+                if (projectBuildOpen) {
                 if (projectBuildOpen) {
                 ImGui::SetNextWindowPos(ImVec2(610, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 330), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Project / Build", &projectBuildOpen);
@@ -2312,9 +2323,11 @@ int main(int argc, char** argv) {
                 if (ImGui::Button("BUILD GAME (single exe)")) doBuild = true;
                 if (!buildMsg.empty()) ImGui::TextWrapped("%s", buildMsg.c_str());
                 ImGui::End();
+                }
 
                 // ---------- Редактор меню ----------
                 }
+                if (uiEditorOpen) {
                 if (uiEditorOpen) {
                 ImGui::SetNextWindowPos(ImVec2(610, 360), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(320, 350), ImGuiCond_FirstUseEver);
                 ImGui::Begin("UI editor (menus)", &uiEditorOpen);
@@ -2367,6 +2380,7 @@ int main(int argc, char** argv) {
                     ImGui::SameLine(); if (ImGui::Button("Delete screen")) { std::error_code ec; fs::remove("ui/" + curUI + ".ui", ec); screens.erase(curUI); curUI.clear(); selEl = -1; }
                 }
                 ImGui::End();
+                }
 
                 // ---------- Встроенная консоль редактора ----------
                 }
