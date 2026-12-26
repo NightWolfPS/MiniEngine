@@ -38,6 +38,7 @@
 #include "ui/UIDocument.hpp"
 #include "ui/UIWidgetFactory.hpp"
 #include "ui/UILayoutEngine.hpp"
+#include "ui/UIDocumentSerializer.hpp"
 
 namespace fs = std::filesystem;
 static const int PORT = 7777;
