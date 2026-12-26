@@ -37,6 +37,7 @@
 #include "UI.hpp"
 #include "ui/UIDocument.hpp"
 #include "ui/UIWidgetFactory.hpp"
+#include "ui/UILayoutEngine.hpp"
 
 namespace fs = std::filesystem;
 static const int PORT = 7777;
