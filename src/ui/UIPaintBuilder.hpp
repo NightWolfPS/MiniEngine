@@ -45,6 +45,10 @@ private:
         command.color = effectiveColor(node.appearance().tint, opacity);
         command.rotation = std::isfinite(node.transform().rotation)
             ? node.transform().rotation : 0.f;
+        command.scale = {
+            std::isfinite(node.transform().scale.x) ? node.transform().scale.x : 1.f,
+            std::isfinite(node.transform().scale.y) ? node.transform().scale.y : 1.f
+        };
         command.pivot = node.transform().pivot;
         return command;
     }
