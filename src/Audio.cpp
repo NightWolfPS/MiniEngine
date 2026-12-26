@@ -91,7 +91,7 @@ struct AudioSystem::Impl {
             result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&buses[i]), 0, reinterpret_cast<ma_node*>(&eqLow), 0);
 
         if (result != MA_SUCCESS) {
-            std::fprintf(stderr, "[audio] Failed to connect master equalizer graph (%d).\\n", (int)result);
+            std::fprintf(stderr, "[audio] Failed to connect master equalizer graph (%d).\n", (int)result);
             shutdownEqualizer();
             return false;
         }
