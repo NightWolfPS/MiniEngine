@@ -1205,8 +1205,12 @@ int main(int argc, char** argv) {
     // ---- запуск / остановка игры ----
     auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
-        stopGame(); Scene s;
-        if (!s.load(path)) { setStatus("Cannot load scene: " + path); return false; }
+        stopGame();
+        // Play-in-editor is deliberately isolated: it must never read or write persistent world saves.
+        sim->persistentStateEnabled = !editorMode;
+        Scene s;
+        const bool loaded = editorMode ? s.load(path) : s.loadRuntime(path);
+        if (!loaded) { setStatus("Cannot load scene: " + path); return false; }
         curGameScene = path; sim->scene = s; sim->scenePath = path; sim->start(); myEnt = sim->join(0); playing = true; netMode = 0; menu.clear(); yaw = pitch = 0; return true;
     };
     auto startHost = [&](const std::string& path) {
