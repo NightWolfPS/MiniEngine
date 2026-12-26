@@ -43,6 +43,8 @@ struct AudioSystem::Impl {
         bool soundReady = false;
         bool acousticDelayReady = false;
         bool spatial = false;
+        float acousticWet = 0.f, acousticWetTarget = 0.f;
+        float acousticDecay = 0.28f, acousticDecayTarget = 0.28f;
         float currentVolume = 1.f;
         float fadeStartVolume = 1.f;
         float fadeTargetVolume = 1.f;
@@ -124,6 +126,7 @@ struct AudioSystem::Impl {
     float master = 1.f;
     float volumes[3]{1.f, 1.f, 1.f};
     uint64_t nextVoiceId = 1;
+    std::chrono::steady_clock::time_point lastUpdate = std::chrono::steady_clock::now();
     std::unordered_map<uint64_t, std::unique_ptr<Voice>> voices;
 
     void clearVoices() {
@@ -308,6 +311,7 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
         if (result != MA_SUCCESS) {
             std::fprintf(stderr, "[audio] Cannot connect spatial reflection node (%d); using dry route.\\n",
                          (int)result);
+            ma_node_detach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0);
             ma_delay_node_uninit(&voice->acousticDelay, nullptr);
             voice->acousticDelayReady = false;
             ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
@@ -356,9 +360,8 @@ void AudioSystem::setSpatialReverb(uint64_t voiceId, float amount, float decay) 
 
     amount = std::clamp(amount, 0.f, 1.f);
     decay = std::clamp(decay, 0.f, 0.95f);
-    ma_delay_node_set_wet(&voice.acousticDelay, amount);
-    ma_delay_node_set_dry(&voice.acousticDelay, 1.f - amount * 0.55f);
-    ma_delay_node_set_decay(&voice.acousticDelay, decay);
+    voice.acousticWetTarget = amount;
+    voice.acousticDecayTarget = decay;
 }
 
 void AudioSystem::setSpatialReverbForAll(float amount, float decay) {
@@ -368,9 +371,8 @@ void AudioSystem::setSpatialReverbForAll(float amount, float decay) {
     for (auto& item : impl->voices) {
         auto& voice = *item.second;
         if (!voice.spatial || !voice.acousticDelayReady) continue;
-        ma_delay_node_set_wet(&voice.acousticDelay, amount);
-        ma_delay_node_set_dry(&voice.acousticDelay, 1.f - amount * 0.55f);
-        ma_delay_node_set_decay(&voice.acousticDelay, decay);
+        voice.acousticWetTarget = amount;
+        voice.acousticDecayTarget = decay;
     }
 }
 
@@ -474,11 +476,21 @@ float AudioSystem::equalizerHigh() const { return impl->eqDb[2]; }
 void AudioSystem::update() {
     if (!isReady()) return;
     const auto now = std::chrono::steady_clock::now();
+    const float updateDt = std::clamp(std::chrono::duration<float>(now - impl->lastUpdate).count(), 0.f, 0.1f);
+    impl->lastUpdate = now;
+    const float acousticBlend = 1.f - std::exp(-updateDt * 7.f);
     for (auto it = impl->voices.begin(); it != impl->voices.end();) {
         auto& voice = *it->second;
         if (!voice.soundReady || !ma_sound_is_playing(&voice.sound)) {
             it = impl->voices.erase(it);
             continue;
+        }
+        if (voice.spatial && voice.acousticDelayReady) {
+            voice.acousticWet += (voice.acousticWetTarget - voice.acousticWet) * acousticBlend;
+            voice.acousticDecay += (voice.acousticDecayTarget - voice.acousticDecay) * acousticBlend;
+            ma_delay_node_set_wet(&voice.acousticDelay, voice.acousticWet);
+            ma_delay_node_set_dry(&voice.acousticDelay, 1.f - voice.acousticWet * 0.55f);
+            ma_delay_node_set_decay(&voice.acousticDelay, voice.acousticDecay);
         }
         if (voice.fading) {
             const float elapsed = std::chrono::duration<float>(now - voice.fadeStarted).count();
