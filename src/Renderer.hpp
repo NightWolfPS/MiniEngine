@@ -16,9 +16,10 @@ struct Renderer {
     GLuint reflectionProg = 0, reflectionVao = 0;
     int reflectionWidth = 0, reflectionHeight = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
-    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0; };
+    struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
+    size_t planarUpdateCursor = 0;
     // Динамические тени: карта глубины солнца и две кубические карты для ближайших ламп (пересчитываются каждый кадр)
     GLuint sunFbo = 0, sunTex = 0, pFbo = 0, pCube[4] = {0, 0, 0, 0}; int sunRes = 0; static constexpr int pRes = 512;
     using GLMesh = ResourceManager::GLMesh;
@@ -637,9 +638,65 @@ void main() {
             }
 
             ++planarFrame;
-            for (const auto& [key, sourcePlane] : planarPlanes) {
+
+            // Reflection captures are expensive. Reuse each target while the camera
+            // and scene remain stable, with a periodic refresh as a safety net for
+            // edits that do not change the lightweight scene signature.
+            auto hashMix = [](uint64_t& hash, uint64_t value) {
+                hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+            };
+            auto hashFloat = [&](uint64_t& hash, float value) {
+                hashMix(hash, (uint64_t)(int64_t)std::llround((double)value * 10000.0));
+            };
+            uint64_t cameraHash = 1469598103934665603ull;
+            for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) {
+                hashFloat(cameraHash, view[c][r]);
+                hashFloat(cameraHash, proj[c][r]);
+            }
+            hashFloat(cameraHash, cam.x); hashFloat(cameraHash, cam.y); hashFloat(cameraHash, cam.z);
+
+            uint64_t sceneHash = 1099511628211ull;
+            hashFloat(sceneHash, s.ambient.x); hashFloat(sceneHash, s.ambient.y); hashFloat(sceneHash, s.ambient.z);
+            hashFloat(sceneHash, s.sun);
+            hashMix(sceneHash, s.rooms ? s.rooms->version : 0ull);
+            for (const auto& [entityId, entity] : s.ents) {
+                hashMix(sceneHash, (uint64_t)(uint32_t)entityId);
+                hashMix(sceneHash, (uint64_t)(uint32_t)entity.parent);
+                for (int axis = 0; axis < 3; ++axis) {
+                    hashFloat(sceneHash, entity.pos[axis]);
+                    hashFloat(sceneHash, entity.rot[axis]);
+                    hashFloat(sceneHash, entity.scale[axis]);
+                    hashFloat(sceneHash, entity.color[axis]);
+                }
+                hashMix(sceneHash, std::hash<std::string>{}(entity.type));
+                hashMix(sceneHash, std::hash<std::string>{}(entity.mesh));
+                hashMix(sceneHash, entity.geometry.size());
+                hashMix(sceneHash, entity.geometrySurface.size());
+                hashFloat(sceneHash, entity.intensity);
+                hashFloat(sceneHash, entity.range);
+                for (const SurfaceProperties& properties : entity.surfaceProperties) {
+                    hashMix(sceneHash, std::hash<std::string>{}(properties.normalMap));
+                    hashMix(sceneHash, std::hash<std::string>{}(properties.displacementMap));
+                    hashMix(sceneHash, std::hash<std::string>{}(properties.specularMap));
+                    hashMix(sceneHash, std::hash<std::string>{}(properties.ambientMap));
+                    hashFloat(sceneHash, properties.roughness);
+                    hashFloat(sceneHash, properties.displacementScale);
+                }
+            }
+
+            std::vector<uint64_t> orderedPlanarKeys;
+            orderedPlanarKeys.reserve(planarPlanes.size());
+            for (const auto& entry : planarPlanes) orderedPlanarKeys.push_back(entry.first);
+            std::sort(orderedPlanarKeys.begin(), orderedPlanarKeys.end());
+            const size_t captureBudget = 2; // At most two planar scene renders per frame.
+            const size_t startIndex = orderedPlanarKeys.empty() ? 0 : planarUpdateCursor % orderedPlanarKeys.size();
+            size_t capturesThisFrame = 0;
+            for (size_t offset = 0; offset < orderedPlanarKeys.size() && capturesThisFrame < captureBudget; ++offset) {
+                const uint64_t key = orderedPlanarKeys[(startIndex + offset) % orderedPlanarKeys.size()];
+                const glm::vec4& sourcePlane = planarPlanes.at(key);
                 const int resolution = planarResolutions[key];
                 PlanarTarget& target = planarTargets[key];
+                target.lastFrame = planarFrame;
                 GLint allocationFramebuffer = 0;
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &allocationFramebuffer);
                 if (target.width != resolution || target.height != resolution || !target.fbo) {
@@ -680,7 +737,13 @@ void main() {
                 const glm::mat4 reflectedView = view * mirror;
                 const glm::vec3 reflectedCam = cam - 2.f * (glm::dot(n, cam) + plane.w) * n;
                 target.vp = proj * reflectedView;
-                target.lastFrame = planarFrame;
+
+                const bool periodicRefresh = (planarFrame % 30ull) == 0ull;
+                const bool needsCapture = !target.color ||
+                    target.cameraHash != cameraHash ||
+                    target.sceneHash != sceneHash ||
+                    periodicRefresh;
+                if (!needsCapture) continue;
 
                 GLint oldFramebuffer = 0, oldViewport[4];
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldFramebuffer);
@@ -698,7 +761,13 @@ void main() {
                 glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFramebuffer);
                 glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
                 glActiveTexture(GL_TEXTURE0);
+                target.cameraHash = cameraHash;
+                target.sceneHash = sceneHash;
+                ++capturesThisFrame;
             }
+            if (!orderedPlanarKeys.empty())
+                planarUpdateCursor = (startIndex + std::max<size_t>(capturesThisFrame, 1)) % orderedPlanarKeys.size();
+
             for (auto it = planarTargets.begin(); it != planarTargets.end();) {
                 if (it->second.lastFrame + 120 < planarFrame) {
                     if (it->second.color) glDeleteTextures(1, &it->second.color);
