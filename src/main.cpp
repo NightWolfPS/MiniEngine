@@ -1060,6 +1060,7 @@ static int runServer(const std::string& scenePath) {
     std::string shownSceneLoadError;
     while (true) {
         h.service(sim);
+        sim.processSceneTransition();
         auto now = std::chrono::steady_clock::now(); acc += std::chrono::duration<float>(now - last).count(); last = now;
         constexpr int MAX_CATCHUP_STEPS = 5;
         int steps = 0;
