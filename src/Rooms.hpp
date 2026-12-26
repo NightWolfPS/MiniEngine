@@ -285,12 +285,68 @@ inline void indexRoomZone(RoomData& rd, int index) {
     indexRoomZone(rd.rooms[index], index, rd.zoneGrid, rd.zoneLargeRooms);
 }
 
+inline uint64_t roomGroupSignature(Scene& s, const std::vector<int>& ids,
+                                    const std::vector<glm::mat4>& W,
+                                    const std::vector<int>& mem) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t bytes) {
+        const auto* b = static_cast<const unsigned char*>(p);
+        for (size_t k = 0; k < bytes; ++k) { h ^= b[k]; h *= 1099511628211ull; }
+    };
+    for (int i : mem) {
+        const Entity& e = s.ents[ids[i]];
+        mix(&ids[i], sizeof(ids[i]));
+        mix(e.mesh.data(), e.mesh.size());
+        mix(&e.sides, sizeof(e.sides)); mix(&e.rings, sizeof(e.rings));
+        mix(&e.inner, sizeof(e.inner)); mix(&e.smooth, sizeof(e.smooth));
+        mix(&e.wall, sizeof(e.wall)); mix(&e.scale, sizeof(e.scale));
+        mix(&e.roomBooleanGeometry, sizeof(e.roomBooleanGeometry));
+        if (!e.geometry.empty()) mix(e.geometry.data(), e.geometry.size() * sizeof(float));
+        if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
+        if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
+        if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
+        mix(e.geometryFirst.data(), e.geometryFirst.size() * sizeof(int));
+        mix(e.geometryCount.data(), e.geometryCount.size() * sizeof(int));
+        mix(e.roomInnerGeometryFirst.data(), e.roomInnerGeometryFirst.size() * sizeof(int));
+        mix(e.roomInnerGeometryCount.data(), e.roomInnerGeometryCount.size() * sizeof(int));
+        mix(&W[i], sizeof(W[i]));
+    }
+    return h;
+}
+
+inline std::shared_ptr<const csg::Solid> buildRoomCsgGroup(
+    Scene& s, const std::vector<int>& ids, const std::vector<glm::mat4>& W,
+    const std::vector<Entity>& cav, const std::vector<int>& mem) {
+    auto outerOf = [&](int i) { return roomsdetail::surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
+    auto innerOf = [&](int i) { return roomsdetail::surface(cav[i], W[i], ids[i] * 16 + 8); };
+    csg::Solid result;
+    if (mem.size() == 1) {
+        csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]);
+        const Entity& roomEntity = s.ents[ids[mem[0]]];
+        if (roomEntity.roomBooleanGeometry) result = csg::subtract(o, in);
+        else {
+            for (auto& p : in) p.flip();
+            result.insert(result.end(), o.begin(), o.end());
+            result.insert(result.end(), in.begin(), in.end());
+        }
+    } else {
+        csg::Solid A = outerOf(mem[0]), B = innerOf(mem[0]);
+        for (size_t k = 1; k < mem.size(); ++k) {
+            A = csg::unite(A, outerOf(mem[k]));
+            B = csg::unite(B, innerOf(mem[k]));
+        }
+        result = csg::subtract(A, B);
+    }
+    return std::make_shared<const csg::Solid>(std::move(result));
+}
+
 inline std::shared_ptr<RoomData> buildRoomsPrepared(
     Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav,
     const std::vector<int>& preparedCsgParents = {}, const std::vector<int>& preparedZoneParents = {},
     std::vector<RoomInfo> preparedRoomInfos = {},
     std::unordered_map<uint64_t, std::vector<int>> preparedZoneGrid = {},
-    std::vector<int> preparedZoneLargeRooms = {}, int preparedZoneCount = -1) {
+    std::vector<int> preparedZoneLargeRooms = {}, int preparedZoneCount = -1,
+    std::unordered_map<uint64_t, std::shared_ptr<const csg::Solid>> preparedCsgGroups = {}) {
     using namespace roomsdetail;
     auto rd = std::make_shared<RoomData>(); static uint64_t ver = 0; rd->version = ++ver;
     const int n = (int)ids.size(); if (n == 0) return rd;
@@ -355,78 +411,43 @@ inline std::shared_ptr<RoomData> buildRoomsPrepared(
         for (int i = 0; i < (int)rd->rooms.size(); ++i) indexRoomZone(*rd, i);
     }
 
-    // Геометрия каждой группы. Ключ зависит от состава группы и всех данных,
-    // влияющих на CSG. При движении одной комнаты пересчитывается только её группа.
-    std::map<int, std::vector<int>> groups; for (int i = 0; i < n; i++) groups[csgG.f(i)].push_back(i);
+    // Геометрия каждой группы. При staged-загрузке Boolean-операции уже
+    // выполнены RoomBuildJob; синхронный путь сохраняет прежнее поведение.
+    std::map<int, std::vector<int>> groups;
+    for (int i = 0; i < n; ++i) groups[csgG.f(i)].push_back(i);
     const auto previousRooms = s.rooms;
-    auto groupSignature = [&](const std::vector<int>& mem) {
-        uint64_t h = 1469598103934665603ull;
-        auto mix = [&](const void* p, size_t bytes) {
-            const auto* b = static_cast<const unsigned char*>(p);
-            for (size_t k = 0; k < bytes; ++k) { h ^= b[k]; h *= 1099511628211ull; }
-        };
-        for (int i : mem) {
-            const Entity& e = s.ents[ids[i]];
-            mix(&ids[i], sizeof(ids[i]));
-            mix(e.mesh.data(), e.mesh.size());
-            mix(&e.sides, sizeof(e.sides)); mix(&e.rings, sizeof(e.rings));
-            mix(&e.inner, sizeof(e.inner)); mix(&e.smooth, sizeof(e.smooth));
-            mix(&e.wall, sizeof(e.wall)); mix(&e.scale, sizeof(e.scale));
-            mix(&e.roomBooleanGeometry, sizeof(e.roomBooleanGeometry));
-            if (!e.geometry.empty()) mix(e.geometry.data(), e.geometry.size() * sizeof(float));
-            if (!e.roomInnerGeometry.empty()) mix(e.roomInnerGeometry.data(), e.roomInnerGeometry.size() * sizeof(float));
-            if (!e.geometrySurface.empty()) mix(e.geometrySurface.data(), e.geometrySurface.size() * sizeof(int));
-            if (!e.roomInnerGeometrySurface.empty()) mix(e.roomInnerGeometrySurface.data(), e.roomInnerGeometrySurface.size() * sizeof(int));
-            mix(e.geometryFirst.data(), e.geometryFirst.size() * sizeof(int));
-            mix(e.geometryCount.data(), e.geometryCount.size() * sizeof(int));
-            mix(e.roomInnerGeometryFirst.data(), e.roomInnerGeometryFirst.size() * sizeof(int));
-            mix(e.roomInnerGeometryCount.data(), e.roomInnerGeometryCount.size() * sizeof(int));
-            mix(&W[i], sizeof(W[i]));
-        }
-        return h;
-    };
-    struct CachedGroup {
-        uint64_t key = 0;
-        std::shared_ptr<const csg::Solid> solid;
-    };
+    struct CachedGroup { uint64_t key = 0; std::shared_ptr<const csg::Solid> solid; };
     std::vector<CachedGroup> allGroups;
     allGroups.reserve(groups.size());
-    for (auto& [root, mem] : groups) {
-        const uint64_t key = groupSignature(mem);
-        if (previousRooms) {
-            auto cached = previousRooms->csgGroups.find(key);
-            if (cached != previousRooms->csgGroups.end()) {
-                rd->csgGroups.emplace(key, cached->second);
-                allGroups.push_back({key, cached->second});
-                continue;
+    if (preparedCsgGroups.size() == groups.size()) {
+        for (const auto& entry : groups) {
+            const uint64_t key = roomGroupSignature(s, ids, W, entry.second);
+            auto found = preparedCsgGroups.find(key);
+            if (found == preparedCsgGroups.end()) {
+                preparedCsgGroups.clear();
+                break;
             }
+            rd->csgGroups.emplace(key, found->second);
+            allGroups.push_back({key, found->second});
         }
-
-        auto outerOf = [&](int i) { return surface(s.ents[ids[i]], W[i], ids[i] * 16 + 0); };
-        auto innerOf = [&](int i) { return surface(cav[i], W[i], ids[i] * 16 + 8); };
-        csg::Solid result;
-        if (mem.size() == 1) {
-            csg::Solid o = outerOf(mem[0]), in = innerOf(mem[0]);
-            const Entity& roomEntity = s.ents[ids[mem[0]]];
-            if (roomEntity.roomBooleanGeometry) {
-                // Boolean rooms store a closed outer envelope and a separate
-                // logical cavity. Build the actual wall shell as O - I so a
-                // cavity expansion removes the corresponding outer wall too.
-                result = csg::subtract(o, in);
-            } else {
-                // Primitive room: keep the fast path (outer surface + flipped interior).
-                for (auto& p : in) p.flip();
-                result.insert(result.end(), o.begin(), o.end());
-                result.insert(result.end(), in.begin(), in.end());
+    }
+    if (allGroups.size() != groups.size()) {
+        allGroups.clear();
+        rd->csgGroups.clear();
+        for (const auto& [root, mem] : groups) {
+            const uint64_t key = roomGroupSignature(s, ids, W, mem);
+            if (previousRooms) {
+                auto cached = previousRooms->csgGroups.find(key);
+                if (cached != previousRooms->csgGroups.end()) {
+                    rd->csgGroups.emplace(key, cached->second);
+                    allGroups.push_back({key, cached->second});
+                    continue;
+                }
             }
-        } else {                 // сшивка: тело = (объединение внешних) − (объединение полостей)
-            csg::Solid A = outerOf(mem[0]), B = innerOf(mem[0]);
-            for (size_t k = 1; k < mem.size(); k++) { A = csg::unite(A, outerOf(mem[k])); B = csg::unite(B, innerOf(mem[k])); }
-            result = csg::subtract(A, B);
+            auto shared = buildRoomCsgGroup(s, ids, W, cav, mem);
+            rd->csgGroups.emplace(key, shared);
+            allGroups.push_back({key, std::move(shared)});
         }
-        auto shared = std::make_shared<const csg::Solid>(std::move(result));
-        rd->csgGroups.emplace(key, shared);
-        allGroups.push_back({key, std::move(shared)});
     }
 
     // Триангуляция CSG-контуров кэшируется отдельно от зон и корзин:
@@ -585,7 +606,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
 // зоны и индекс полостей обрабатываются порциями. CSG-поверхности,
 // триангуляция и сборка корзин пока остаются в финальной стадии.
 struct RoomBuildJob {
-    enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, ZoneIds, RoomInfos, ZoneGrid, Finalize, Complete };
+    enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, ZoneIds, RoomInfos, ZoneGrid, CsgGroups, Finalize, Complete };
 
     Scene* scene = nullptr;
     std::vector<int> ids;
@@ -598,6 +619,9 @@ struct RoomBuildJob {
     std::unordered_map<uint64_t, std::vector<int>> preparedZoneGrid;
     std::vector<int> preparedZoneLargeRooms;
     std::unordered_map<int, int> zoneIds;
+    std::vector<std::vector<int>> csgGroupMembers;
+    std::unordered_map<uint64_t, std::shared_ptr<const csg::Solid>> preparedCsgGroups;
+    size_t csgGroupCursor = 0;
     int preparedZoneCount = 0;
     std::unique_ptr<roomsdetail::DSU> csgGroups, zoneGroups;
     size_t cursor = 0;
@@ -753,6 +777,27 @@ struct RoomBuildJob {
                 indexRoomZone(roomInfos[cursor], (int)cursor,
                               preparedZoneGrid, preparedZoneLargeRooms);
             if (cursor < roomInfos.size()) return false;
+            std::map<int, std::vector<int>> grouped;
+            for (int i = 0; i < (int)ids.size(); ++i) grouped[csgGroups->f(i)].push_back(i);
+            csgGroupMembers.reserve(grouped.size());
+            for (auto& entry : grouped) csgGroupMembers.push_back(std::move(entry.second));
+            csgGroupCursor = 0;
+            stage = Stage::CsgGroups;
+        }
+
+        if (stage == Stage::CsgGroups) {
+            if (csgGroupCursor < csgGroupMembers.size()) {
+                const std::vector<int>& members = csgGroupMembers[csgGroupCursor++];
+                const uint64_t key = roomGroupSignature(*scene, ids, world, members);
+                std::shared_ptr<const csg::Solid> solid;
+                if (scene->rooms) {
+                    auto cached = scene->rooms->csgGroups.find(key);
+                    if (cached != scene->rooms->csgGroups.end()) solid = cached->second;
+                }
+                if (!solid) solid = buildRoomCsgGroup(*scene, ids, world, cavities, members);
+                preparedCsgGroups.emplace(key, std::move(solid));
+                if (csgGroupCursor < csgGroupMembers.size()) return false;
+            }
             stage = Stage::Finalize;
         }
 
@@ -760,7 +805,8 @@ struct RoomBuildJob {
             result = buildRoomsPrepared(*scene, std::move(ids), std::move(world),
                                         std::move(cavities), csgGroups->p, zoneGroups->p,
                                         std::move(roomInfos), std::move(preparedZoneGrid),
-                                        std::move(preparedZoneLargeRooms), preparedZoneCount);
+                                        std::move(preparedZoneLargeRooms), preparedZoneCount,
+                                        std::move(preparedCsgGroups));
             stage = Stage::Complete;
             return true;
         }
@@ -779,7 +825,8 @@ struct RoomBuildJob {
             case Stage::ZoneIds: return 0.80f + 0.04f * (float)cursor / count;
             case Stage::RoomInfos: return 0.84f + 0.04f * (float)cursor / count;
             case Stage::ZoneGrid: return 0.88f + 0.06f * (float)cursor / count;
-            case Stage::Finalize: return 0.95f;
+            case Stage::CsgGroups: return 0.94f + 0.04f * (float)csgGroupCursor / (float)std::max<size_t>(1, csgGroupMembers.size());
+            case Stage::Finalize: return 0.99f;
             case Stage::Complete: return 1.f;
             default: return 0.f;
         }
@@ -791,6 +838,7 @@ struct RoomBuildJob {
         outerShapes.clear(); innerShapes.clear(); sweep.clear();
         roomZones.clear(); roomInfos.clear(); preparedZoneGrid.clear();
         preparedZoneLargeRooms.clear(); zoneIds.clear(); preparedZoneCount = 0;
+        csgGroupMembers.clear(); preparedCsgGroups.clear(); csgGroupCursor = 0;
         csgGroups.reset(); zoneGroups.reset();
         cursor = 0; pairCursor = 0; outerCursor = 0; innerCursor = 0;
         stage = Stage::Idle;
