@@ -273,34 +273,81 @@ struct Renderer {
         return true;
     }
 
-    // Создаёт/пересоздаёт карты теней нужного разрешения
-    void ensureShadowMaps(int res) {
+    // Incremental shadow target allocation: one cubemap face per preparation step.
+    int shadowCubeFacesReady = 0;
+
+    bool prepareShadowMapsStep(int res) {
+        res = std::clamp(res, 512, 4096);
         if (!pFbo) {
-            glGenFramebuffers(1, &pFbo); glGenTextures(4, pCube);
-            for (int k = 0; k < 4; k++) {
+            glGenFramebuffers(1, &pFbo);
+            glGenTextures(4, pCube);
+            shadowCubeFacesReady = 0;
+            for (int k = 0; k < 4; ++k) {
                 glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[k]);
-                for (int f = 0; f < 6; f++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GL_DEPTH_COMPONENT24, pRes, pRes, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+                glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, pFbo); glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
         }
+
+        if (shadowCubeFacesReady < 24) {
+            const int cube = shadowCubeFacesReady / 6;
+            const int face = shadowCubeFacesReady % 6;
+            glBindTexture(GL_TEXTURE_CUBE_MAP, pCube[cube]);
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_DEPTH_COMPONENT24,
+                         pRes, pRes, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            ++shadowCubeFacesReady;
+            if (shadowCubeFacesReady < 24) {
+                glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+                return false;
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, pFbo);
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+
         if (res != sunRes) {
             if (sunTex) glDeleteTextures(1, &sunTex);
-            glGenTextures(1, &sunTex); glBindTexture(GL_TEXTURE_2D, sunTex);
+            glGenTextures(1, &sunTex);
+            glBindTexture(GL_TEXTURE_2D, sunTex);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, res, res, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-            float border[4] = {1, 1, 1, 1}; glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);   // за пределами карты — свет
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+            float border[4] = {1, 1, 1, 1};
+            glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
             if (!sunFbo) glGenFramebuffers(1, &sunFbo);
-            glBindFramebuffer(GL_FRAMEBUFFER, sunFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sunTex, 0);
-            glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) std::fprintf(stderr, "[gl] shadow framebuffer incomplete\n");
+            glBindFramebuffer(GL_FRAMEBUFFER, sunFbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sunTex, 0);
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                std::fprintf(stderr, "[gl] shadow framebuffer incomplete\\n");
             sunRes = res;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return true;
+    }
+
+    float shadowMapsPreparationProgress(int res) const {
+        res = std::clamp(res, 512, 4096);
+        if (!pFbo) return 0.f;
+        const float sunReady = sunRes == res ? 1.f : 0.f;
+        return std::clamp(((float)std::min(shadowCubeFacesReady, 24) + sunReady) / 25.f, 0.f, 1.f);
+    }
+
+    // Synchronous fallback for normal rendering. Scene preparation uses the step API above.
+    void ensureShadowMaps(int res) {
+        while (!prepareShadowMapsStep(res)) {}
     }
 
 
@@ -412,7 +459,10 @@ struct Renderer {
                     }
                     break;
                 case ScenePrepareTask::Type::ShadowMaps:
-                    if (s.shadows) ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
+                    if (s.shadows && !prepareShadowMapsStep(s.shadowRes)) {
+                        ++processed;
+                        continue;
+                    }
                     break;
             }
             scenePrepareDone[i] = 1;
@@ -442,6 +492,8 @@ struct Renderer {
                 if (upload != roomUploads.end() && !bucket.v.empty())
                     partial += std::clamp((float)upload->second.nextFloat /
                                           (float)bucket.v.size(), 0.f, 1.f);
+            } else if (task.type == ScenePrepareTask::Type::ShadowMaps && scenePrepareTarget) {
+                partial += shadowMapsPreparationProgress(scenePrepareTarget->shadowRes);
             }
         }
         return std::clamp(((float)scenePrepareCompleted + partial) /
@@ -1401,6 +1453,6 @@ void main(){
         if (depthProg) glDeleteProgram(depthProg);
         sunTex = sunFbo = pFbo = prog = depthProg = 0;
         pCube[0] = pCube[1] = pCube[2] = pCube[3] = 0;
-        sunRes = 0; uniformCache.clear();
+        sunRes = 0; shadowCubeFacesReady = 0; uniformCache.clear();
     }
 };
