@@ -14,6 +14,12 @@
 struct Renderer {
     GLuint prog = 0, depthProg = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
+    struct EnvironmentBuild {
+        std::shared_ptr<ResourceManager::DecodedHDRI> decoded;
+        GLuint cube = 0;
+        int nextFace = 0;
+    };
+    std::unordered_map<std::string, EnvironmentBuild> environmentBuilds;
     struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; int autoResolution = 0, pendingAutoResolution = 0, pendingAutoFrames = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
@@ -73,63 +79,91 @@ struct Renderer {
         if (it != environmentCubemaps.end()) { if (it->second) glDeleteTextures(1, &it->second); environmentCubemaps.erase(it); }
     }
 
-    // Convert one equirectangular HDR/LDR panorama into a filtered OpenGL cubemap.
+    // Non-blocking lookup used by rendering. Scene preparation performs the actual
+    // cubemap conversion in bounded face-sized steps.
     GLuint environmentCubemap(const std::string& path) {
         const std::string key = vfs::norm(path);
         auto found = environmentCubemaps.find(key);
         if (found != environmentCubemaps.end()) return found->second;
-        std::string bytes;
-        if (!vfs::read(key, bytes) || bytes.empty() || bytes.size() > (size_t)0x7fffffff) {
-            std::fprintf(stderr, "[reflection] cannot read HDRI: %s\\n", key.c_str()); return 0;
+        resources.requestHDRIDecode(key);
+        return 0;
+    }
+
+    // Converts at most one cubemap face per call. All OpenGL calls stay on the
+    // render thread; the panorama itself is decoded by ResourceManager's worker.
+    bool prepareEnvironmentStep(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        if (environmentCubemaps.find(key) != environmentCubemaps.end()) return true;
+
+        auto buildIt = environmentBuilds.find(key);
+        if (buildIt == environmentBuilds.end()) {
+            auto decoded = resources.takeDecodedHDRI(key);
+            if (!decoded) return false;
+            if (!decoded->valid || decoded->width < 4 || decoded->height < 2) {
+                std::fprintf(stderr, "[reflection] invalid panorama: %s\\n", key.c_str());
+                return true;
+            }
+            EnvironmentBuild build;
+            build.decoded = std::move(decoded);
+            glGenTextures(1, &build.cube);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, build.cube);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            buildIt = environmentBuilds.emplace(key, std::move(build)).first;
         }
-        int w = 0, h = 0, channels = 0;
-        float* pixels = stbi_loadf_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &w, &h, &channels, 3);
-        if (!pixels || w < 4 || h < 2) {
-            if (pixels) stbi_image_free(pixels);
-            std::fprintf(stderr, "[reflection] invalid panorama: %s\\n", key.c_str()); return 0;
-        }
+
+        EnvironmentBuild& build = buildIt->second;
+        const int w = build.decoded->width;
+        const int h = build.decoded->height;
+        const float* pixels = build.decoded->pixels.data();
         constexpr int faceSize = 256;
-        GLuint cube = 0; glGenTextures(1, &cube); glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+        const int face = build.nextFace;
+        std::vector<float> facePixels((size_t)faceSize * faceSize * 3);
         auto sample = [&](float u, float v, int channel) -> float {
-            u -= std::floor(u); v = std::clamp(v, 0.f, 1.f);
+            u -= std::floor(u);
+            v = std::clamp(v, 0.f, 1.f);
             const float fx = u * (float)(w - 1), fy = (1.f - v) * (float)(h - 1);
             const int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
             const int x1 = (x0 + 1) % w, y1 = std::min(y0 + 1, h - 1);
             const float tx = fx - x0, ty = fy - y0;
             auto at = [&](int x, int y) { return pixels[((size_t)y * w + x) * 3 + channel]; };
-            return (at(x0,y0)*(1.f-tx)+at(x1,y0)*tx)*(1.f-ty) + (at(x0,y1)*(1.f-tx)+at(x1,y1)*tx)*ty;
+            return (at(x0,y0)*(1.f-tx)+at(x1,y0)*tx)*(1.f-ty) +
+                   (at(x0,y1)*(1.f-tx)+at(x1,y1)*tx)*ty;
         };
-        for (int face = 0; face < 6; ++face) {
-            std::vector<float> facePixels((size_t)faceSize * faceSize * 3);
-            for (int y = 0; y < faceSize; ++y) for (int x = 0; x < faceSize; ++x) {
-                const float u = 2.f * ((x + 0.5f) / faceSize) - 1.f;
-                const float v = 2.f * ((y + 0.5f) / faceSize) - 1.f;
-                glm::vec3 d;
-                switch (face) {
-                    case 0: d = { 1.f, -v, -u}; break;
-                    case 1: d = {-1.f, -v,  u}; break;
-                    case 2: d = { u,  1.f,  v}; break;
-                    case 3: d = { u, -1.f, -v}; break;
-                    case 4: d = { u, -v,  1.f}; break;
-                    default:d = {-u, -v, -1.f}; break;
-                }
-                d = glm::normalize(d);
-                const float pu = std::atan2(d.z, d.x) * 0.15915494309189535f + 0.5f;
-                const float pv = std::asin(std::clamp(d.y, -1.f, 1.f)) * 0.3183098861837907f + 0.5f;
-                const size_t index = ((size_t)y * faceSize + x) * 3;
-                for (int c = 0; c < 3; ++c) facePixels[index + c] = sample(pu, pv, c);
+        for (int y = 0; y < faceSize; ++y) for (int x = 0; x < faceSize; ++x) {
+            const float u = 2.f * ((x + 0.5f) / faceSize) - 1.f;
+            const float v = 2.f * ((y + 0.5f) / faceSize) - 1.f;
+            glm::vec3 d;
+            switch (face) {
+                case 0: d = { 1.f, -v, -u}; break;
+                case 1: d = {-1.f, -v,  u}; break;
+                case 2: d = { u,  1.f,  v}; break;
+                case 3: d = { u, -1.f, -v}; break;
+                case 4: d = { u, -v,  1.f}; break;
+                default:d = {-u, -v, -1.f}; break;
             }
-            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB16F, faceSize, faceSize, 0, GL_RGB, GL_FLOAT, facePixels.data());
+            d = glm::normalize(d);
+            const float pu = std::atan2(d.z, d.x) * 0.15915494309189535f + 0.5f;
+            const float pv = std::asin(std::clamp(d.y, -1.f, 1.f)) * 0.3183098861837907f + 0.5f;
+            const size_t index = ((size_t)y * faceSize + x) * 3;
+            for (int channel = 0; channel < 3; ++channel)
+                facePixels[index + channel] = sample(pu, pv, channel);
         }
-        stbi_image_free(pixels);
-        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+
+        glBindTexture(GL_TEXTURE_CUBE_MAP, build.cube);
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB16F,
+                     faceSize, faceSize, 0, GL_RGB, GL_FLOAT, facePixels.data());
+        ++build.nextFace;
+        if (build.nextFace < 6) return false;
+
         glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-        environmentCubemaps.emplace(key, cube);
-        return cube;
+        environmentCubemaps.emplace(key, build.cube);
+        build.cube = 0;
+        environmentBuilds.erase(buildIt);
+        return true;
     }
 
     // Создаёт/пересоздаёт карты теней нужного разрешения
@@ -227,9 +261,12 @@ struct Renderer {
             scenePrepareTasks.push_back({ScenePrepareTask::Type::ShadowMaps, nullptr, nullptr, 0, {}});
 
         scenePrepareDone.assign(scenePrepareTasks.size(), 0);
-        for (const ScenePrepareTask& task : scenePrepareTasks)
+        for (const ScenePrepareTask& task : scenePrepareTasks) {
             if (task.type == ScenePrepareTask::Type::Texture)
                 resources.requestTextureDecode(task.path);
+            else if (task.type == ScenePrepareTask::Type::Environment)
+                resources.requestHDRIDecode(task.path);
+        }
     }
 
     // Returns true when all scene resources are ready. One task is intentionally the
@@ -253,7 +290,7 @@ struct Renderer {
                     if (!resources.uploadDecodedTexture(task.path)) continue;
                     break;
                 case ScenePrepareTask::Type::Environment:
-                    environmentCubemap(task.path);
+                    if (!prepareEnvironmentStep(task.path)) continue;
                     break;
                 case ScenePrepareTask::Type::RoomMesh:
                     if (task.rooms) roomMesh(*task.rooms, task.index);
@@ -272,7 +309,15 @@ struct Renderer {
 
     float scenePreparationProgress() const {
         if (scenePrepareTasks.empty()) return scenePrepareTarget ? 1.f : 0.f;
-        return std::clamp((float)scenePrepareCompleted / (float)scenePrepareTasks.size(), 0.f, 1.f);
+        float partial = 0.f;
+        for (size_t i = 0; i < scenePrepareTasks.size(); ++i) {
+            if (scenePrepareDone[i] || scenePrepareTasks[i].type != ScenePrepareTask::Type::Environment) continue;
+            auto it = environmentBuilds.find(scenePrepareTasks[i].path);
+            if (it != environmentBuilds.end())
+                partial += (float)it->second.nextFace / 6.f;
+        }
+        return std::clamp(((float)scenePrepareCompleted + partial) /
+                          (float)scenePrepareTasks.size(), 0.f, 1.f);
     }
 
     void init() {
@@ -1174,6 +1219,9 @@ void main(){
         scenePrepareDone.clear();
         scenePrepareCompleted = 0;
         resources.clear();
+        for (auto& [key, build] : environmentBuilds)
+            if (build.cube) glDeleteTextures(1, &build.cube);
+        environmentBuilds.clear();
         for (auto& entry : environmentCubemaps)
             if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
