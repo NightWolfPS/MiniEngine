@@ -23,6 +23,7 @@ struct Sim {
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
     std::string scenePath;
+    bool persistentStateEnabled = false; // Disabled for editor playtests; enabled by standalone game sessions.
     enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Physics, Activating, Complete, Failed };
     SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
     std::string loadingScenePath, sceneLoadError;
@@ -553,6 +554,7 @@ inline void Sim::triggers() {
 }
 
 inline bool Sim::saveCurrentScene() const {
+    if (!persistentStateEnabled) return true;
     if (scenePath.empty()) return false;
     if (!scene.saveRuntime(scenePath)) {
         std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\n", scenePath.c_str());
@@ -582,7 +584,7 @@ inline void Sim::processSceneTransition() {
             return;
 
         case SceneLoadPhase::Saving:
-            if (!scenePath.empty() && !saveCurrentScene()) {
+            if (persistentStateEnabled && !scenePath.empty() && !saveCurrentScene()) {
                 sceneLoadError = "Cannot save current scene: " + scenePath;
                 sceneLoadPhase = SceneLoadPhase::Failed;
                 std::fprintf(stderr, "[scene] %s\\n", sceneLoadError.c_str());
@@ -594,7 +596,10 @@ inline void Sim::processSceneTransition() {
 
         case SceneLoadPhase::Reading:
             stagedScene = std::make_unique<Scene>();
-            if (!stagedScene->load(loadingScenePath)) {
+            const bool loaded = persistentStateEnabled
+                ? stagedScene->loadRuntime(loadingScenePath)
+                : stagedScene->load(loadingScenePath);
+            if (!loaded) {
                 sceneLoadError = "Cannot load scene: " + loadingScenePath;
                 stagedScene.reset();
                 sceneLoadPhase = SceneLoadPhase::Failed;
