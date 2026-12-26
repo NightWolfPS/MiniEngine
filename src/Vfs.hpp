@@ -36,6 +36,11 @@ inline std::string norm(std::string p) {
     while (p.rfind("./", 0) == 0) p = p.substr(2);
     return p;
 }
+inline fs::path writablePath(const std::string& path0) {
+    const std::string path = norm(path0);
+    if (st().packed) return st().exe.parent_path() / "user_data" / fs::path(path);
+    return fs::path(path);
+}
 // Путь к исполняемому файлу, который сейчас запущен
 inline fs::path selfPath() {
 #ifdef _WIN32
@@ -69,6 +74,11 @@ inline bool mount(const fs::path& exe) {
 inline bool read(const std::string& path0, std::string& out) {
     std::string path = norm(path0); auto& s = st();
     if (s.packed) {
+        std::ifstream overrideFile(writablePath(path), std::ios::binary);
+        if (overrideFile) {
+            out.assign(std::istreambuf_iterator<char>(overrideFile), std::istreambuf_iterator<char>());
+            return (bool)overrideFile || overrideFile.eof();
+        }
         auto it = s.idx.find(path); if (it == s.idx.end()) return false;
         std::ifstream f(s.exe, std::ios::binary); if (!f) return false;
         f.seekg((std::streamoff)it->second.off); out.resize((size_t)it->second.size); f.read(&out[0], (std::streamsize)it->second.size);
@@ -78,7 +88,11 @@ inline bool read(const std::string& path0, std::string& out) {
     out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()); return true;
 }
 inline bool exists(const std::string& path) {
-    auto& s = st(); if (s.packed) return s.idx.count(norm(path)) > 0;
+    auto& s = st();
+    if (s.packed) {
+        std::error_code ec;
+        return fs::exists(writablePath(path), ec) || s.idx.count(norm(path)) > 0;
+    }
     std::error_code ec; return fs::exists(path, ec);
 }
 // Файлы папки dir с расширением ext (например ".ui"): пути вида "dir/name.ext", по алфавиту
