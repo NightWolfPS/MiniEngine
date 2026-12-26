@@ -12,7 +12,7 @@
 #include "ResourceManager.hpp"
 
 struct Renderer {
-    GLuint prog = 0, depthProg = 0;
+    GLuint prog = 0, depthProg = 0, skyboxProg = 0, skyboxVao = 0;
     std::unordered_map<std::string, GLuint> environmentCubemaps;
     struct EnvironmentBuild {
         std::shared_ptr<ResourceManager::DecodedHDRI> decoded;
@@ -845,6 +845,45 @@ void main(){
         glUniform1i(uniform(prog, "uSunShadow"), 4); glUniform1i(uniform(prog, "uPCube0"), 5); glUniform1i(uniform(prog, "uPCube1"), 6); glUniform1i(uniform(prog, "uPCube2"), 7); glUniform1i(uniform(prog, "uPCube3"), 8);
         glUniform1i(uniform(prog, "uEnvironment"), 14);
         glUniform1i(uniform(prog, "uPlanarReflection"), 15);
+
+        const char* skyVs = R"(#version 330 core
+out vec2 vUV;
+void main(){
+    vec2 p = gl_VertexID == 0 ? vec2(-1.0,-1.0) :
+             (gl_VertexID == 1 ? vec2(3.0,-1.0) : vec2(-1.0,3.0));
+    vUV = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 1.0, 1.0);
+})";
+        const char* skyFs = R"(#version 330 core
+in vec2 vUV;
+out vec4 o;
+uniform samplerCube uSkybox;
+uniform mat4 uSkyboxInvVP;
+uniform vec3 uSkyboxCamera;
+void main(){
+    vec2 ndc = vUV * 2.0 - 1.0;
+    vec4 farPoint = uSkyboxInvVP * vec4(ndc, 1.0, 1.0);
+    vec3 worldPoint = farPoint.xyz / max(abs(farPoint.w), 1e-7) * sign(farPoint.w);
+    vec3 direction = normalize(worldPoint - uSkyboxCamera);
+    o = vec4(texture(uSkybox, direction).rgb, 1.0);
+})";
+        skyboxProg = glCreateProgram();
+        GLuint skyVertex = compile(GL_VERTEX_SHADER, skyVs);
+        GLuint skyFragment = compile(GL_FRAGMENT_SHADER, skyFs);
+        glAttachShader(skyboxProg, skyVertex);
+        glAttachShader(skyboxProg, skyFragment);
+        glLinkProgram(skyboxProg);
+        glDeleteShader(skyVertex);
+        glDeleteShader(skyFragment);
+        GLint skyLinked = GL_FALSE;
+        glGetProgramiv(skyboxProg, GL_LINK_STATUS, &skyLinked);
+        if (!skyLinked) {
+            char log[1024]; glGetProgramInfoLog(skyboxProg, sizeof(log), nullptr, log);
+            std::fprintf(stderr, "[gl] skybox shader link failed: %s\\n", log);
+        }
+        glUseProgram(skyboxProg);
+        glUniform1i(glGetUniformLocation(skyboxProg, "uSkybox"), 0);
+        glGenVertexArrays(1, &skyboxVao);
         // шейдер прохода теней: только глубина
         const char* dvs = "#version 330 core\nlayout(location=0) in vec3 aPos; uniform mat4 uM; uniform mat4 uVP; void main(){ gl_Position = uVP*uM*vec4(aPos,1.0); }";
         const char* dfs = "#version 330 core\nvoid main(){}";
@@ -860,6 +899,29 @@ void main(){
         if (!planarCapture) resources.beginFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (s.skyboxEnabled && !s.skyboxHdri.empty()) {
+            const GLuint sky = skyboxCubemap(s.skyboxHdri);
+            if (sky && skyboxProg && skyboxVao) {
+                const GLboolean depthWasEnabled = glIsEnabled(GL_DEPTH_TEST);
+                GLboolean depthWriteWasEnabled = GL_TRUE;
+                glGetBooleanv(GL_DEPTH_WRITEMASK, &depthWriteWasEnabled);
+                glDisable(GL_DEPTH_TEST);
+                glDepthMask(GL_FALSE);
+                glUseProgram(skyboxProg);
+                const glm::mat4 inverseVP = glm::inverse(proj * view);
+                glUniformMatrix4fv(glGetUniformLocation(skyboxProg, "uSkyboxInvVP"), 1, GL_FALSE, glm::value_ptr(inverseVP));
+                glUniform3fv(glGetUniformLocation(skyboxProg, "uSkyboxCamera"), 1, glm::value_ptr(cam));
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_CUBE_MAP, sky);
+                glBindVertexArray(skyboxVao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindVertexArray(0);
+                glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+                glDepthMask(depthWriteWasEnabled);
+                if (depthWasEnabled) glEnable(GL_DEPTH_TEST);
+                glUseProgram(prog);
+            }
+        }
         glUseProgram(prog);
         auto U = [&](const char* n) { return uniform(prog, n); };
         // World matrices are computed at most once per entity during this frame,
@@ -1678,7 +1740,9 @@ void main(){
         if (pFbo) glDeleteFramebuffers(1, &pFbo);
         if (prog) glDeleteProgram(prog);
         if (depthProg) glDeleteProgram(depthProg);
-        sunTex = sunFbo = pFbo = prog = depthProg = 0;
+        if (skyboxProg) glDeleteProgram(skyboxProg);
+        if (skyboxVao) glDeleteVertexArrays(1, &skyboxVao);
+        sunTex = sunFbo = pFbo = prog = depthProg = skyboxProg = skyboxVao = 0;
         pCube[0] = pCube[1] = pCube[2] = pCube[3] = 0;
         sunRes = 0; shadowCubeFacesReady = 0; uniformCache.clear();
     }
