@@ -28,6 +28,15 @@ public:
     // Returns 0 on failure.
     uint64_t play(const std::string& assetPath, AudioBus bus,
                   float volume = 1.f, bool looping = false);
+    // Spatial playback in world coordinates. Distances use engine world units.
+    uint64_t play3D(const std::string& assetPath, AudioBus bus,
+                    float x, float y, float z, float volume = 1.f,
+                    bool looping = false, float minDistance = 1.f,
+                    float maxDistance = 30.f, float rolloff = 1.f);
+    void setPosition(uint64_t voiceId, float x, float y, float z);
+    void setListener(float x, float y, float z,
+                     float forwardX, float forwardY, float forwardZ,
+                     float upX, float upY, float upZ);
     void stop(uint64_t voiceId);
     void stopAll();
 
