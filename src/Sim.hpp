@@ -24,6 +24,7 @@ struct Sim {
     std::string pendingScene; bool sceneChanged = false;
     std::string scenePath;
     bool persistentStateEnabled = false; // Disabled for editor playtests; enabled by standalone game sessions.
+    std::string runtimeStateScope = "world"; // Dedicated servers use a separate persistence namespace.
     enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Physics, Activating, Complete, Failed };
     SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
     std::string loadingScenePath, sceneLoadError;
@@ -556,7 +557,7 @@ inline void Sim::triggers() {
 inline bool Sim::saveCurrentScene() const {
     if (!persistentStateEnabled) return true;
     if (scenePath.empty()) return false;
-    if (!scene.saveRuntime(scenePath)) {
+    if (!scene.saveRuntime(scenePath, runtimeStateScope)) {
         std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\n", scenePath.c_str());
         return false;
     }
@@ -597,7 +598,7 @@ inline void Sim::processSceneTransition() {
         case SceneLoadPhase::Reading: {
             stagedScene = std::make_unique<Scene>();
             const bool loaded = persistentStateEnabled
-                ? stagedScene->loadRuntime(loadingScenePath)
+                ? stagedScene->loadRuntime(loadingScenePath, runtimeStateScope)
                 : stagedScene->load(loadingScenePath);
             if (!loaded) {
                 sceneLoadError = "Cannot load scene: " + loadingScenePath;
