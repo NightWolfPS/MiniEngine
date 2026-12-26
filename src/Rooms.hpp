@@ -217,47 +217,51 @@ inline uint64_t roomSignature(Scene& s) {
     return h;
 }
 
-inline std::shared_ptr<RoomData> buildRoomsPrepared(Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav) {
+inline std::shared_ptr<RoomData> buildRoomsPrepared(Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav, const std::vector<int>& preparedCsgParents = {}, const std::vector<int>& preparedZoneParents = {}) {
     using namespace roomsdetail;
     auto rd = std::make_shared<RoomData>(); static uint64_t ver = 0; rd->version = ++ver;
     const int n = (int)ids.size(); if (n == 0) return rd;
 
-    // Группы сшивки и зоны света. Сначала sweep-and-prune по X:
-    // пары с непересекающимися интервалами ограничивающих сфер заведомо
-    // не могут пройти исходную проверку overlap() и не требуют запуска GJK.
+    // Группы сшивки и зоны света рассчитаны RoomBuildJob поэтапно.
+    // Синхронный buildRooms() передаёт пустые массивы и использует прежний fallback.
     DSU csgG(n), zoneG(n);
-    std::vector<Shape> outerShapes(n), innerShapes(n);
-    std::vector<int> sweep(n);
-    for (int i = 0; i < n; ++i) {
-        const Entity& e = s.ents[ids[i]];
-        outerShapes[i] = shapeFor(e, W[i], 0.f);
-        innerShapes[i] = shapeFor(cav[i], W[i], 0.02f);
-        sweep[i] = i;
-    }
-    std::sort(sweep.begin(), sweep.end(), [&](int a, int b) {
-        return outerShapes[a].c.x - outerShapes[a].bound <
-               outerShapes[b].c.x - outerShapes[b].bound;
-    });
-    for (int oi = 0; oi < n; ++oi) {
-        const int i = sweep[oi];
-        const float maxX = outerShapes[i].c.x + outerShapes[i].bound;
-        const Entity& a = s.ents[ids[i]];
-        if (!a.stitch) continue;
-        for (int oj = oi + 1; oj < n; ++oj) {
-            const int j = sweep[oj];
-            if (outerShapes[j].c.x - outerShapes[j].bound > maxX) break;
-            const Entity& b = s.ents[ids[j]];
-            if (!b.stitch) continue;
-            if (overlap(outerShapes[i], outerShapes[j])) csgG.u(i, j);
-            if (overlap(innerShapes[i], innerShapes[j])) {
-                bool actualCavityOverlap = true;
-                if (cav[i].mesh == "custom" || cav[j].mesh == "custom") {
-                    const csg::Solid cavityA = surface(cav[i], W[i], 0);
-                    const csg::Solid cavityB = surface(cav[j], W[j], 0);
-                    const csg::Solid common = csg::intersect(cavityA, cavityB);
-                    actualCavityOverlap = !common.empty() && std::abs(csg::volume(common)) > 1e-8;
+    if (preparedCsgParents.size() == (size_t)n && preparedZoneParents.size() == (size_t)n) {
+        csgG.p = preparedCsgParents;
+        zoneG.p = preparedZoneParents;
+    } else {
+        std::vector<Shape> outerShapes(n), innerShapes(n);
+        std::vector<int> sweep(n);
+        for (int i = 0; i < n; ++i) {
+            const Entity& e = s.ents[ids[i]];
+            outerShapes[i] = shapeFor(e, W[i], 0.f);
+            innerShapes[i] = shapeFor(cav[i], W[i], 0.02f);
+            sweep[i] = i;
+        }
+        std::sort(sweep.begin(), sweep.end(), [&](int a, int b) {
+            return outerShapes[a].c.x - outerShapes[a].bound <
+                   outerShapes[b].c.x - outerShapes[b].bound;
+        });
+        for (int oi = 0; oi < n; ++oi) {
+            const int i = sweep[oi];
+            const float maxX = outerShapes[i].c.x + outerShapes[i].bound;
+            const Entity& a = s.ents[ids[i]];
+            if (!a.stitch) continue;
+            for (int oj = oi + 1; oj < n; ++oj) {
+                const int j = sweep[oj];
+                if (outerShapes[j].c.x - outerShapes[j].bound > maxX) break;
+                const Entity& b = s.ents[ids[j]];
+                if (!b.stitch) continue;
+                if (overlap(outerShapes[i], outerShapes[j])) csgG.u(i, j);
+                if (overlap(innerShapes[i], innerShapes[j])) {
+                    bool actualCavityOverlap = true;
+                    if (cav[i].mesh == "custom" || cav[j].mesh == "custom") {
+                        const csg::Solid cavityA = surface(cav[i], W[i], 0);
+                        const csg::Solid cavityB = surface(cav[j], W[j], 0);
+                        const csg::Solid common = csg::intersect(cavityA, cavityB);
+                        actualCavityOverlap = !common.empty() && std::abs(csg::volume(common)) > 1e-8;
+                    }
+                    if (actualCavityOverlap) zoneG.u(i, j);
                 }
-                if (actualCavityOverlap) zoneG.u(i, j);
             }
         }
     }
@@ -546,23 +550,29 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
     return buildRoomsPrepared(s, std::move(ids), std::move(world), std::move(cavities));
 }
 
-// Подготовка входных данных комнат небольшими порциями.
-// Тяжёлые CSG/триангуляция пока остаются в buildRoomsPrepared;
-// следующие этапы загрузчика будут переносить их в этот же job.
+// Поэтапная подготовка групп комнат. Входные данные, формы и sweep-and-prune
+// обрабатываются порциями; тяжёлые CSG-поверхности и триангуляция пока остаются
+// в финальной части buildRoomsPrepared().
 struct RoomBuildJob {
+    enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, Finalize, Complete };
+
     Scene* scene = nullptr;
     std::vector<int> ids;
     std::vector<glm::mat4> world;
     std::vector<Entity> cavities;
+    std::vector<roomsdetail::Shape> outerShapes, innerShapes;
+    std::vector<int> sweep;
+    std::unique_ptr<roomsdetail::DSU> csgGroups, zoneGroups;
     size_t cursor = 0;
-    bool initialized = false;
-    bool complete = false;
+    size_t pairCursor = 0;
+    size_t outerCursor = 0;
+    size_t innerCursor = 0;
+    Stage stage = Stage::Idle;
     std::shared_ptr<RoomData> result;
 
     void begin(Scene& target) {
+        reset();
         scene = &target;
-        ids.clear(); world.clear(); cavities.clear();
-        cursor = 0; initialized = false; complete = false; result.reset();
         ids.reserve(target.ents.size());
         for (const auto& [id, entity] : target.ents)
             if (entity.room && entity.type == "mesh" && entity.mesh != "none")
@@ -570,28 +580,126 @@ struct RoomBuildJob {
         std::sort(ids.begin(), ids.end());
         world.resize(ids.size());
         cavities.resize(ids.size());
-        initialized = true;
+        stage = Stage::Inputs;
     }
 
-    bool step(size_t maxRooms = 8) {
-        if (complete) return true;
-        if (!initialized || !scene) return false;
-        const size_t end = std::min(ids.size(), cursor + std::max<size_t>(1, maxRooms));
-        for (; cursor < end; ++cursor) {
-            const Entity* entity = scene->get(ids[cursor]);
-            if (!entity) continue;
-            world[cursor] = scene->worldNoAlloc(*entity);
-            cavities[cursor] = innerEntityOf(*entity);
+    bool step(size_t maxRooms = 8, size_t maxPairs = 64) {
+        if (stage == Stage::Complete) return true;
+        if (!scene || stage == Stage::Idle) return false;
+        maxRooms = std::max<size_t>(1, maxRooms);
+        maxPairs = std::max<size_t>(1, maxPairs);
+
+        if (stage == Stage::Inputs) {
+            const size_t end = std::min(ids.size(), cursor + maxRooms);
+            for (; cursor < end; ++cursor) {
+                const Entity* entity = scene->get(ids[cursor]);
+                if (!entity) continue;
+                world[cursor] = scene->worldNoAlloc(*entity);
+                cavities[cursor] = innerEntityOf(*entity);
+            }
+            if (cursor < ids.size()) return false;
+            if (ids.empty()) {
+                result = std::make_shared<RoomData>();
+                stage = Stage::Complete;
+                return true;
+            }
+            cursor = 0;
+            outerShapes.resize(ids.size());
+            innerShapes.resize(ids.size());
+            stage = Stage::Shapes;
         }
-        if (cursor < ids.size()) return false;
-        result = buildRoomsPrepared(*scene, std::move(ids), std::move(world), std::move(cavities));
-        complete = true;
-        return true;
+
+        if (stage == Stage::Shapes) {
+            const size_t end = std::min(ids.size(), cursor + maxRooms);
+            for (; cursor < end; ++cursor) {
+                const Entity* entity = scene->get(ids[cursor]);
+                if (!entity) continue;
+                outerShapes[cursor] = roomsdetail::shapeFor(*entity, world[cursor], 0.f);
+                innerShapes[cursor] = roomsdetail::shapeFor(cavities[cursor], world[cursor], 0.02f);
+            }
+            if (cursor < ids.size()) return false;
+            stage = Stage::PairSetup;
+        }
+
+        if (stage == Stage::PairSetup) {
+            sweep.resize(ids.size());
+            for (size_t i = 0; i < sweep.size(); ++i) sweep[i] = (int)i;
+            std::sort(sweep.begin(), sweep.end(), [&](int a, int b) {
+                return outerShapes[a].c.x - outerShapes[a].bound <
+                       outerShapes[b].c.x - outerShapes[b].bound;
+            });
+            csgGroups = std::make_unique<roomsdetail::DSU>((int)ids.size());
+            zoneGroups = std::make_unique<roomsdetail::DSU>((int)ids.size());
+            outerCursor = 0;
+            innerCursor = 1;
+            pairCursor = 0;
+            stage = Stage::Pairs;
+        }
+
+        if (stage == Stage::Pairs) {
+            size_t processed = 0;
+            while (outerCursor < sweep.size() && processed < maxPairs) {
+                const int i = sweep[outerCursor];
+                const Entity* a = scene->get(ids[i]);
+                if (!a || !a->stitch) {
+                    ++outerCursor;
+                    innerCursor = outerCursor + 1;
+                    continue;
+                }
+                const float maxX = outerShapes[i].c.x + outerShapes[i].bound;
+                if (innerCursor <= outerCursor) innerCursor = outerCursor + 1;
+                if (innerCursor >= sweep.size()) {
+                    ++outerCursor;
+                    innerCursor = outerCursor + 1;
+                    continue;
+                }
+                const int j = sweep[innerCursor];
+                if (outerShapes[j].c.x - outerShapes[j].bound > maxX) {
+                    ++outerCursor;
+                    innerCursor = outerCursor + 1;
+                    continue;
+                }
+                ++innerCursor;
+                ++processed;
+                ++pairCursor;
+                const Entity* b = scene->get(ids[j]);
+                if (!b || !b->stitch) continue;
+                if (roomsdetail::overlap(outerShapes[i], outerShapes[j]))
+                    csgGroups->u(i, j);
+                if (roomsdetail::overlap(innerShapes[i], innerShapes[j])) {
+                    bool actualCavityOverlap = true;
+                    if (cavities[i].mesh == "custom" || cavities[j].mesh == "custom") {
+                        const csg::Solid cavityA = roomsdetail::surface(cavities[i], world[i], 0);
+                        const csg::Solid cavityB = roomsdetail::surface(cavities[j], world[j], 0);
+                        const csg::Solid common = csg::intersect(cavityA, cavityB);
+                        actualCavityOverlap = !common.empty() && std::abs(csg::volume(common)) > 1e-8;
+                    }
+                    if (actualCavityOverlap) zoneGroups->u(i, j);
+                }
+            }
+            if (outerCursor < sweep.size()) return false;
+            stage = Stage::Finalize;
+        }
+
+        if (stage == Stage::Finalize) {
+            result = buildRoomsPrepared(*scene, std::move(ids), std::move(world),
+                                        std::move(cavities), csgGroups->p, zoneGroups->p);
+            stage = Stage::Complete;
+            return true;
+        }
+        return stage == Stage::Complete;
     }
+
+    bool complete() const { return stage == Stage::Complete; }
 
     void reset() {
-        scene = nullptr; ids.clear(); world.clear(); cavities.clear();
-        cursor = 0; initialized = false; complete = false; result.reset();
+        scene = nullptr;
+        ids.clear(); world.clear(); cavities.clear();
+        outerShapes.clear(); innerShapes.clear(); sweep.clear();
+        csgGroups.reset(); zoneGroups.reset();
+        cursor = 0; pairCursor = 0; outerCursor = 0; innerCursor = 0;
+        stage = Stage::Idle;
+        result.reset();
     }
 };
 
