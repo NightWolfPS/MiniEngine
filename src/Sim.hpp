@@ -33,6 +33,7 @@ struct Sim {
     std::string runtimeStateScope = "world"; // Dedicated servers use a separate persistence namespace.
     enum class SceneLoadPhase { Idle, Saving, Reading, Geometry, Resources, Physics, Activating, Complete, Failed };
     SceneLoadPhase sceneLoadPhase = SceneLoadPhase::Idle;
+    bool initialSceneLoad = false; // Initial launch from the main menu; skips saving/fading an old scene.
     std::string loadingScenePath, sceneLoadError;
     std::unique_ptr<Scene> stagedScene;
     std::vector<int> stagedPlayerIds;
@@ -73,6 +74,7 @@ struct Sim {
     void triggers();
     void fire(int tid, int bid);
     void switchScene(const std::string& path);
+    void beginInitialSceneLoad(const std::string& path);
     void processSceneTransition();
     bool saveCurrentScene() const;
     bool isSceneLoading() const { return sceneLoadPhase != SceneLoadPhase::Idle && sceneLoadPhase != SceneLoadPhase::Failed; }
@@ -854,8 +856,21 @@ inline bool Sim::saveCurrentScene() const {
     return true;
 }
 
+inline void Sim::beginInitialSceneLoad(const std::string& path) {
+    if (path.empty()) return;
+    loadingScenePath = path;
+    sceneLoadError.clear();
+    stagedScene.reset();
+    stagedPlayerIds.clear();
+    roomBuildJob.reset();
+    sceneLoadProgress = 0.f;
+    initialSceneLoad = true;
+    sceneLoadPhase = SceneLoadPhase::Reading;
+}
+
 inline void Sim::switchScene(const std::string& path) {
     if (path.empty() || path == scenePath || isSceneLoading()) return;
+    initialSceneLoad = false;
     loadingScenePath = path;
     sceneLoadError.clear();
     stagedScene.reset();
@@ -935,9 +950,14 @@ inline void Sim::processSceneTransition() {
             return;
 
         case SceneLoadPhase::Physics:
-            stagedPlayerIds.reserve(inputs.size());
-            for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
-            fadeOutSceneAudio(scene.audioFadeOut);
+            if (initialSceneLoad) {
+                stagedPlayerIds.clear();
+                stagedPlayerIds.push_back(0);
+            } else {
+                stagedPlayerIds.reserve(inputs.size());
+                for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
+                fadeOutSceneAudio(scene.audioFadeOut);
+            }
             clearAudioSources();
             scene = std::move(*stagedScene);
             stagedScene.reset();
@@ -955,6 +975,7 @@ inline void Sim::processSceneTransition() {
             for (int pid : stagedPlayerIds) rejoined[pid] = join(pid);
             stagedPlayerIds.clear();
             sceneChanged = true;
+            initialSceneLoad = false;
             sceneLoadProgress = 1.f;
             loadingScenePath.clear();
             sceneLoadPhase = SceneLoadPhase::Complete;
