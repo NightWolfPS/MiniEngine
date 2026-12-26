@@ -736,6 +736,9 @@ void main() {
                         std::fprintf(stderr, "[reflection] planar framebuffer incomplete for plane %llu\\n", (unsigned long long)key);
                 }
                 glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)allocationFramebuffer);
+                // Reallocation resets the whole target; refresh its age afterwards
+                // so the stale-target sweep cannot delete a newly resized mirror.
+                target.lastFrame = planarFrame;
 
                 glm::vec4 plane = sourcePlane;
                 glm::vec3 n(plane);
