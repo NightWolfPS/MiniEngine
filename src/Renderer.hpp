@@ -642,10 +642,18 @@ void main(){
   if(uHasNormalMap > 0.5){
     vec3 dp1 = dFdx(vP), dp2 = dFdy(vP);
     vec2 duv1 = dFdx(surfaceUV), duv2 = dFdy(surfaceUV);
+    float uvDet = duv1.x*duv2.y - duv1.y*duv2.x;
     vec3 T = dp1*duv2.y - dp2*duv1.y;
-    vec3 B = -dp1*duv2.x + dp2*duv1.x;
-    if(dot(T,T) > 1e-12 && dot(B,B) > 1e-12){
-      T = normalize(T); B = normalize(B);
+    vec3 B = dp2*duv1.x - dp1*duv2.x;
+    if(abs(uvDet) > 1e-8 && dot(T,T) > 1e-12 && dot(B,B) > 1e-12){
+      // Build an orthonormal tangent frame. Independent normalization leaves
+      // T and B skewed on perspective-distorted surfaces, which can strongly
+      // distort normal mapping at grazing viewing angles.
+      T = normalize(T - N*dot(N,T));
+      B = B - N*dot(N,B);
+      B = B - T*dot(T,B);
+      float handedness = dot(cross(N,T), B) < 0.0 ? -1.0 : 1.0;
+      B = normalize(cross(N,T))*handedness;
       vec3 mapped = texture(uNormalMap, surfaceUV).xyz*2.0-1.0;
       N = normalize(mat3(T, B, N)*mapped);
     }
