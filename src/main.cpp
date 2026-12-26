@@ -1678,6 +1678,10 @@ int main(int argc, char** argv) {
                 }
             } else eye = {0, 5, 12};
         }
+        // Keep the spatial-audio listener aligned with the active game/editor camera.
+        audio.setListener(eye.x, eye.y, eye.z,
+                          fwd.x, fwd.y, fwd.z,
+                          cameraUp.x, cameraUp.y, cameraUp.z);
         const glm::mat4 view3 = glm::lookAt(eye, eye + fwd, cameraUp);
         if (editing) {
             const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
