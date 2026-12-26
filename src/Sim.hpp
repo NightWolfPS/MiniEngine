@@ -22,6 +22,7 @@ struct Sim {
     std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
     std::string pendingScene; bool sceneChanged = false;
+    std::string scenePath;
     int spawnIdx = 0; double time = 0;
 
     Sim() = default; Sim(const Sim&) = delete;
@@ -51,6 +52,7 @@ struct Sim {
     void triggers();
     void fire(int tid, int bid);
     void switchScene(const std::string& path);
+    bool saveCurrentScene() const;
 };
 
 static Sim* S = nullptr;   // текущая симуляция для Lua-функций
@@ -519,14 +521,37 @@ inline void Sim::triggers() {
     }
 }
 
+inline bool Sim::saveCurrentScene() const {
+    if (scenePath.empty() || vfs::packed()) return false;
+    if (!scene.saveRuntime(scenePath)) {
+        std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\\n", scenePath.c_str());
+        return false;
+    }
+    return true;
+}
+
 inline void Sim::switchScene(const std::string& path) {
-    Scene n; if (!n.load(path)) { std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str()); return; }
-    std::vector<int> pids; for (auto& [p, i] : inputs) pids.push_back(p);
-    scene = n; inside.clear(); spawnIdx = 0; rejoined.clear();
+    if (path.empty() || path == scenePath) return;
+    saveCurrentScene();
+
+    Scene n;
+    if (!n.load(path)) {
+        std::fprintf(stderr, "[scene] файл не найден: %s\\n", path.c_str());
+        return;
+    }
+
+    std::vector<int> pids;
+    for (const auto& [pid, input] : inputs) pids.push_back(pid);
+
+    scene = std::move(n);
+    scenePath = path;
+    inside.clear();
+    spawnIdx = 0;
+    rejoined.clear();
     ensureRooms(scene);
     phys.sync(true);
-    start();                                                  // перезапуск Lua под новую сцену
-    for (int p : pids) rejoined[p] = join(p);
+    start();
+    for (int pid : pids) rejoined[pid] = join(pid);
     sceneChanged = true;
 }
 
