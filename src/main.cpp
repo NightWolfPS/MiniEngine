@@ -1706,6 +1706,7 @@ int main(int argc, char** argv) {
         audio.setListener(eye.x, eye.y, eye.z,
                           fwd.x, fwd.y, fwd.z,
                           cameraUp.x, cameraUp.y, cameraUp.z);
+        if (playing && sim) sim->setAudioListenerPosition(eye);
         const glm::mat4 view3 = glm::lookAt(eye, eye + fwd, cameraUp);
         if (editing) {
             const bool leftDown = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
@@ -2332,6 +2333,14 @@ int main(int argc, char** argv) {
                 if (auto* e = edit.get(sel)) {
                     textField("Name", e->name); strCombo("Type", e->type, {"mesh", "light", "spawn", "trigger"});
                     ImGui::DragFloat3("Position", &e->pos.x, 0.05f); ImGui::DragFloat3("Rotation", &e->rot.x, 0.5f);
+                    ImGui::Separator();
+                    ImGui::Checkbox("Acoustic zone (3D audio only)", &e->acousticZoneEnabled);
+                    if (e->acousticZoneEnabled) {
+                        ImGui::DragFloat("Reverb amount", &e->acousticReverb, 0.01f, 0.f, 1.f, "%.2f");
+                        ImGui::DragFloat("Reverb decay", &e->acousticDecay, 0.01f, 0.f, 0.95f, "%.2f");
+                        ImGui::DragFloat("Blend distance", &e->acousticBlendDistance, 0.05f, 0.f, 100.f, "%.2f");
+                        ImGui::TextDisabled("Zone bounds use this entity's scale and rotation.\nOnly spatial 3D voices are processed.");
+                    }
                     if (e->type == "mesh") {
                         const std::string previousMesh = e->mesh;
                         const int previousSides = e->sides, previousRings = e->rings;
