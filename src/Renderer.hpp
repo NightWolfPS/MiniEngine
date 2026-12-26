@@ -1078,6 +1078,8 @@ void main(){
             hashFloat(sceneHash, s.sunPitch);
             hashFloat(sceneHash, s.roomAmbient);
             hashMix(sceneHash, s.lightIsolation ? 1ull : 0ull);
+            hashMix(sceneHash, s.skyboxEnabled ? 1ull : 0ull);
+            hashMix(sceneHash, std::hash<std::string>{}(s.skyboxHdri));
             hashMix(sceneHash, s.rooms ? s.rooms->version : 0ull);
             for (const auto& [entityId, entity] : s.ents) {
                 hashMix(sceneHash, (uint64_t)(uint32_t)entityId);
