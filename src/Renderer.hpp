@@ -644,19 +644,27 @@ void main(){
     vec2 duv1 = dFdx(surfaceUV), duv2 = dFdy(surfaceUV);
     float uvDet = duv1.x*duv2.y - duv1.y*duv2.x;
     vec3 T = dp1*duv2.y - dp2*duv1.y;
-    vec3 B = dp2*duv1.x - dp1*duv2.x;
-    if(abs(uvDet) > 1e-8 && dot(T,T) > 1e-12 && dot(B,B) > 1e-12){
-      // Build an orthonormal tangent frame. Independent normalization leaves
-      // T and B skewed on perspective-distorted surfaces, which can strongly
-      // distort normal mapping at grazing viewing angles.
-      T = normalize(T - N*dot(N,T));
-      B = B - N*dot(N,B);
-      B = B - T*dot(T,B);
-      float handedness = dot(cross(N,T), B) < 0.0 ? -1.0 : 1.0;
-      B = normalize(cross(N,T))*handedness;
-      vec3 mapped = texture(uNormalMap, surfaceUV).xyz*2.0-1.0;
-      N = normalize(mat3(T, B, N)*mapped);
+
+    // Do not disable the normal map when the projected UV area becomes tiny.
+    // At grazing angles this can happen for otherwise valid surface pixels,
+    // producing a visible cutoff where the geometric normal suddenly returns.
+    T -= N*dot(N,T);
+    float tangentLen2 = dot(T,T);
+    if(tangentLen2 < 1e-12){
+      vec3 dp = dot(dp1,dp1) > dot(dp2,dp2) ? dp1 : dp2;
+      T = dp - N*dot(N,dp);
+      tangentLen2 = dot(T,T);
     }
+    if(tangentLen2 < 1e-12){
+      vec3 axis = abs(N.y) < 0.999 ? vec3(0.0,1.0,0.0) : vec3(1.0,0.0,0.0);
+      T = cross(axis,N);
+      tangentLen2 = dot(T,T);
+    }
+    T = normalize(T);
+    float handedness = uvDet < 0.0 ? -1.0 : 1.0;
+    vec3 B = normalize(cross(N,T))*handedness;
+    vec3 mapped = texture(uNormalMap, surfaceUV).xyz*2.0-1.0;
+    N = normalize(mat3(T, B, N)*mapped);
   }
   float roughness = clamp(uRoughness, 0.04, 1.0);
   float specPower = mix(128.0, 4.0, roughness*roughness);
