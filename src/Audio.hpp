@@ -38,6 +38,7 @@ public:
                      float forwardX, float forwardY, float forwardZ,
                      float upX, float upY, float upZ);
     void stop(uint64_t voiceId);
+    bool isPlaying(uint64_t voiceId) const;
     // Smoothly changes a voice's gain; optionally stops it after fading to zero.
     void fade(uint64_t voiceId, float targetVolume, float durationSeconds, bool stopAtEnd = false);
     void stopAll();
