@@ -1473,6 +1473,7 @@ int main(int argc, char** argv) {
                 sim->sceneLoadPhase = Sim::SceneLoadPhase::Idle;
                 sim->loadingScenePath.clear();
                 playing = false; netMode = 0; myEnt = -1; hostAfterInitialLoad = false;
+                shownSceneLoadError.clear();
                 if (screens.count(proj.mainMenu)) menu = proj.mainMenu;
             }
             if (!sim->isSceneLoading()) runtimeResourcesReleased = false;
