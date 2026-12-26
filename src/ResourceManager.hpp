@@ -306,7 +306,7 @@ struct ResourceManager {
             upload.decoded = decoded;
             upload.width = decoded->width;
             upload.height = decoded->height;
-            upload.sourcePixels = decoded->pixels;
+            upload.sourcePixels = std::move(decoded->pixels);
             for (int w = upload.width, h = upload.height;;) {
                 upload.totalPixels += (size_t)w * (size_t)h;
                 ++upload.levels;
@@ -344,11 +344,12 @@ struct ResourceManager {
             if (upload.levels == 1) {
                 textures.emplace(key, Texture{upload.id, frame});
                 upload.id = 0;
+                auto decoded = upload.decoded;
                 textureUploads.erase(uploadIt);
                 {
                     std::lock_guard<std::mutex> lock(decodeMutex);
                     auto it = decodedTextures.find(key);
-                    if (it != decodedTextures.end() && it->second == upload.decoded)
+                    if (it != decodedTextures.end() && it->second == decoded)
                         decodedTextures.erase(it);
                 }
                 decodeWake.notify_one();
