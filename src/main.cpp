@@ -1170,7 +1170,7 @@ int main(int argc, char** argv) {
     std::vector<Entity> entityClipboard;
     bool hierarchyOpen = true, surfacePropertiesOpen = true, inspectorOpen = true;
     bool scenesOpen = true, texturesOpen = true, levelGraphOpen = true;
-    bool projectBuildOpen = true, uiEditorOpen = true;
+    bool projectBuildOpen = true, uiEditorOpen = true, skyboxOpen = true;
     bool createObjectsOpen = true, booleanWindowOpen = true, playerSettingsOpen = false;
     std::string menu, curGameScene, status; double statusUntil = 0;
     struct ConsoleEntry { double time = 0.0; std::string level, message; };
@@ -1256,6 +1256,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<Scene> editorStagedScene;
     float editorLoadProgress = 0.f;
     std::string editorHdriBuildPath;
+    std::string editorSkyboxBuildPath;
     auto openScene = [&](const std::string& p) {
         if (playing || p.empty() || p == curPath || editorLoadPhase != EditorSceneLoadPhase::Idle) return;
         editorLoadingPath = p;
@@ -1935,6 +1936,7 @@ int main(int argc, char** argv) {
                     ImGui::MenuItem("Hierarchy", nullptr, &hierarchyOpen);
                     ImGui::MenuItem("Inspector", nullptr, &inspectorOpen);
                     ImGui::MenuItem("Surface Properties", nullptr, &surfacePropertiesOpen);
+                    ImGui::MenuItem("Skybox", nullptr, &skyboxOpen);
                     ImGui::Separator();
                     ImGui::MenuItem("Scenes", nullptr, &scenesOpen);
                     ImGui::MenuItem("Textures", nullptr, &texturesOpen);
@@ -1952,6 +1954,46 @@ int main(int argc, char** argv) {
             }
             if (editing) {
                 glm::vec3 spot = eye + fwd * 6.f;   // новые объекты появляются перед камерой
+
+                if (skyboxOpen) {
+                    ImGui::SetNextWindowPos(ImVec2(340, 22), ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(360, 220), ImGuiCond_FirstUseEver);
+                    ImGui::Begin("Skybox", &skyboxOpen);
+                    ImGui::Checkbox("Enable skybox", &edit.skyboxEnabled);
+                    if (ImGui::BeginCombo("HDRI panorama",
+                        edit.skyboxHdri.empty() ? "(none)" : edit.skyboxHdri.c_str())) {
+                        if (ImGui::Selectable("(none)", edit.skyboxHdri.empty())) {
+                            edit.skyboxHdri.clear();
+                            editorSkyboxBuildPath.clear();
+                        }
+                        for (const auto& hdri : hdriFiles) {
+                            if (ImGui::Selectable(hdri.c_str(), edit.skyboxHdri == hdri)) {
+                                if (edit.skyboxHdri != hdri) {
+                                    edit.skyboxHdri = hdri;
+                                    editorSkyboxBuildPath = hdri;
+                                    R.requestSkyboxPreparation(hdri);
+                                }
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (!edit.skyboxHdri.empty()) {
+                        if (editorSkyboxBuildPath == edit.skyboxHdri ||
+                            R.skyboxPreparationProgress(edit.skyboxHdri) < 1.f) {
+                            const float progress = R.skyboxPreparationProgress(edit.skyboxHdri);
+                            ImGui::Text("Building skybox cubemap: %.0f%%", progress * 100.f);
+                            ImGui::ProgressBar(progress, ImVec2(-1.f, 0.f));
+                        } else if (R.skyboxPreparationFailed(edit.skyboxHdri)) {
+                            ImGui::TextColored(ImVec4(1.f, 0.35f, 0.3f, 1.f),
+                                "Skybox cubemap generation failed.");
+                        } else {
+                            ImGui::TextDisabled("Skybox cubemap is ready.");
+                        }
+                    }
+                    ImGui::TextDisabled("Use an equirectangular HDR panorama (2:1 recommended).");
+                    ImGui::TextDisabled("Skybox and material reflection HDRIs are separate resources.");
+                    ImGui::End();
+                }
 
                 if (hierarchyOpen) {
                 ImGui::SetNextWindowPos(ImVec2(0, 22), ImGuiCond_FirstUseEver); ImGui::SetNextWindowSize(ImVec2(330, 330), ImGuiCond_FirstUseEver);
