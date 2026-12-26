@@ -252,7 +252,7 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     auto voice = std::make_unique<Impl::Voice>();
     std::string bytes;
     if (!vfs::read(assetPath, bytes) || bytes.empty()) {
-        std::fprintf(stderr, "[audio] Cannot read spatial audio asset: %s\\n", assetPath.c_str());
+        std::fprintf(stderr, "[audio] Cannot read spatial audio asset: %s\n", assetPath.c_str());
         return 0;
     }
     voice->encoded.assign(bytes.begin(), bytes.end());
@@ -261,7 +261,7 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     ma_result result = ma_decoder_init_memory(
         voice->encoded.data(), voice->encoded.size(), &decoderConfig, &voice->decoder);
     if (result != MA_SUCCESS) {
-        std::fprintf(stderr, "[audio] Cannot decode spatial OGG/Vorbis asset '%s' (%d).\\n",
+        std::fprintf(stderr, "[audio] Cannot decode spatial OGG/Vorbis asset '%s' (%d).\n",
                      assetPath.c_str(), (int)result);
         return 0;
     }
@@ -271,7 +271,7 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     result = ma_sound_init_from_data_source(
         &impl->engine, &voice->decoder, 0, &impl->buses[index], &voice->sound);
     if (result != MA_SUCCESS) {
-        std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\\n",
+        std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\n",
                      assetPath.c_str(), (int)result);
         return 0;
     }
@@ -289,7 +289,7 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     voice->id = id;
     result = ma_sound_start(&voice->sound);
     if (result != MA_SUCCESS) {
-        std::fprintf(stderr, "[audio] Cannot start spatial sound '%s' (%d).\\n",
+        std::fprintf(stderr, "[audio] Cannot start spatial sound '%s' (%d).\n",
                      assetPath.c_str(), (int)result);
         return 0;
     }
