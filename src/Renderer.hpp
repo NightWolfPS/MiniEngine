@@ -20,6 +20,7 @@ struct Renderer {
         int nextFace = 0;
     };
     std::unordered_map<std::string, EnvironmentBuild> environmentBuilds;
+    std::unordered_set<std::string> environmentFailures;
     struct PlanarTarget { GLuint fbo = 0, color = 0, depth = 0; int width = 0, height = 0; glm::mat4 vp{1.f}; uint64_t lastFrame = 0, lastCaptureFrame = 0; uint64_t cameraHash = 0, sceneHash = 0; int autoResolution = 0, pendingAutoResolution = 0, pendingAutoFrames = 0; };
     std::unordered_map<uint64_t, PlanarTarget> planarTargets;
     uint64_t planarFrame = 0;
@@ -77,6 +78,12 @@ struct Renderer {
         resources.reload(key);
         auto it = environmentCubemaps.find(key);
         if (it != environmentCubemaps.end()) { if (it->second) glDeleteTextures(1, &it->second); environmentCubemaps.erase(it); }
+        auto build = environmentBuilds.find(key);
+        if (build != environmentBuilds.end()) {
+            if (build->second.cube) glDeleteTextures(1, &build->second.cube);
+            environmentBuilds.erase(build);
+        }
+        environmentFailures.erase(key);
     }
 
     // Non-blocking lookup used by rendering. Scene preparation performs the actual
@@ -85,6 +92,7 @@ struct Renderer {
         const std::string key = vfs::norm(path);
         auto found = environmentCubemaps.find(key);
         if (found != environmentCubemaps.end()) return found->second;
+        if (environmentFailures.count(key)) return 0;
         resources.requestHDRIDecode(key);
         return 0;
     }
@@ -101,6 +109,7 @@ struct Renderer {
             if (!decoded) return false;
             if (!decoded->valid || decoded->width < 4 || decoded->height < 2) {
                 std::fprintf(stderr, "[reflection] invalid panorama: %s\\n", key.c_str());
+                environmentFailures.insert(key);
                 return true;
             }
             EnvironmentBuild build;
@@ -1222,6 +1231,7 @@ void main(){
         for (auto& [key, build] : environmentBuilds)
             if (build.cube) glDeleteTextures(1, &build.cube);
         environmentBuilds.clear();
+        environmentFailures.clear();
         for (auto& entry : environmentCubemaps)
             if (entry.second) glDeleteTextures(1, &entry.second);
         environmentCubemaps.clear();
