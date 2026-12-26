@@ -163,40 +163,101 @@ struct Renderer {
     }
 
 
-    // Pre-create scene GPU assets before activation so the first visible frame does not upload everything.
-    void prepareScene(Scene& s) {
+    struct ScenePrepareTask {
+        enum class Type { Mesh, Texture, Environment, RoomMesh, ShadowMaps } type;
+        Entity* entity = nullptr;
+        RoomData* rooms = nullptr;
+        size_t index = 0;
+        std::string path;
+    };
+    Scene* scenePrepareTarget = nullptr;
+    std::vector<ScenePrepareTask> scenePrepareTasks;
+    size_t scenePrepareCursor = 0;
+
+    // Build a lightweight work list first. Actual decoding and GPU uploads are performed
+    // incrementally by prepareSceneStep(), on the render thread.
+    void beginScenePreparation(Scene& s) {
+        scenePrepareTarget = &s;
+        scenePrepareTasks.clear();
+        scenePrepareCursor = 0;
         resources.beginFrame();
-        auto prepareLayers = [&](const std::vector<Layer>& layers) {
-            for (const Layer& layer : layers)
-                if (!layer.tex.empty()) texture(layer.tex);
+
+        std::unordered_set<std::string> texturePaths;
+        std::unordered_set<std::string> environmentPaths;
+        auto addTexture = [&](const std::string& path) {
+            if (!path.empty()) {
+                const std::string key = vfs::norm(path);
+                if (texturePaths.insert(key).second)
+                    scenePrepareTasks.push_back({ScenePrepareTask::Type::Texture, nullptr, nullptr, 0, key});
+            }
+        };
+        auto addLayers = [&](const std::vector<Layer>& layers) {
+            for (const Layer& layer : layers) addTexture(layer.tex);
         };
 
         for (auto& [id, entity] : s.ents) {
-            if (entity.type == "mesh" && entity.mesh != "none" && !entity.room) {
-                const MeshData& md = getMesh(entity);
-                gl(md);
-            }
-            for (const auto& face : entity.faces) prepareLayers(face);
-            for (const auto& face : entity.innerFaces) prepareLayers(face);
-            for (const auto& surface : entity.surfaceFaces) prepareLayers(surface);
-
+            if (entity.type == "mesh" && entity.mesh != "none" && !entity.room)
+                scenePrepareTasks.push_back({ScenePrepareTask::Type::Mesh, &entity, nullptr, 0, {}});
+            for (const auto& face : entity.faces) addLayers(face);
+            for (const auto& face : entity.innerFaces) addLayers(face);
+            for (const auto& surface : entity.surfaceFaces) addLayers(surface);
             for (const SurfaceProperties& properties : entity.surfaceProperties) {
-                if (!properties.normalMap.empty()) texture(properties.normalMap);
-                if (!properties.roughnessMap.empty()) texture(properties.roughnessMap);
-                if (!properties.displacementMap.empty()) texture(properties.displacementMap);
-                if (!properties.specularMap.empty()) texture(properties.specularMap);
-                if (!properties.ambientMap.empty()) texture(properties.ambientMap);
-                if (properties.reflectionMode == 1 && !properties.reflectionHdri.empty())
-                    environmentCubemap(properties.reflectionHdri);
+                addTexture(properties.normalMap);
+                addTexture(properties.roughnessMap);
+                addTexture(properties.displacementMap);
+                addTexture(properties.specularMap);
+                addTexture(properties.ambientMap);
+                if (properties.reflectionMode == 1 && !properties.reflectionHdri.empty()) {
+                    const std::string key = vfs::norm(properties.reflectionHdri);
+                    if (environmentPaths.insert(key).second)
+                        scenePrepareTasks.push_back({ScenePrepareTask::Type::Environment, nullptr, nullptr, 0, key});
+                }
             }
         }
 
         if (s.rooms) {
             for (size_t i = 0; i < s.rooms->buckets.size(); ++i)
-                roomMesh(*s.rooms, i);
+                scenePrepareTasks.push_back({ScenePrepareTask::Type::RoomMesh, nullptr, s.rooms.get(), i, {}});
         }
         if (s.shadows)
-            ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
+            scenePrepareTasks.push_back({ScenePrepareTask::Type::ShadowMaps, nullptr, nullptr, 0, {}});
+    }
+
+    // Returns true when all scene resources are ready. One task is intentionally the
+    // default unit: a large texture/HDRI upload can still take time, but the whole scene
+    // is no longer uploaded in a single frame.
+    bool prepareSceneStep(Scene& s, size_t maxTasks = 1) {
+        if (scenePrepareTarget != &s) beginScenePreparation(s);
+        const size_t end = std::min(scenePrepareCursor + std::max<size_t>(1, maxTasks), scenePrepareTasks.size());
+        while (scenePrepareCursor < end) {
+            const ScenePrepareTask& task = scenePrepareTasks[scenePrepareCursor++];
+            switch (task.type) {
+                case ScenePrepareTask::Type::Mesh:
+                    if (task.entity) {
+                        const MeshData& md = getMesh(*task.entity);
+                        gl(md);
+                    }
+                    break;
+                case ScenePrepareTask::Type::Texture:
+                    texture(task.path);
+                    break;
+                case ScenePrepareTask::Type::Environment:
+                    environmentCubemap(task.path);
+                    break;
+                case ScenePrepareTask::Type::RoomMesh:
+                    if (task.rooms) roomMesh(*task.rooms, task.index);
+                    break;
+                case ScenePrepareTask::Type::ShadowMaps:
+                    if (s.shadows) ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
+                    break;
+            }
+        }
+        return scenePrepareCursor >= scenePrepareTasks.size();
+    }
+
+    float scenePreparationProgress() const {
+        if (scenePrepareTasks.empty()) return scenePrepareTarget ? 1.f : 0.f;
+        return std::clamp((float)scenePrepareCursor / (float)scenePrepareTasks.size(), 0.f, 1.f);
     }
 
     void init() {
@@ -1092,6 +1153,9 @@ void main(){
     // Release GPU caches owned by the active scene while keeping renderer programs and shadow targets.
     // The next scene will lazily rebuild the resources it actually needs.
     void releaseSceneResources() {
+        scenePrepareTarget = nullptr;
+        scenePrepareTasks.clear();
+        scenePrepareCursor = 0;
         resources.clear();
         for (auto& entry : environmentCubemaps)
             if (entry.second) glDeleteTextures(1, &entry.second);
