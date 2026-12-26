@@ -307,9 +307,8 @@ struct Renderer {
         }
     }
 
-    // Returns true when all scene resources are ready. One task is intentionally the
-    // default unit: a large texture/HDRI upload can still take time, but the whole scene
-    // is no longer uploaded in a single frame.
+    // Returns true when all scene resources are ready. Texture rows and mip levels,
+    // as well as HDRI cubemap faces, are processed in bounded per-frame steps.
     bool prepareSceneStep(Scene& s, size_t maxTasks = 1) {
         if (scenePrepareTarget != &s) beginScenePreparation(s);
         size_t processed = 0;
