@@ -1202,7 +1202,7 @@ int main(int argc, char** argv) {
     float yaw = 0, pitch = 0;
 
     // ---- запуск / остановка игры ----
-    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
+    auto stopGame = [&]() { if (playing && netMode != 2 && sim) sim->saveCurrentScene(); R.releaseSceneResources(); nhost.close(); ncl.close(); sim = std::make_unique<Sim>(); playing = false; myEnt = -1; netMode = 0; connectedOnce = false; };
     auto startSingle = [&](const std::string& path) -> bool {
         stopGame(); Scene s;
         if (!s.load(path)) { setStatus("Cannot load scene: " + path); return false; }
@@ -1466,6 +1466,7 @@ int main(int argc, char** argv) {
                 case EditorSceneLoadPhase::Activating:
                     edit = std::move(*editorStagedScene);
                     editorStagedScene.reset();
+                    R.releaseSceneResources();
                     curPath = editorLoadingPath;
                     editorLoadingPath.clear();
                     sel = -1;
@@ -1576,7 +1577,7 @@ int main(int argc, char** argv) {
                 acc += dt;
                 while (acc >= STEP) {
                     sim->update(STEP); acc -= STEP;
-                    if (sim->sceneChanged) { sim->sceneChanged = false; myEnt = sim->rejoined[0]; if (netMode == 1) nhost.sceneChanged(*sim); }
+                    if (sim->sceneChanged) { sim->sceneChanged = false; myEnt = sim->rejoined[0]; R.releaseSceneResources(); if (netMode == 1) nhost.sceneChanged(*sim); }
                     if (netMode == 1) nhost.broadcast(*sim);
                 }
             }
