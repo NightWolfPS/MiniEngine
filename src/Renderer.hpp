@@ -658,6 +658,10 @@ void main() {
             uint64_t sceneHash = 1099511628211ull;
             hashFloat(sceneHash, s.ambient.x); hashFloat(sceneHash, s.ambient.y); hashFloat(sceneHash, s.ambient.z);
             hashFloat(sceneHash, s.sun);
+            hashFloat(sceneHash, s.sunYaw);
+            hashFloat(sceneHash, s.sunPitch);
+            hashFloat(sceneHash, s.roomAmbient);
+            hashMix(sceneHash, s.lightIsolation ? 1ull : 0ull);
             hashMix(sceneHash, s.rooms ? s.rooms->version : 0ull);
             for (const auto& [entityId, entity] : s.ents) {
                 hashMix(sceneHash, (uint64_t)(uint32_t)entityId);
@@ -688,6 +692,12 @@ void main() {
             orderedPlanarKeys.reserve(planarPlanes.size());
             for (const auto& entry : planarPlanes) orderedPlanarKeys.push_back(entry.first);
             std::sort(orderedPlanarKeys.begin(), orderedPlanarKeys.end());
+            // Mark every currently used target as active, including targets waiting
+            // in the round-robin queue, so a large mirror set is never evicted.
+            for (uint64_t key : orderedPlanarKeys) {
+                auto targetIt = planarTargets.find(key);
+                if (targetIt != planarTargets.end()) targetIt->second.lastFrame = planarFrame;
+            }
             const size_t captureBudget = 2; // At most two planar scene renders per frame.
             const size_t startIndex = orderedPlanarKeys.empty() ? 0 : planarUpdateCursor % orderedPlanarKeys.size();
             size_t capturesThisFrame = 0;
