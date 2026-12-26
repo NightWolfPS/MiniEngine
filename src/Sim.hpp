@@ -21,6 +21,8 @@ struct Sim {
     lua_State* L = nullptr;
     std::unordered_map<int, Input> inputs;   // ввод по id игрока
     std::unordered_map<int, int> envs;       // entity id -> ссылка на Lua-окружение скрипта
+    std::unordered_map<int, uint64_t> audioSourceVoices; // entity id -> managed spatial voice
+    std::unordered_set<int> audioSourceStarted;          // prevents one-shot sources from auto-restarting
     std::unordered_set<int> started;
     std::unordered_set<uint64_t> inside;     // пары (триггер, тело), которые уже внутри зоны
     std::unordered_map<int, int> rejoined;   // pid -> новый entity id после смены сцены
@@ -38,7 +40,7 @@ struct Sim {
     int spawnIdx = 0; double time = 0;
 
     Sim() = default; Sim(const Sim&) = delete;
-    ~Sim() { if (L) lua_close(L); }
+    ~Sim() { clearAudioSources(); if (L) lua_close(L); }
 
     void start();
     int join(int pid);
@@ -52,6 +54,10 @@ struct Sim {
         rejoined.erase(pid);
     }
     void update(float dt);
+    void updateAudioSources();
+    void clearAudioSources();
+    void playAudioSource(int id);
+    void stopAudioSource(int id);
     void call(int id, const char* fn, float arg, bool hasArg);
     int envOf(Entity& e);
     void removeEntity(int id);
@@ -486,7 +492,99 @@ LF(l_audio_set_position) {
     return 0;
 }
 
+LF(l_engine_set_audio_source) {
+    const int id = (int)luaL_checkinteger(L, 1);
+    Entity* entity = S->scene.get(id);
+    const char* path = luaL_checkstring(L, 2);
+    const char* busName = luaL_checkstring(L, 3);
+    const AudioBus bus = audioBusFromLua(L, 3);
+    float volume = (float)luaL_optnumber(L, 4, 1.f);
+    const bool looping = lua_gettop(L) >= 5 ? lua_toboolean(L, 5) != 0 : true;
+    float minDistance = (float)luaL_optnumber(L, 6, 1.f);
+    float maxDistance = (float)luaL_optnumber(L, 7, 30.f);
+    float rolloff = (float)luaL_optnumber(L, 8, 1.f);
+    if (!std::isfinite(volume) || !std::isfinite(minDistance) ||
+        !std::isfinite(maxDistance) || !std::isfinite(rolloff))
+        return luaL_error(L, "object audio parameters must be finite numbers");
+    if (minDistance < 0.f || maxDistance <= minDistance || rolloff < 0.f)
+        return luaL_error(L, "object audio requires min_distance >= 0, max_distance > min_distance, and rolloff >= 0");
+    if (!entity) return 0;
+
+    S->stopAudioSource(id);
+    S->audioSourceStarted.erase(id);
+    entity->audioSource = path;
+    entity->audioBus = busName;
+    entity->audioVolume = std::clamp(volume, 0.f, 1.f);
+    entity->audioLooping = looping;
+    entity->audioMinDistance = std::max(minDistance, 0.01f);
+    entity->audioMaxDistance = std::max(maxDistance, entity->audioMinDistance + 0.01f);
+    entity->audioRolloff = std::clamp(rolloff, 0.f, 10.f);
+    return 0;
+}
+LF(l_engine_play_audio_source) {
+    S->playAudioSource((int)luaL_checkinteger(L, 1));
+    return 0;
+}
+LF(l_engine_stop_audio_source) {
+    S->stopAudioSource((int)luaL_checkinteger(L, 1));
+    return 0;
+}
+
+inline void Sim::clearAudioSources() {
+    if (audio) for (const auto& [id, voice] : audioSourceVoices) {
+        (void)id;
+        if (voice) audio->stop(voice);
+    }
+    audioSourceVoices.clear();
+    audioSourceStarted.clear();
+}
+
+inline void Sim::stopAudioSource(int id) {
+    auto it = audioSourceVoices.find(id);
+    if (it != audioSourceVoices.end()) {
+        if (audio && it->second) audio->stop(it->second);
+        audioSourceVoices.erase(it);
+    }
+    audioSourceStarted.insert(id);
+}
+
+inline void Sim::playAudioSource(int id) {
+    Entity* entity = scene.get(id);
+    if (!entity || entity->audioSource.empty()) return;
+    stopAudioSource(id);
+    audioSourceStarted.erase(id);
+}
+
+inline void Sim::updateAudioSources() {
+    if (!audio || !audio->isReady()) return;
+    for (auto& [id, entity] : scene.ents) {
+        if (entity.audioSource.empty()) {
+            stopAudioSource(id);
+            audioSourceStarted.erase(id);
+            continue;
+        }
+        const glm::vec3 position(scene.world(entity)[3]);
+        auto voice = audioSourceVoices.find(id);
+        if (voice != audioSourceVoices.end()) {
+            audio->setPosition(voice->second, position.x, position.y, position.z);
+            continue;
+        }
+        if (audioSourceStarted.count(id)) continue;
+
+        AudioBus bus = AudioBus::Environment;
+        if (entity.audioBus == "effects") bus = AudioBus::Effects;
+        else if (entity.audioBus == "music") bus = AudioBus::Music;
+        const uint64_t voiceId = audio->play3D(
+            entity.audioSource, bus, position.x, position.y, position.z,
+            entity.audioVolume, entity.audioLooping,
+            entity.audioMinDistance, entity.audioMaxDistance, entity.audioRolloff);
+        if (voiceId) audioSourceVoices[id] = voiceId;
+        audioSourceStarted.insert(id);
+    }
+}
+
 inline void Sim::start() {
+    clearAudioSources();
     if (L) { lua_close(L); L = nullptr; }
     // Все старые registry refs уничтожены вместе с предыдущим Lua state.
     envs.clear(); started.clear(); inside.clear();
@@ -499,7 +597,9 @@ inline void Sim::start() {
         {"set_scale", l_set_scale}, {"set_color", l_set_color}, {"set_vel", l_set_vel}, {"add_vel", l_add_vel},
         {"get_vel", l_get_vel}, {"set_body", l_set_body}, {"grounded", l_grounded}, {"surface_friction", l_surface_friction}, {"attach", l_attach},
         {"get_parent", l_get_parent}, {"set_script", l_set_script}, {"set_owner", l_set_owner}, {"get_owner", l_get_owner},
-        {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast}, {nullptr, nullptr}};
+        {"find", l_find}, {"time", l_time}, {"input", l_input}, {"raycast", l_raycast},
+        {"set_audio_source", l_engine_set_audio_source}, {"play_audio_source", l_engine_play_audio_source},
+        {"stop_audio_source", l_engine_stop_audio_source}, {nullptr, nullptr}};
     luaL_newlib(L, fns); lua_setglobal(L, "engine");
     static const luaL_Reg audioFns[] = {
         {"play", l_audio_play}, {"stop", l_audio_stop}, {"stop_all", l_audio_stop_all},
@@ -565,6 +665,8 @@ inline void Sim::removeEntity(int id) {
     }
 
     for (int entityId : removed) {
+        stopAudioSource(entityId);
+        audioSourceStarted.erase(entityId);
         auto it = envs.find(entityId);
         if (it != envs.end()) {
             if (L && it->second != LUA_NOREF && it->second != LUA_REFNIL)
@@ -738,6 +840,7 @@ inline void Sim::processSceneTransition() {
         case SceneLoadPhase::Physics:
             stagedPlayerIds.reserve(inputs.size());
             for (const auto& [pid, input] : inputs) stagedPlayerIds.push_back(pid);
+            clearAudioSources();
             scene = std::move(*stagedScene);
             stagedScene.reset();
             scenePath = loadingScenePath;
@@ -772,5 +875,6 @@ inline void Sim::update(float dt) {
     }
     phys.step(dt); time += dt;
     triggers();
+    updateAudioSources();
     if (!pendingScene.empty()) { std::string p = pendingScene; pendingScene.clear(); switchScene(p); }
 }
