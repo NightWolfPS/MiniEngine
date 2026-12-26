@@ -1438,8 +1438,16 @@ int main(int argc, char** argv) {
             }
             sim->processSceneTransition();
             if (sim->needsSceneResourcePreparation()) {
-                if (Scene* staged = sim->getStagedScene()) R.prepareScene(*staged);
-                sim->completeSceneResourcePreparation();
+                if (Scene* staged = sim->getStagedScene()) {
+                    if (R.prepareSceneStep(*staged, 1)) {
+                        sim->sceneLoadProgress = 0.7f;
+                        sim->completeSceneResourcePreparation();
+                    } else {
+                        sim->sceneLoadProgress = 0.5f + 0.2f * R.scenePreparationProgress();
+                    }
+                } else {
+                    sim->completeSceneResourcePreparation();
+                }
             }
             const std::string& loadError = sim->getSceneLoadError();
             if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
@@ -1477,9 +1485,12 @@ int main(int argc, char** argv) {
                     editorLoadPhase = EditorSceneLoadPhase::Resources;
                     break;
                 case EditorSceneLoadPhase::Resources:
-                    R.prepareScene(*editorStagedScene);
-                    editorLoadProgress = 0.9f;
-                    editorLoadPhase = EditorSceneLoadPhase::Activating;
+                    if (R.prepareSceneStep(*editorStagedScene, 1)) {
+                        editorLoadProgress = 0.9f;
+                        editorLoadPhase = EditorSceneLoadPhase::Activating;
+                    } else {
+                        editorLoadProgress = 0.65f + 0.24f * R.scenePreparationProgress();
+                    }
                     break;
                 case EditorSceneLoadPhase::Complete:
                     editorLoadPhase = EditorSceneLoadPhase::Idle;
