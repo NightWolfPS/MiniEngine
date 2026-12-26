@@ -1057,6 +1057,7 @@ static int runServer(const std::string& scenePath) {
     sim.start();
     std::printf("Server started on port %d, scene %s\n", PORT, scenePath.c_str()); std::fflush(stdout);
     auto last = std::chrono::steady_clock::now(); float acc = 0;
+    std::string shownSceneLoadError;
     while (true) {
         h.service(sim);
         auto now = std::chrono::steady_clock::now(); acc += std::chrono::duration<float>(now - last).count(); last = now;
@@ -1419,6 +1420,11 @@ int main(int argc, char** argv) {
         double mx, my; glfwGetCursorPos(win, &mx, &my); float dx = (float)(mx - lx), dy = (float)(my - ly); lx = mx; ly = my;
         auto key = [&](int k) { return glfwGetKey(win, k) == GLFW_PRESS; };
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
+        if (playing && sim) {
+            sim->processSceneTransition();
+            const std::string& loadError = sim->getSceneLoadError();
+            if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
+        }
 
         // ----- Esc: пауза / возобновление / выход из теста меню -----
         bool escDown = key(GLFW_KEY_ESCAPE), escPressed = escDown && !escPrev; escPrev = escDown;
@@ -1479,7 +1485,7 @@ int main(int argc, char** argv) {
         else if (ignoreLook > 0) ignoreLook--;
 
         // ----- Ввод игрока (когда открыто меню — персонаж стоит) -----
-        const bool localInput = playing && menu.empty() && !editing;
+        const bool localInput = playing && menu.empty() && !editing && sim && !sim->isSceneLoading();
         Input in; in.yaw = yaw; in.pitch = pitch;
         if (localInput) {
             in.fx = (key(GLFW_KEY_W) ? 1.f : 0.f) - (key(GLFW_KEY_S) ? 1.f : 0.f);
@@ -1510,7 +1516,7 @@ int main(int argc, char** argv) {
         } else if (playing) {
             sim->inputs[0] = in;
             if (netMode == 1) nhost.service(*sim);
-            if (netMode == 1 || menu.empty()) {               // одиночная игра на паузе стоит, сервер продолжает работать
+            if ((netMode == 1 || menu.empty()) && !sim->isSceneLoading()) { // pause simulation while a scene is being prepared
                 acc += dt;
                 while (acc >= STEP) {
                     sim->update(STEP); acc -= STEP;
@@ -1739,7 +1745,7 @@ int main(int argc, char** argv) {
                 selectedSurfaces.clear();
             }
         }
-        if (editing || playing) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaces : nullptr);
+        if ((editing || playing) && !(playing && sim && sim->isSceneLoading())) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaces : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
@@ -1757,6 +1763,25 @@ int main(int argc, char** argv) {
             if (!editing && netMode == 2 && !connectedOnce) line = "Connecting to server...";
             else if (!editing && line.empty() && netMode == 1) line = "Hosting on port " + std::to_string(PORT);
             if (!line.empty()) { ImVec2 sz = ImGui::CalcTextSize(line.c_str()); ImVec2 p((ds.x - sz.x) * 0.5f, editing ? 30.f : 14.f); fg->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 220), line.c_str()); fg->AddText(p, IM_COL32(255, 235, 150, 255), line.c_str()); }
+            if (!editing && playing && sim && sim->isSceneLoading()) {
+                const ImVec2 center(ds.x * 0.5f, ds.y * 0.5f);
+                const float barW = std::min(420.f, ds.x * 0.72f), barH = 12.f;
+                const ImVec2 barMin(center.x - barW * 0.5f, center.y + 24.f);
+                const ImVec2 barMax(barMin.x + barW, barMin.y + barH);
+                fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(5, 8, 13, 238));
+                const char* title = "LOADING SCENE";
+                const ImVec2 titleSize = ImGui::CalcTextSize(title);
+                fg->AddText(ImVec2(center.x - titleSize.x * 0.5f, center.y - 48.f), IM_COL32(235, 240, 245, 255), title);
+                const std::string stage = sim->getSceneLoadStage();
+                const ImVec2 stageSize = ImGui::CalcTextSize(stage.c_str());
+                fg->AddText(ImVec2(center.x - stageSize.x * 0.5f, center.y - 12.f), IM_COL32(170, 185, 200, 255), stage.c_str());
+                fg->AddRectFilled(barMin, barMax, IM_COL32(35, 43, 52, 255), 3.f);
+                ImVec2 fillMax(barMin.x + barW * std::clamp(sim->getSceneLoadProgress(), 0.f, 1.f), barMax.y);
+                fg->AddRectFilled(barMin, fillMax, IM_COL32(225, 155, 48, 255), 3.f);
+                char percent[16]; std::snprintf(percent, sizeof(percent), "%d%%", (int)std::round(sim->getSceneLoadProgress() * 100.f));
+                const ImVec2 percentSize = ImGui::CalcTextSize(percent);
+                fg->AddText(ImVec2(center.x - percentSize.x * 0.5f, barMax.y + 12.f), IM_COL32(205, 215, 225, 255), percent);
+            }
         }
 
         // ----- UI редактора -----
