@@ -247,9 +247,11 @@ inline RoomInfo makeRoomInfo(int ent, int zone, const Entity& cavity, const glm:
     return ri;
 }
 
-inline void indexRoomZone(RoomData& rd, int index) {
+inline void indexRoomZone(
+    const RoomInfo& room, int index,
+    std::unordered_map<uint64_t, std::vector<int>>& zoneGrid,
+    std::vector<int>& zoneLargeRooms) {
     constexpr uint64_t MAX_ZONE_CELLS_PER_ROOM = 4096;
-    const RoomInfo& room = rd.rooms[index];
     const glm::vec3 radius(room.bound);
     const glm::vec3 lo = room.center - radius;
     const glm::vec3 hi = room.center + radius;
@@ -257,7 +259,7 @@ inline void indexRoomZone(RoomData& rd, int index) {
     if (!RoomData::zoneCoord(lo.x, x0) || !RoomData::zoneCoord(hi.x, x1) ||
         !RoomData::zoneCoord(lo.y, y0) || !RoomData::zoneCoord(hi.y, y1) ||
         !RoomData::zoneCoord(lo.z, z0) || !RoomData::zoneCoord(hi.z, z1)) {
-        rd.zoneLargeRooms.push_back(index);
+        zoneLargeRooms.push_back(index);
         return;
     }
     const uint64_t nx = (uint64_t)((int64_t)x1 - x0 + 1);
@@ -267,7 +269,7 @@ inline void indexRoomZone(RoomData& rd, int index) {
         nx > MAX_ZONE_CELLS_PER_ROOM ||
         ny > MAX_ZONE_CELLS_PER_ROOM / nx ||
         nz > MAX_ZONE_CELLS_PER_ROOM / (nx * ny)) {
-        rd.zoneLargeRooms.push_back(index);
+        zoneLargeRooms.push_back(index);
         return;
     }
     for (int x = x0; x <= x1; ++x)
@@ -275,8 +277,12 @@ inline void indexRoomZone(RoomData& rd, int index) {
             for (int z = z0; z <= z1; ++z) {
                 uint64_t key = 0;
                 RoomData::zoneKey(x, y, z, key);
-                rd.zoneGrid[key].push_back(index);
+                zoneGrid[key].push_back(index);
             }
+}
+
+inline void indexRoomZone(RoomData& rd, int index) {
+    indexRoomZone(rd.rooms[index], index, rd.zoneGrid, rd.zoneLargeRooms);
 }
 
 inline std::shared_ptr<RoomData> buildRoomsPrepared(
@@ -743,13 +749,9 @@ struct RoomBuildJob {
             const size_t end = std::min(roomInfos.size(), cursor + maxRooms);
             // Один объект добавляет не более 4096 ячеек; остальные комнаты
             // обрабатываются отдельными кадрами.
-            RoomData indexData;
-            indexData.rooms = roomInfos;
-            indexData.zoneGrid = std::move(preparedZoneGrid);
-            indexData.zoneLargeRooms = std::move(preparedZoneLargeRooms);
-            for (; cursor < end; ++cursor) indexRoomZone(indexData, (int)cursor);
-            preparedZoneGrid = std::move(indexData.zoneGrid);
-            preparedZoneLargeRooms = std::move(indexData.zoneLargeRooms);
+            for (; cursor < end; ++cursor)
+                indexRoomZone(roomInfos[cursor], (int)cursor,
+                              preparedZoneGrid, preparedZoneLargeRooms);
             if (cursor < roomInfos.size()) return false;
             stage = Stage::Finalize;
         }
