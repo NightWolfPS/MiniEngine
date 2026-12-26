@@ -52,10 +52,7 @@ FetchContent_Declare(JoltPhysics
   SOURCE_SUBDIR Build
 )
 FetchContent_MakeAvailable(glfw glm glew enet imgui lua stb JoltPhysics)
-FetchContent_GetProperties(miniaudio)
-if(NOT miniaudio_POPULATED)
-  FetchContent_Populate(miniaudio)
-endif()
+FetchContent_MakeAvailable(miniaudio)
 
 # Lua (в репозитории нет CMake — собираем исходники сами)
 file(GLOB LUA_SRC ${lua_SOURCE_DIR}/*.c)
