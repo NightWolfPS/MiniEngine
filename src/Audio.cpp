@@ -38,13 +38,9 @@ struct AudioSystem::Impl {
         std::vector<unsigned char> encoded;
         ma_decoder decoder{};
         ma_sound sound{};
-        ma_delay_node acousticDelay{};
         bool decoderReady = false;
         bool soundReady = false;
-        bool acousticDelayReady = false;
         bool spatial = false;
-        float acousticWet = 0.f, acousticWetTarget = 0.f;
-        float acousticDecay = 0.28f, acousticDecayTarget = 0.28f;
         float currentVolume = 1.f;
         float fadeStartVolume = 1.f;
         float fadeTargetVolume = 1.f;
@@ -55,7 +51,6 @@ struct AudioSystem::Impl {
 
         ~Voice() {
             if (soundReady) ma_sound_uninit(&sound);
-            if (acousticDelayReady) ma_delay_node_uninit(&acousticDelay, nullptr);
             if (decoderReady) ma_decoder_uninit(&decoder);
         }
     };
@@ -283,9 +278,11 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     voice->decoderReady = true;
 
     const size_t index = busIndex(bus);
-    // Spatial voices have an individual reflection node; ordinary voices bypass it.
+    // Keep the established direct route to the selected mixer bus.
+    // Acoustic-zone DSP is temporarily disabled until its graph routing is made safe.
     result = ma_sound_init_from_data_source(
-        &impl->engine, &voice->decoder, 0, nullptr, &voice->sound);
+        &impl->engine, &voice->decoder, 0,
+        &impl->buses[index], &voice->sound);
     if (result != MA_SUCCESS) {
         std::fprintf(stderr, "[audio] Cannot create spatial voice for '%s' (%d).\\n",
                      assetPath.c_str(), (int)result);
@@ -294,35 +291,6 @@ uint64_t AudioSystem::play3D(const std::string& assetPath, AudioBus bus,
     voice->soundReady = true;
     voice->spatial = true;
 
-    const ma_uint32 sampleRate = ma_engine_get_sample_rate(&impl->engine);
-    ma_delay_node_config delayConfig = ma_delay_node_config_init(
-        2, sampleRate, (ma_uint32)(sampleRate * 0.047f), 0.28f);
-    result = ma_delay_node_init(ma_engine_get_node_graph(&impl->engine),
-                                &delayConfig, nullptr, &voice->acousticDelay);
-    if (result == MA_SUCCESS) {
-        voice->acousticDelayReady = true;
-        ma_delay_node_set_wet(&voice->acousticDelay, 0.f);
-        ma_delay_node_set_dry(&voice->acousticDelay, 1.f);
-        result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
-            reinterpret_cast<ma_node*>(&voice->acousticDelay), 0);
-        if (result == MA_SUCCESS)
-            result = ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->acousticDelay), 0,
-                reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
-        if (result != MA_SUCCESS) {
-            std::fprintf(stderr, "[audio] Cannot connect spatial reflection node (%d); using dry route.\\n",
-                         (int)result);
-            ma_node_detach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0);
-            ma_delay_node_uninit(&voice->acousticDelay, nullptr);
-            voice->acousticDelayReady = false;
-            ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
-                reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
-        }
-    } else {
-        std::fprintf(stderr, "[audio] Cannot initialize spatial reflection node (%d); using dry route.\\n",
-                     (int)result);
-        ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&voice->sound), 0,
-            reinterpret_cast<ma_node*>(&impl->buses[index]), 0);
-    }
     ma_sound_set_volume(&voice->sound, clampVolume(volume));
     ma_sound_set_looping(&voice->sound, looping ? MA_TRUE : MA_FALSE);
     ma_sound_set_position(&voice->sound, x, y, z);
@@ -352,28 +320,14 @@ void AudioSystem::setPosition(uint64_t voiceId, float x, float y, float z) {
 }
 
 void AudioSystem::setSpatialReverb(uint64_t voiceId, float amount, float decay) {
-    if (!isReady() || !std::isfinite(amount) || !std::isfinite(decay)) return;
-    auto it = impl->voices.find(voiceId);
-    if (it == impl->voices.end()) return;
-    auto& voice = *it->second;
-    if (!voice.spatial || !voice.acousticDelayReady) return;
-
-    amount = std::clamp(amount, 0.f, 1.f);
-    decay = std::clamp(decay, 0.f, 0.95f);
-    voice.acousticWetTarget = amount;
-    voice.acousticDecayTarget = decay;
+    (void)voiceId;
+    (void)amount;
+    (void)decay;
 }
 
 void AudioSystem::setSpatialReverbForAll(float amount, float decay) {
-    if (!isReady() || !std::isfinite(amount) || !std::isfinite(decay)) return;
-    amount = std::clamp(amount, 0.f, 1.f);
-    decay = std::clamp(decay, 0.f, 0.95f);
-    for (auto& item : impl->voices) {
-        auto& voice = *item.second;
-        if (!voice.spatial || !voice.acousticDelayReady) continue;
-        voice.acousticWetTarget = amount;
-        voice.acousticDecayTarget = decay;
-    }
+    (void)amount;
+    (void)decay;
 }
 
 void AudioSystem::setListener(float x, float y, float z,
@@ -478,19 +432,11 @@ void AudioSystem::update() {
     const auto now = std::chrono::steady_clock::now();
     const float updateDt = std::clamp(std::chrono::duration<float>(now - impl->lastUpdate).count(), 0.f, 0.1f);
     impl->lastUpdate = now;
-    const float acousticBlend = 1.f - std::exp(-updateDt * 7.f);
     for (auto it = impl->voices.begin(); it != impl->voices.end();) {
         auto& voice = *it->second;
         if (!voice.soundReady || !ma_sound_is_playing(&voice.sound)) {
             it = impl->voices.erase(it);
             continue;
-        }
-        if (voice.spatial && voice.acousticDelayReady) {
-            voice.acousticWet += (voice.acousticWetTarget - voice.acousticWet) * acousticBlend;
-            voice.acousticDecay += (voice.acousticDecayTarget - voice.acousticDecay) * acousticBlend;
-            ma_delay_node_set_wet(&voice.acousticDelay, voice.acousticWet);
-            ma_delay_node_set_dry(&voice.acousticDelay, 1.f - voice.acousticWet * 0.55f);
-            ma_delay_node_set_decay(&voice.acousticDelay, voice.acousticDecay);
         }
         if (voice.fading) {
             const float elapsed = std::chrono::duration<float>(now - voice.fadeStarted).count();
