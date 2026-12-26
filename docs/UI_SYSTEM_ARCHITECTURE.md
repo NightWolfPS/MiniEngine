@@ -43,6 +43,10 @@ The system should support:
 | Display-space implementation | Implement sequentially, starting with Overlay | **Approved** |
 | UI rendering model | Hybrid retained-mode tree with selective invalidation/caching and a shared paint pipeline | **Approved** |
 | UI visual composition | Layer-based widget appearance, reusable styles, and per-widget overrides | **Approved** |
+| UI font source | TTF/OTF font resources; no standalone bitmap-font authoring path | **Approved** |
+| UI texture atlases | Both manually authored atlases and automatically packed atlases | **Approved** |
+| UI resource loading | Asynchronous loading | **Approved** |
+| UI resource lifetime | Automatic reference/dependency tracking; release when no longer referenced | **Approved** |
 
 ## 2. High-level architecture
 
@@ -73,6 +77,7 @@ MiniEngine
 │   ├── Layout and Coordinate System
 │   ├── UI Layer Manager
 │   ├── UI Renderer
+│   ├── UI Resource Manager / Cache
 │   ├── Input / Focus / Hit Testing
 │   ├── Event and Script Runtime
 │   └── Animation Runtime
@@ -116,7 +121,8 @@ Project/
     ├── Scripts/
     ├── Styles/
     ├── Fonts/
-    └── Textures/
+    ├── Textures/
+    └── Atlases/
 ```
 
 The directory names and extensions are proposed conventions, not yet frozen implementation requirements.
@@ -523,7 +529,122 @@ Blur and glow may require additional render passes and should be treated as pote
 
 The precise mask model, render-pass scheduling, and effect limits remain **Open**.
 
-## 16. Shared Input System
+## 16. UI Resources
+
+### 16.1 Resource architecture
+
+**Approved direction:** UI resources use the engine's existing resource infrastructure wherever practical (including VFS and existing texture-loading facilities), with a UI Resource Manager responsible for UI-specific references, dependencies, asynchronous requests, and lifetime tracking. This is not intended to become a second, disconnected engine-wide asset system.
+
+UI documents and widget properties should refer to resources through stable resource identifiers/references rather than owning file handles or issuing low-level load/unload operations directly.
+
+Conceptual responsibilities:
+
+- **UI Resource Manager:** resolves UI resource references, tracks consumers/dependencies, coordinates asynchronous requests, and exposes resource state.
+- **Resource Cache:** shares loaded resources across documents, widgets, and UI layers.
+- **Asset Importer:** validates and prepares source assets in the editor/build pipeline.
+- **Engine resource infrastructure:** provides VFS access, underlying texture/font data loading, GPU resource creation, and packaging.
+
+The precise resource ID scheme, metadata format, and integration points with the existing engine loader remain subject to repository audit.
+
+### 16.2 Resource categories
+
+The UI resource system should account for:
+
+- Textures and images.
+- TTF/OTF font files and runtime font instances.
+- Manually authored texture atlases.
+- Automatically packed texture atlases and their metadata.
+- UI Styles and UI Materials, including their referenced dependencies.
+
+A resource may depend on other resources. For example, a style may reference a font and one or more textures; an atlas entry references its atlas texture; a material may reference textures or shader assets. Dependencies must be discoverable by the Resource Manager so they remain valid while a consumer needs them.
+
+### 16.3 Textures and image presentation
+
+The UI image pipeline should support, where appropriate:
+
+- Standard image display.
+- Tiling/repeated texture coordinates.
+- Cropping and source-rectangle selection.
+- Tint and opacity.
+- Nine-Slice scaling for panels, frames, and resizable controls.
+- Atlas-region references.
+
+Texture import settings may include filtering, wrapping, color-space interpretation, compression, and mipmap generation where meaningful for the target UI usage. The final supported formats and exact settings should follow the engine's existing texture pipeline rather than duplicating it.
+
+### 16.4 Fonts and glyph atlas — TTF/OTF approved
+
+**Approved:** TTF/OTF are the font source formats. A separate user-authored bitmap-font asset workflow is not part of the planned UI font system.
+
+The runtime font pipeline should support Unicode text, including Cyrillic, and should be designed for fallback fonts when a selected font does not contain a required glyph.
+
+Glyph Atlas is an internal runtime/cache mechanism, not a replacement source-font format:
+
+1. A UI document or style references a TTF/OTF font resource.
+2. Text layout requests the glyphs needed for the current text.
+3. Missing glyph representations are generated/rasterized by the font pipeline.
+4. Glyph images are stored in a reusable atlas/cache.
+5. Subsequent text using the same font configuration reuses cached glyph data.
+
+Glyph cache keys must distinguish relevant font configuration, such as font face, size or rasterization mode, glyph identity, and any rendering parameters that affect the generated glyph. Cache eviction and atlas compaction policy remain open.
+
+SDF/MSDF may be evaluated for scalable text, but the final glyph rasterization strategy must be chosen after inspecting the existing graphics backend and available font dependencies.
+
+### 16.5 Texture atlases — manual and automatic modes approved
+
+**Approved:** support both manually authored atlases and automatically generated atlases.
+
+- **Manual atlas:** the author controls the atlas image and region metadata, allowing exact layout and predictable packing.
+- **Automatic atlas:** the editor/build pipeline packs eligible source images into atlas pages and generates region metadata.
+
+Atlas metadata should identify each region independently of its physical pixel location so that repacking does not require editing every widget reference. It should include the source rectangle and, where required, pivot/origin and Nine-Slice border metadata.
+
+The importer must account for padding/extrusion between packed regions to reduce texture bleeding under filtering. Atlas page size limits, rotation during packing, grouping rules, and deterministic packing behavior remain technical decisions.
+
+### 16.6 Asynchronous loading — Approved
+
+**Approved:** UI resource requests use asynchronous loading.
+
+A resource request should expose a stable handle/reference and a queryable state. Conceptual states:
+
+- **Unrequested:** no load has been initiated.
+- **Queued:** request accepted and waiting for work.
+- **Loading:** source data is being read/decoded/prepared.
+- **Ready:** resource is available for UI use.
+- **Failed:** loading or preparation failed, with diagnostic information.
+
+A widget must remain valid while its resource is pending. It should use a defined fallback representation (for example, a placeholder image or fallback font behavior) until the resource becomes ready. Completion should invalidate only the render/layout data that depends on the newly available resource.
+
+Background work may perform file I/O and CPU-side decoding/preparation where safe. Operations that require graphics API or other thread-affine engine state must be finalized on the appropriate engine/render thread. The exact threading model and cancellation semantics require implementation-level review.
+
+A failed resource must not silently leave stale or invalid GPU state. The editor and runtime should be able to report the resource identifier and the underlying failure reason.
+
+### 16.7 Resource lifetime and dependency tracking — Approved
+
+**Approved:** use automatic reference/dependency tracking for resource lifetime. Manual per-widget load/unload management is not the intended normal workflow.
+
+When a document, widget, style, material, or other owner begins using a resource, the relevant reference/dependency is registered. When that owner is destroyed, unloaded, or changes its resource assignment, its old references are released.
+
+The Resource Manager may unload a resource only when no active consumer or dependent resource still requires it. Shared resources therefore remain available while any open document or active UI layer uses them.
+
+A pending asynchronous request must also be protected from premature destruction while it has active consumers. If all consumers release the resource before loading completes, the manager may cancel the work when safe or allow it to complete and discard/cache the result according to policy.
+
+The exact implementation may use reference counting, dependency handles, or an equivalent ownership mechanism, but consumers should not need to coordinate manual unload calls. Explicit pinning as a separate user-facing lifetime mode is not part of the approved baseline.
+
+### 16.8 Asset import and VFS integration
+
+Source assets should be imported/prepared by editor-side tooling or the project build pipeline, not repeatedly converted at game startup.
+
+The importer should:
+- Validate supported source formats and report actionable errors.
+- Store import settings and generated metadata.
+- Detect changed source files/settings and rebuild only affected outputs.
+- Generate automatic atlas pages and region metadata when requested.
+- Preserve stable resource references when generated output locations or atlas packing change.
+- Make prepared resources available through the existing VFS/package pipeline.
+
+The exact intermediate/compiled resource formats and incremental build cache are **Proposed** until aligned with the current engine resource and VFS implementation.
+
+## 17. Shared Input System
 
 The Input System is an engine-wide subsystem used by UI and gameplay. UI must not implement a separate low-level keyboard/mouse system.
 
@@ -657,7 +778,7 @@ The design should keep these concepts distinct:
 
 They may be activated together, but they solve different problems.
 
-## 17. UI and Input integration
+## 18. UI and Input integration
 
 The UI Runtime should use the shared Input System for pointer, keyboard, gamepad navigation, and focus.
 
@@ -672,7 +793,7 @@ The UI layer/widget system should provide:
 
 The exact focus navigation model (automatic spatial navigation, explicit navigation links, or both) remains open.
 
-## 18. Implementation sequence
+## 19. Implementation sequence
 
 The following is a proposed order. It is not a claim that any phase has been implemented.
 
@@ -688,6 +809,9 @@ The following is a proposed order. It is not a claim that any phase has been imp
 - Widget tree and lifecycle.
 - Basic layout and coordinate system.
 - UI Layer Manager.
+- UI Resource Manager foundation and resource reference/dependency model.
+- Asynchronous texture/font requests and pending/ready/failed states.
+- Runtime TTF/OTF font loading and glyph cache/atlas foundation.
 - Overlay rendering and basic hit testing.
 
 ### Phase 2 — First editor
@@ -697,6 +821,7 @@ The following is a proposed order. It is not a claim that any phase has been imp
 - Canvas selection and transforms.
 - Inspector.
 - Basic widget library.
+- UI asset import settings and manual/automatic atlas authoring workflow.
 - Save/load and undo/redo.
 
 ### Phase 3 — Input foundation and UI integration
@@ -735,7 +860,7 @@ The following is a proposed order. It is not a claim that any phase has been imp
 
 This sequence can change after the repository audit reveals dependencies or opportunities for reuse.
 
-## 19. Open design questions
+## 20. Open design questions
 
 The following are intentionally not treated as approved decisions yet:
 
@@ -753,9 +878,9 @@ The following are intentionally not treated as approved decisions yet:
 12. Input profile inheritance/override merge rules and conflict policy.
 13. Platform-specific physical-key normalization and backend support.
 14. Accessibility, localization, and responsive breakpoints.
-15. Resource loading, caching, and VFS packaging strategy for UI assets.
+15. Exact UI resource ID/metadata schema, async threading and cancellation policy, cache eviction, glyph-atlas strategy, atlas packing rules, and compiled asset/VFS packaging formats.
 
-## 20. Change control for this document
+## 21. Change control for this document
 
 When a new architectural decision is made:
 
