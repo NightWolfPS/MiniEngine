@@ -594,7 +594,7 @@ inline void Sim::processSceneTransition() {
             sceneLoadPhase = SceneLoadPhase::Reading;
             return;
 
-        case SceneLoadPhase::Reading:
+        case SceneLoadPhase::Reading: {
             stagedScene = std::make_unique<Scene>();
             const bool loaded = persistentStateEnabled
                 ? stagedScene->loadRuntime(loadingScenePath)
@@ -609,6 +609,7 @@ inline void Sim::processSceneTransition() {
             sceneLoadProgress = 0.35f;
             sceneLoadPhase = SceneLoadPhase::Geometry;
             return;
+        }
 
         case SceneLoadPhase::Geometry:
             ensureRooms(*stagedScene);
