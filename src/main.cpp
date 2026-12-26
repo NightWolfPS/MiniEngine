@@ -1242,13 +1242,13 @@ int main(int argc, char** argv) {
         else if (act == "quit") { if (editorMode) { stopGame(); preview = false; menu.clear(); } else glfwSetWindowShouldClose(win, 1); }
     };
     auto saveAll = [&]() { edit.save(curPath); for (auto& [n, s] : screens) { fs::create_directories("ui"); s.save("ui/" + n + ".ui"); } proj.save(); };
-    enum class EditorSceneLoadPhase { Idle, Saving, Reading, Geometry, Activating };
+    enum class EditorSceneLoadPhase { Idle, Saving, Reading, Geometry, Activating, Complete };
     EditorSceneLoadPhase editorLoadPhase = EditorSceneLoadPhase::Idle;
     std::string editorLoadingPath;
     std::unique_ptr<Scene> editorStagedScene;
     float editorLoadProgress = 0.f;
     auto openScene = [&](const std::string& p) {
-        if (p.empty() || p == curPath || editorLoadPhase != EditorSceneLoadPhase::Idle) return;
+        if (playing || p.empty() || p == curPath || editorLoadPhase != EditorSceneLoadPhase::Idle) return;
         editorLoadingPath = p;
         editorStagedScene.reset();
         editorLoadProgress = 0.f;
@@ -1460,6 +1460,9 @@ int main(int argc, char** argv) {
                     editorLoadProgress = 0.8f;
                     editorLoadPhase = EditorSceneLoadPhase::Activating;
                     break;
+                case EditorSceneLoadPhase::Complete:
+                    editorLoadPhase = EditorSceneLoadPhase::Idle;
+                    break;
                 case EditorSceneLoadPhase::Activating:
                     edit = std::move(*editorStagedScene);
                     editorStagedScene.reset();
@@ -1472,7 +1475,7 @@ int main(int argc, char** argv) {
                     refresh();
                     resetHistory();
                     editorLoadProgress = 1.f;
-                    editorLoadPhase = EditorSceneLoadPhase::Idle;
+                    editorLoadPhase = EditorSceneLoadPhase::Complete;
                     break;
                 case EditorSceneLoadPhase::Idle:
                     break;
@@ -1827,7 +1830,8 @@ int main(int argc, char** argv) {
                 fg->AddText(ImVec2(center.x - titleSize.x * 0.5f, center.y - 36.f), IM_COL32(235, 240, 245, 255), title);
                 const char* stage = editorLoadPhase == EditorSceneLoadPhase::Saving ? "Saving current scene..." :
                     editorLoadPhase == EditorSceneLoadPhase::Reading ? "Reading scene..." :
-                    editorLoadPhase == EditorSceneLoadPhase::Geometry ? "Preparing geometry..." : "Activating scene...";
+                    editorLoadPhase == EditorSceneLoadPhase::Geometry ? "Preparing geometry..." :
+                    editorLoadPhase == EditorSceneLoadPhase::Activating ? "Activating scene..." : "Ready";
                 const ImVec2 stageSize = ImGui::CalcTextSize(stage);
                 fg->AddText(ImVec2(center.x - stageSize.x * 0.5f, center.y - 8.f), IM_COL32(170, 185, 200, 255), stage);
                 fg->AddRectFilled(barMin, barMax, IM_COL32(35, 43, 52, 255), 3.f);
