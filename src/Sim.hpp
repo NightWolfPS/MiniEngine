@@ -551,6 +551,8 @@ LF(l_player_audio_event) {
     else if (std::strcmp(eventName, "respawn") == 0) cue = &player->playerRespawn;
     else return luaL_error(L, "unknown player audio event '%s'", eventName);
 
+    if (cue->path.empty() && std::strcmp(eventName, "running") == 0)
+        cue = &player->playerFootsteps;
     if (cue->path.empty()) return 0;
     const glm::vec3 position(S->scene.world(*player)[3]);
     const uint64_t voice = S->audio->play3D(
