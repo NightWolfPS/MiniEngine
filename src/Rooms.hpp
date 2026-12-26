@@ -217,7 +217,74 @@ inline uint64_t roomSignature(Scene& s) {
     return h;
 }
 
-inline std::shared_ptr<RoomData> buildRoomsPrepared(Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav, const std::vector<int>& preparedCsgParents = {}, const std::vector<int>& preparedZoneParents = {}) {
+inline RoomInfo makeRoomInfo(int ent, int zone, const Entity& cavity, const glm::mat4& world) {
+    RoomInfo ri;
+    ri.ent = ent; ri.zone = zone; ri.cav = cavity;
+    ri.R = glm::mat3(world); ri.center = glm::vec3(world[3]);
+    const glm::vec3 sc = glm::abs(cavity.scale);
+    if (cavity.mesh == "custom") {
+        const MeshData& cavityMesh = getMesh(cavity);
+        double signedVolume = 0.0;
+        for (size_t ti = 0; ti + 23 < cavityMesh.v.size(); ti += 24) {
+            const glm::dvec3 a(cavityMesh.v[ti], cavityMesh.v[ti + 1], cavityMesh.v[ti + 2]);
+            const glm::dvec3 b(cavityMesh.v[ti + 8], cavityMesh.v[ti + 9], cavityMesh.v[ti + 10]);
+            const glm::dvec3 c(cavityMesh.v[ti + 16], cavityMesh.v[ti + 17], cavityMesh.v[ti + 18]);
+            signedVolume += glm::dot(a, glm::cross(b, c)) / 6.0;
+        }
+        ri.volume = std::abs(signedVolume) * (double)sc.x * sc.y * sc.z;
+    } else ri.volume = sc.x * sc.y * sc.z;
+    ri.bound = roomsdetail::shapeFor(cavity, world, 0.f).bound;
+    const int N = std::max(3, std::min(64, cavity.sides));
+    const float PI = 3.14159265358979f;
+    for (int k = 0; k < N; ++k) {
+        const float ph = 2.f * PI * (float)k / (float)N;
+        ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph)));
+    }
+    if (cavity.mesh == "torus") {
+        ri.tubeR = 0.5f * std::max(0.05f, std::min(0.95f, cavity.inner));
+        ri.ringR = cavity.ringR > 0 ? cavity.ringR : 0.5f - ri.tubeR;
+    }
+    return ri;
+}
+
+inline void indexRoomZone(RoomData& rd, int index) {
+    constexpr uint64_t MAX_ZONE_CELLS_PER_ROOM = 4096;
+    const RoomInfo& room = rd.rooms[index];
+    const glm::vec3 radius(room.bound);
+    const glm::vec3 lo = room.center - radius;
+    const glm::vec3 hi = room.center + radius;
+    int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+    if (!RoomData::zoneCoord(lo.x, x0) || !RoomData::zoneCoord(hi.x, x1) ||
+        !RoomData::zoneCoord(lo.y, y0) || !RoomData::zoneCoord(hi.y, y1) ||
+        !RoomData::zoneCoord(lo.z, z0) || !RoomData::zoneCoord(hi.z, z1)) {
+        rd.zoneLargeRooms.push_back(index);
+        return;
+    }
+    const uint64_t nx = (uint64_t)((int64_t)x1 - x0 + 1);
+    const uint64_t ny = (uint64_t)((int64_t)y1 - y0 + 1);
+    const uint64_t nz = (uint64_t)((int64_t)z1 - z0 + 1);
+    if (nx == 0 || ny == 0 || nz == 0 ||
+        nx > MAX_ZONE_CELLS_PER_ROOM ||
+        ny > MAX_ZONE_CELLS_PER_ROOM / nx ||
+        nz > MAX_ZONE_CELLS_PER_ROOM / (nx * ny)) {
+        rd.zoneLargeRooms.push_back(index);
+        return;
+    }
+    for (int x = x0; x <= x1; ++x)
+        for (int y = y0; y <= y1; ++y)
+            for (int z = z0; z <= z1; ++z) {
+                uint64_t key = 0;
+                RoomData::zoneKey(x, y, z, key);
+                rd.zoneGrid[key].push_back(index);
+            }
+}
+
+inline std::shared_ptr<RoomData> buildRoomsPrepared(
+    Scene& s, std::vector<int> ids, std::vector<glm::mat4> W, std::vector<Entity> cav,
+    const std::vector<int>& preparedCsgParents = {}, const std::vector<int>& preparedZoneParents = {},
+    std::vector<RoomInfo> preparedRoomInfos = {},
+    std::unordered_map<uint64_t, std::vector<int>> preparedZoneGrid = {},
+    std::vector<int> preparedZoneLargeRooms = {}, int preparedZoneCount = -1) {
     using namespace roomsdetail;
     auto rd = std::make_shared<RoomData>(); static uint64_t ver = 0; rd->version = ++ver;
     const int n = (int)ids.size(); if (n == 0) return rd;
@@ -265,63 +332,21 @@ inline std::shared_ptr<RoomData> buildRoomsPrepared(Scene& s, std::vector<int> i
             }
         }
     }
-    std::map<int, int> zoneId; rd->zones = 0;
-    for (int i = 0; i < n; i++) { int r = zoneG.f(i); if (!zoneId.count(r)) zoneId[r] = ++rd->zones; }
-    for (int i = 0; i < n; i++) {
-        RoomInfo ri; ri.ent = ids[i]; ri.zone = zoneId[zoneG.f(i)]; ri.cav = cav[i]; ri.R = glm::mat3(W[i]); ri.center = glm::vec3(W[i][3]);
-        glm::vec3 sc = glm::abs(cav[i].scale);
-        if (cav[i].mesh == "custom") {
-            const MeshData& cavityMesh = getMesh(cav[i]);
-            double signedVolume = 0.0;
-            for (size_t ti = 0; ti + 23 < cavityMesh.v.size(); ti += 24) {
-                const glm::dvec3 a(cavityMesh.v[ti], cavityMesh.v[ti + 1], cavityMesh.v[ti + 2]);
-                const glm::dvec3 b(cavityMesh.v[ti + 8], cavityMesh.v[ti + 9], cavityMesh.v[ti + 10]);
-                const glm::dvec3 c(cavityMesh.v[ti + 16], cavityMesh.v[ti + 17], cavityMesh.v[ti + 18]);
-                signedVolume += glm::dot(a, glm::cross(b, c)) / 6.0;
-            }
-            ri.volume = std::abs(signedVolume) * (double)sc.x * sc.y * sc.z;
-        } else ri.volume = sc.x * sc.y * sc.z;
-        ri.bound = shapeFor(cav[i], W[i], 0.f).bound;
-        int N = std::max(3, std::min(64, cav[i].sides)); const float PI = 3.14159265358979f;
-        for (int k = 0; k < N; k++) { float ph = 2 * PI * k / N; ri.facets.push_back(glm::vec2(std::sin(ph), std::cos(ph))); }
-        if (cav[i].mesh == "torus") { ri.tubeR = 0.5f * std::max(0.05f, std::min(0.95f, cav[i].inner)); ri.ringR = cav[i].ringR > 0 ? cav[i].ringR : 0.5f - ri.tubeR; }
-        rd->rooms.push_back(ri);
-    }
-
-    // Индексируем консервативные AABB ограничивающих сфер полостей.
-    // Точка внутри комнаты обязательно попадает в одну из этих ячеек.
-    // Ограничение числа ячеек защищает от гигантских комнат и плохих сцен.
-    constexpr uint64_t MAX_ZONE_CELLS_PER_ROOM = 4096;
-    for (int i = 0; i < (int)rd->rooms.size(); ++i) {
-        const RoomInfo& room = rd->rooms[i];
-        const glm::vec3 radius(room.bound);
-        const glm::vec3 lo = room.center - radius;
-        const glm::vec3 hi = room.center + radius;
-        int x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
-        if (!RoomData::zoneCoord(lo.x, x0) || !RoomData::zoneCoord(hi.x, x1) ||
-            !RoomData::zoneCoord(lo.y, y0) || !RoomData::zoneCoord(hi.y, y1) ||
-            !RoomData::zoneCoord(lo.z, z0) || !RoomData::zoneCoord(hi.z, z1)) {
-            rd->zoneLargeRooms.push_back(i);
-            continue;
+    if (preparedRoomInfos.size() == (size_t)n && preparedZoneCount >= 0) {
+        rd->rooms = std::move(preparedRoomInfos);
+        rd->zones = preparedZoneCount;
+        rd->zoneGrid = std::move(preparedZoneGrid);
+        rd->zoneLargeRooms = std::move(preparedZoneLargeRooms);
+    } else {
+        std::map<int, int> zoneId;
+        rd->zones = 0;
+        for (int i = 0; i < n; ++i) {
+            const int root = zoneG.f(i);
+            auto it = zoneId.find(root);
+            if (it == zoneId.end()) it = zoneId.emplace(root, ++rd->zones).first;
+            rd->rooms.push_back(makeRoomInfo(ids[i], it->second, cav[i], W[i]));
         }
-        const uint64_t nx = (uint64_t)((int64_t)x1 - x0 + 1);
-        const uint64_t ny = (uint64_t)((int64_t)y1 - y0 + 1);
-        const uint64_t nz = (uint64_t)((int64_t)z1 - z0 + 1);
-        if (nx == 0 || ny == 0 || nz == 0 ||
-            nx > MAX_ZONE_CELLS_PER_ROOM ||
-            ny > MAX_ZONE_CELLS_PER_ROOM / nx ||
-            nz > MAX_ZONE_CELLS_PER_ROOM / (nx * ny)) {
-            rd->zoneLargeRooms.push_back(i);
-            continue;
-        }
-
-        for (int x = x0; x <= x1; ++x)
-            for (int y = y0; y <= y1; ++y)
-                for (int z = z0; z <= z1; ++z) {
-                    uint64_t key = 0;
-                    RoomData::zoneKey(x, y, z, key);
-                    rd->zoneGrid[key].push_back(i);
-                }
+        for (int i = 0; i < (int)rd->rooms.size(); ++i) indexRoomZone(*rd, i);
     }
 
     // Геометрия каждой группы. Ключ зависит от состава группы и всех данных,
@@ -554,7 +579,7 @@ inline std::shared_ptr<RoomData> buildRooms(Scene& s) {
 // обрабатываются порциями; тяжёлые CSG-поверхности и триангуляция пока остаются
 // в финальной части buildRoomsPrepared().
 struct RoomBuildJob {
-    enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, Finalize, Complete };
+    enum class Stage { Idle, Inputs, Shapes, PairSetup, Pairs, ZoneIds, RoomInfos, ZoneGrid, Finalize, Complete };
 
     Scene* scene = nullptr;
     std::vector<int> ids;
@@ -562,6 +587,12 @@ struct RoomBuildJob {
     std::vector<Entity> cavities;
     std::vector<Shape> outerShapes, innerShapes;
     std::vector<int> sweep;
+    std::vector<int> roomZones;
+    std::vector<RoomInfo> roomInfos;
+    std::unordered_map<uint64_t, std::vector<int>> preparedZoneGrid;
+    std::vector<int> preparedZoneLargeRooms;
+    std::unordered_map<int, int> zoneIds;
+    int preparedZoneCount = 0;
     std::unique_ptr<roomsdetail::DSU> csgGroups, zoneGroups;
     size_t cursor = 0;
     size_t pairCursor = 0;
@@ -678,12 +709,56 @@ struct RoomBuildJob {
                 }
             }
             if (outerCursor < sweep.size()) return false;
+            cursor = 0;
+            roomZones.resize(ids.size());
+            stage = Stage::ZoneIds;
+        }
+
+        if (stage == Stage::ZoneIds) {
+            const size_t end = std::min(ids.size(), cursor + maxRooms);
+            for (; cursor < end; ++cursor) {
+                const int root = zoneGroups->f((int)cursor);
+                auto it = zoneIds.find(root);
+                if (it == zoneIds.end())
+                    it = zoneIds.emplace(root, ++preparedZoneCount).first;
+                roomZones[cursor] = it->second;
+            }
+            if (cursor < ids.size()) return false;
+            cursor = 0;
+            roomInfos.reserve(ids.size());
+            stage = Stage::RoomInfos;
+        }
+
+        if (stage == Stage::RoomInfos) {
+            const size_t end = std::min(ids.size(), cursor + maxRooms);
+            for (; cursor < end; ++cursor)
+                roomInfos.push_back(makeRoomInfo(ids[cursor], roomZones[cursor],
+                                                 cavities[cursor], world[cursor]));
+            if (cursor < ids.size()) return false;
+            cursor = 0;
+            stage = Stage::ZoneGrid;
+        }
+
+        if (stage == Stage::ZoneGrid) {
+            const size_t end = std::min(roomInfos.size(), cursor + maxRooms);
+            // Один объект добавляет не более 4096 ячеек; остальные комнаты
+            // обрабатываются отдельными кадрами.
+            RoomData indexData;
+            indexData.rooms = roomInfos;
+            indexData.zoneGrid = std::move(preparedZoneGrid);
+            indexData.zoneLargeRooms = std::move(preparedZoneLargeRooms);
+            for (; cursor < end; ++cursor) indexRoomZone(indexData, (int)cursor);
+            preparedZoneGrid = std::move(indexData.zoneGrid);
+            preparedZoneLargeRooms = std::move(indexData.zoneLargeRooms);
+            if (cursor < roomInfos.size()) return false;
             stage = Stage::Finalize;
         }
 
         if (stage == Stage::Finalize) {
             result = buildRoomsPrepared(*scene, std::move(ids), std::move(world),
-                                        std::move(cavities), csgGroups->p, zoneGroups->p);
+                                        std::move(cavities), csgGroups->p, zoneGroups->p,
+                                        std::move(roomInfos), std::move(preparedZoneGrid),
+                                        std::move(preparedZoneLargeRooms), preparedZoneCount);
             stage = Stage::Complete;
             return true;
         }
@@ -699,7 +774,10 @@ struct RoomBuildJob {
             case Stage::Shapes: return 0.15f + 0.20f * (float)cursor / count;
             case Stage::PairSetup: return 0.35f;
             case Stage::Pairs: return 0.35f + (outerCursor >= sweep.size() ? 0.55f : 0.45f * (float)outerCursor / (float)std::max<size_t>(1, sweep.size()));
-            case Stage::Finalize: return 0.90f;
+            case Stage::ZoneIds: return 0.90f + 0.02f * (float)cursor / count;
+            case Stage::RoomInfos: return 0.92f + 0.03f * (float)cursor / count;
+            case Stage::ZoneGrid: return 0.95f + 0.04f * (float)cursor / count;
+            case Stage::Finalize: return 0.99f;
             case Stage::Complete: return 1.f;
             default: return 0.f;
         }
@@ -709,6 +787,8 @@ struct RoomBuildJob {
         scene = nullptr;
         ids.clear(); world.clear(); cavities.clear();
         outerShapes.clear(); innerShapes.clear(); sweep.clear();
+        roomZones.clear(); roomInfos.clear(); preparedZoneGrid.clear();
+        preparedZoneLargeRooms.clear(); zoneIds.clear(); preparedZoneCount = 0;
         csgGroups.reset(); zoneGroups.reset();
         cursor = 0; pairCursor = 0; outerCursor = 0; innerCursor = 0;
         stage = Stage::Idle;
