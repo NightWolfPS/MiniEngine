@@ -47,3 +47,35 @@ audio.set_position(source_id, x, y, z)
 `audio.play()` remains non-spatial. Use `audio.play_3d()` for sounds that should
 be positioned in the world. The `min_distance`, `max_distance`, and `rolloff`
 arguments are measured in scene world units.
+
+## Entity audio sources
+
+An entity can own a spatial audio source. Configure it once from its entity script,
+usually in `on_start(id)`:
+
+```lua
+function on_start(id)
+    -- Starts a looping 3D source attached to this entity.
+    engine.set_audio_source(
+        id,
+        "audio/ambience/ventilation.ogg",
+        "environment",
+        0.65, -- volume
+        true, -- looping
+        1.0,  -- full-volume distance
+        18.0, -- maximum distance
+        1.0   -- rolloff
+    )
+end
+```
+
+The source follows the entity's world transform (including its parent hierarchy).
+Its settings are stored with the scene entity. Supported buses are
+`environment`, `effects`, and `music`.
+
+For a one-shot source, pass `false` for looping. It starts automatically once
+when the scene runs. It will not restart when it finishes; call
+`engine.play_audio_source(id)` to play it again. Use
+`engine.stop_audio_source(id)` to stop the attached source. Calling
+`engine.set_audio_source(id, "", "environment")` removes its audio asset
+configuration.
