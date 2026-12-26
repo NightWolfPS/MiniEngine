@@ -1420,6 +1420,7 @@ int main(int argc, char** argv) {
     auto last = std::chrono::steady_clock::now(); float acc = 0;
     bool prevUndoKey = false, prevRedoKey = false;
     bool prevDeleteKey = false, prevCopyKey = false, prevPasteKey = false;
+    bool runtimeResourcesReleased = false, editorResourcesReleased = false;
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
@@ -1429,6 +1430,10 @@ int main(int argc, char** argv) {
         auto key = [&](int k) { return glfwGetKey(win, k) == GLFW_PRESS; };
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
         if (playing && sim) {
+            if (sim->isSceneLoading() && !runtimeResourcesReleased) {
+                R.releaseSceneResources();
+                runtimeResourcesReleased = true;
+            }
             sim->processSceneTransition();
             if (sim->needsSceneResourcePreparation()) {
                 if (Scene* staged = sim->getStagedScene()) R.prepareScene(*staged);
@@ -1436,8 +1441,13 @@ int main(int argc, char** argv) {
             }
             const std::string& loadError = sim->getSceneLoadError();
             if (!loadError.empty() && loadError != shownSceneLoadError) { setStatus(loadError); shownSceneLoadError = loadError; }
+            if (!sim->isSceneLoading()) runtimeResourcesReleased = false;
         }
         if (editorLoadPhase != EditorSceneLoadPhase::Idle) {
+            if (!editorResourcesReleased) {
+                R.releaseSceneResources();
+                editorResourcesReleased = true;
+            }
             switch (editorLoadPhase) {
                 case EditorSceneLoadPhase::Saving:
                     if (!edit.save(curPath)) {
@@ -1475,7 +1485,6 @@ int main(int argc, char** argv) {
                 case EditorSceneLoadPhase::Activating:
                     edit = std::move(*editorStagedScene);
                     editorStagedScene.reset();
-                    R.releaseSceneResources();
                     curPath = editorLoadingPath;
                     editorLoadingPath.clear();
                     sel = -1;
@@ -1490,6 +1499,7 @@ int main(int argc, char** argv) {
                 case EditorSceneLoadPhase::Idle:
                     break;
             }
+            if (editorLoadPhase == EditorSceneLoadPhase::Idle) editorResourcesReleased = false;
         }
 
         // ----- Esc: пауза / возобновление / выход из теста меню -----
@@ -1586,7 +1596,7 @@ int main(int argc, char** argv) {
                 acc += dt;
                 while (acc >= STEP) {
                     sim->update(STEP); acc -= STEP;
-                    if (sim->sceneChanged) { sim->sceneChanged = false; myEnt = sim->rejoined[0]; R.releaseSceneResources(); if (netMode == 1) nhost.sceneChanged(*sim); }
+                    if (sim->sceneChanged) { sim->sceneChanged = false; myEnt = sim->rejoined[0]; if (netMode == 1) nhost.sceneChanged(*sim); }
                     if (netMode == 1) nhost.broadcast(*sim);
                 }
             }
