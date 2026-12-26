@@ -93,8 +93,14 @@ struct Renderer {
         auto found = environmentCubemaps.find(key);
         if (found != environmentCubemaps.end()) return found->second;
         if (environmentFailures.count(key)) return 0;
+
+        // Also support HDRI assigned after the scene's initial preparation
+        // (for example, while editing material properties in the viewport).
         resources.requestHDRIDecode(key);
-        return 0;
+        prepareEnvironmentStep(key);
+
+        found = environmentCubemaps.find(key);
+        return found != environmentCubemaps.end() ? found->second : 0;
     }
 
     // Converts at most one cubemap face per call. All OpenGL calls stay on the
