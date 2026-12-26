@@ -524,7 +524,7 @@ inline void Sim::triggers() {
 inline bool Sim::saveCurrentScene() const {
     if (scenePath.empty() || vfs::packed()) return false;
     if (!scene.saveRuntime(scenePath)) {
-        std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\\n", scenePath.c_str());
+        std::fprintf(stderr, "[scene] не удалось сохранить состояние: %s\n", scenePath.c_str());
         return false;
     }
     return true;
@@ -536,7 +536,7 @@ inline void Sim::switchScene(const std::string& path) {
 
     Scene n;
     if (!n.load(path)) {
-        std::fprintf(stderr, "[scene] файл не найден: %s\\n", path.c_str());
+        std::fprintf(stderr, "[scene] файл не найден: %s\n", path.c_str());
         return;
     }
 
