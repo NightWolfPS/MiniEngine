@@ -559,7 +559,11 @@ inline void Sim::updateAudioSources() {
     if (!audio || !audio->isReady()) return;
     for (auto& [id, entity] : scene.ents) {
         if (entity.audioSource.empty()) {
-            stopAudioSource(id);
+            auto oldVoice = audioSourceVoices.find(id);
+            if (oldVoice != audioSourceVoices.end()) {
+                if (audio) audio->stop(oldVoice->second);
+                audioSourceVoices.erase(oldVoice);
+            }
             audioSourceStarted.erase(id);
             continue;
         }
