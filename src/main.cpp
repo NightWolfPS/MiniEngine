@@ -888,6 +888,16 @@ static bool strCombo(const char* l, std::string& val, std::initializer_list<cons
     }
     return ch;
 }
+static bool strCombo(const char* l, std::string& val, const std::vector<std::string>& opts) {
+    bool ch = false;
+    if (ImGui::BeginCombo(l, val.empty() ? "(none)" : val.c_str())) {
+        if (ImGui::Selectable("(none)", val.empty())) { val.clear(); ch = true; }
+        for (const auto& option : opts)
+            if (ImGui::Selectable(option.c_str(), val == option)) { val = option; ch = true; }
+        ImGui::EndCombo();
+    }
+    return ch;
+}
 static bool sceneCombo(const char* l, std::string& val, const std::vector<std::string>& files) {
     bool ch = false;
     if (ImGui::BeginCombo(l, val.empty() ? "(none)" : val.c_str())) {
