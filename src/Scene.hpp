@@ -79,6 +79,7 @@ struct Entity {
     // Sound profile configured on the spawn point and copied to the runtime player.
     PlayerAudioCue playerFootsteps, playerRunning, playerJumpAudio, playerLanding,
                    playerHurt, playerDeath, playerRespawn;
+    float playerAudioMinDistance = 1.f, playerAudioMaxDistance = 24.f, playerAudioRolloff = 1.f;
     std::array<PlayerSlot, 9> playerSlots{};
     bool shadow = true;                              // mesh: отбрасывает тень; light: лампа создаёт тени
     // Параметры формы (mesh = cube | sphere | cone | torus):
@@ -331,6 +332,8 @@ struct Scene {
               << " phurt=" << enc(e.playerHurt.path) << " phurtvol=" << e.playerHurt.volume
               << " pdeath=" << enc(e.playerDeath.path) << " pdeathvol=" << e.playerDeath.volume
               << " prespawn=" << enc(e.playerRespawn.path) << " prespawnvol=" << e.playerRespawn.volume
+              << " paudmin=" << e.playerAudioMinDistance << " paudmax=" << e.playerAudioMaxDistance
+              << " paudroll=" << e.playerAudioRolloff
               << " audio=" << enc(e.audioSource) << " abus=" << tok(e.audioBus)
               << " avol=" << e.audioVolume << " aloop=" << (int)e.audioLooping
               << " amin=" << e.audioMinDistance << " amax=" << e.audioMaxDistance
@@ -524,6 +527,9 @@ struct Scene {
                     else if (k == "phurt") e.playerHurt.path = dec(v); else if (k == "phurtvol") e.playerHurt.volume = std::clamp(std::stof(v), 0.f, 1.f);
                     else if (k == "pdeath") e.playerDeath.path = dec(v); else if (k == "pdeathvol") e.playerDeath.volume = std::clamp(std::stof(v), 0.f, 1.f);
                     else if (k == "prespawn") e.playerRespawn.path = dec(v); else if (k == "prespawnvol") e.playerRespawn.volume = std::clamp(std::stof(v), 0.f, 1.f);
+                    else if (k == "paudmin") e.playerAudioMinDistance = std::clamp(std::stof(v), 0.01f, 100000.f);
+                    else if (k == "paudmax") e.playerAudioMaxDistance = std::clamp(std::stof(v), 0.02f, 100000.f);
+                    else if (k == "paudroll") e.playerAudioRolloff = std::clamp(std::stof(v), 0.f, 10.f);
                     else if (k == "audio") e.audioSource = dec(v); else if (k == "abus") e.audioBus = untok(v);
                     else if (k == "avol") e.audioVolume = std::clamp(std::stof(v), 0.f, 1.f);
                     else if (k == "aloop") e.audioLooping = v == "1";
