@@ -163,6 +163,42 @@ struct Renderer {
     }
 
 
+    // Pre-create scene GPU assets before activation so the first visible frame does not upload everything.
+    void prepareScene(Scene& s) {
+        resources.beginFrame();
+        auto prepareLayers = [&](const std::vector<Layer>& layers) {
+            for (const Layer& layer : layers)
+                if (!layer.tex.empty()) texture(layer.tex);
+        };
+
+        for (auto& [id, entity] : s.ents) {
+            if (entity.type == "mesh" && entity.mesh != "none" && !entity.room) {
+                const MeshData& md = getMesh(entity);
+                gl(md);
+            }
+            for (const auto& face : entity.faces) prepareLayers(face);
+            for (const auto& face : entity.innerFaces) prepareLayers(face);
+            for (const auto& surface : entity.surfaceFaces) prepareLayers(surface);
+
+            for (const SurfaceProperties& properties : entity.surfaceProperties) {
+                if (!properties.normalMap.empty()) texture(properties.normalMap);
+                if (!properties.roughnessMap.empty()) texture(properties.roughnessMap);
+                if (!properties.displacementMap.empty()) texture(properties.displacementMap);
+                if (!properties.specularMap.empty()) texture(properties.specularMap);
+                if (!properties.ambientMap.empty()) texture(properties.ambientMap);
+                if (properties.reflectionMode == 1 && !properties.reflectionHdri.empty())
+                    environmentCubemap(properties.reflectionHdri);
+            }
+        }
+
+        if (s.rooms) {
+            for (size_t i = 0; i < s.rooms->buckets.size(); ++i)
+                roomMesh(*s.rooms, i);
+        }
+        if (s.shadows)
+            ensureShadowMaps(std::clamp(s.shadowRes, 512, 4096));
+    }
+
     void init() {
         const char* vs = R"(#version 330 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN; layout(location=2) in vec2 aUV;
