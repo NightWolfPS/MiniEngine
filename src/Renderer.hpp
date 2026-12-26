@@ -29,6 +29,8 @@ struct Renderer {
     using GLMesh = ResourceManager::GLMesh;
     struct RoomGpuEntry { GLMesh mesh; uint64_t geometryHash = 0, lastSeen = 0; };
     struct RoomGpuUpload { GLMesh mesh; uint64_t geometryHash = 0, lastSeen = 0; size_t nextFloat = 0; };
+    struct MeshGpuUpload { GLMesh mesh; size_t nextFloat = 0, totalFloats = 0; };
+    std::unordered_map<std::string, MeshGpuUpload> meshUploads;
     std::unordered_map<uint64_t, RoomGpuUpload> roomUploads;
     ResourceManager resources;
     std::unordered_map<uint64_t, RoomGpuEntry> roomGL; // стабильный ключ корзины -> переиспользуемый GPU-буфер
@@ -142,6 +144,57 @@ struct Renderer {
         roomUploads.erase(it);
         return inserted.first != roomGL.end();
     }
+    bool prepareMeshStep(const MeshData& md, size_t maxFloats = 262144) {
+        auto ready = resources.meshes.find(md.key);
+        if (ready != resources.meshes.end()) {
+            ready->second.lastUsedFrame = resources.frame;
+            auto pending = meshUploads.find(md.key);
+            if (pending != meshUploads.end()) {
+                if (pending->second.mesh.vbo) glDeleteBuffers(1, &pending->second.mesh.vbo);
+                if (pending->second.mesh.vao) glDeleteVertexArrays(1, &pending->second.mesh.vao);
+                meshUploads.erase(pending);
+            }
+            return true;
+        }
+        if (md.v.empty()) { resources.meshes.emplace(md.key, GLMesh{}); return true; }
+
+        auto it = meshUploads.find(md.key);
+        if (it == meshUploads.end()) {
+            MeshGpuUpload upload;
+            upload.totalFloats = md.v.size();
+            upload.mesh.verts = (int)(md.v.size() / 8);
+            upload.mesh.lastUsedFrame = resources.frame;
+            glGenVertexArrays(1, &upload.mesh.vao);
+            glGenBuffers(1, &upload.mesh.vbo);
+            glBindVertexArray(upload.mesh.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, upload.mesh.vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(md.v.size() * sizeof(float)), nullptr, GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0); glEnableVertexAttribArray(0);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void*)12); glEnableVertexAttribArray(1);
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void*)24); glEnableVertexAttribArray(2);
+            it = meshUploads.emplace(md.key, std::move(upload)).first;
+        }
+        MeshGpuUpload& upload = it->second;
+        const size_t remaining = upload.totalFloats - upload.nextFloat;
+        const size_t chunkFloats = std::min(remaining, std::max<size_t>(8, maxFloats / 8 * 8));
+        if (chunkFloats) {
+            glBindBuffer(GL_ARRAY_BUFFER, upload.mesh.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(upload.nextFloat * sizeof(float)),
+                (GLsizeiptr)(chunkFloats * sizeof(float)), md.v.data() + upload.nextFloat);
+            upload.nextFloat += chunkFloats;
+        }
+        if (upload.nextFloat < upload.totalFloats) return false;
+        upload.mesh.lastUsedFrame = resources.frame;
+        auto inserted = resources.meshes.emplace(md.key, upload.mesh);
+        if (!inserted.second) {
+            if (upload.mesh.vbo) glDeleteBuffers(1, &upload.mesh.vbo);
+            if (upload.mesh.vao) glDeleteVertexArrays(1, &upload.mesh.vao);
+        }
+        upload.mesh.vao = 0; upload.mesh.vbo = 0;
+        meshUploads.erase(it);
+        return true;
+    }
+
     void reload(const std::string& path) {
         const std::string key = vfs::norm(path);
         resources.reload(key);
@@ -436,7 +489,8 @@ struct Renderer {
                 case ScenePrepareTask::Type::Mesh:
                     if (task.entity) {
                         const MeshData& md = getMesh(*task.entity);
-                        gl(md);
+                        task.path = md.key;
+                        if (!prepareMeshStep(md)) { ++processed; continue; }
                     }
                     break;
                 case ScenePrepareTask::Type::Texture:
@@ -479,7 +533,11 @@ struct Renderer {
         for (size_t i = 0; i < scenePrepareTasks.size(); ++i) {
             if (scenePrepareDone[i]) continue;
             const ScenePrepareTask& task = scenePrepareTasks[i];
-            if (task.type == ScenePrepareTask::Type::Environment) {
+            if (task.type == ScenePrepareTask::Type::Mesh && !task.path.empty()) {
+                auto upload = meshUploads.find(task.path);
+                if (upload != meshUploads.end() && upload->second.totalFloats > 0)
+                    partial += std::clamp((float)upload->second.nextFloat / (float)upload->second.totalFloats, 0.f, 1.f);
+            } else if (task.type == ScenePrepareTask::Type::Environment) {
                 auto it = environmentBuilds.find(task.path);
                 if (it != environmentBuilds.end())
                     partial += (float)it->second.nextFace / 6.f;
@@ -1399,6 +1457,11 @@ void main(){
         scenePrepareDone.clear();
         scenePrepareCompleted = 0;
         resources.clear();
+        for (auto& [key, upload] : meshUploads) {
+            if (upload.mesh.vbo) glDeleteBuffers(1, &upload.mesh.vbo);
+            if (upload.mesh.vao) glDeleteVertexArrays(1, &upload.mesh.vao);
+        }
+        meshUploads.clear();
         for (auto& [key, build] : environmentBuilds)
             if (build.cube) glDeleteTextures(1, &build.cube);
         environmentBuilds.clear();
@@ -1428,6 +1491,11 @@ void main(){
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
+        for (auto& [key, upload] : meshUploads) {
+            if (upload.mesh.vbo) glDeleteBuffers(1, &upload.mesh.vbo);
+            if (upload.mesh.vao) glDeleteVertexArrays(1, &upload.mesh.vao);
+        }
+        meshUploads.clear();
         for (auto& [key, build] : environmentBuilds)
             if (build.cube) glDeleteTextures(1, &build.cube);
         environmentBuilds.clear();
