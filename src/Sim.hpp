@@ -762,7 +762,19 @@ inline void Sim::fire(int tid, int bid) {
     Entity* t = scene.get(tid); Entity* b = scene.get(bid); if (!t || !b) return;
     bool player = b->owner >= 0;
     if (t->action == "next_level") { if (player) pendingScene = t->target.empty() ? scene.nextScene : t->target; }
-    else if (t->action == "respawn") { if (player) { b->pos = nextSpawn(); b->vel = glm::vec3(0); } else removeEntity(bid); }
+    else if (t->action == "respawn") {
+        if (player) {
+            b->pos = nextSpawn();
+            b->vel = glm::vec3(0);
+            if (audio && audio->isReady() && !b->playerRespawn.path.empty()) {
+                const glm::vec3 position(scene.world(*b)[3]);
+                audio->play3D(b->playerRespawn.path, AudioBus::Effects,
+                    position.x, position.y, position.z,
+                    std::clamp(b->playerRespawn.volume, 0.f, 1.f),
+                    false, 1.f, 24.f, 1.f);
+            }
+        } else removeEntity(bid);
+    }
 }
 
 inline void Sim::triggers() {
