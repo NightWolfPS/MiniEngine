@@ -147,7 +147,7 @@ struct SceneAudioLayer {
 struct SceneMusicTrack {
     std::string path;
     float volume = 1.f;
-    bool looping = true;
+    bool looping = false;
 };
 
 struct SceneMusicState {
