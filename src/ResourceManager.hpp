@@ -496,6 +496,7 @@ struct ResourceManager {
             std::lock_guard<std::mutex> lock(decodeMutex);
             decodedTextures.erase(key);
         }
+        decodeWake.notify_one();
         auto it = textures.find(key);
         if (it == textures.end()) return;
         if (it->second.id) glDeleteTextures(1, &it->second.id);
