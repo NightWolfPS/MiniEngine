@@ -3,6 +3,7 @@
 #include <GL/glew.h>
 
 #include "UIPaintCommand.hpp"
+#include "UIFontManager.hpp"
 #include "../ResourceManager.hpp"
 
 #include <algorithm>
@@ -54,13 +55,12 @@ in vec2 vUV;
 in vec4 vColor;
 
 uniform sampler2D uTexture;
-uniform int uTextured;
+uniform int uTextured; // 0 = solid, 1 = RGBA image, 2 = grayscale glyph
 
 out vec4 FragColor;
 
 void main() {
-    vec4 sampleColor = uTextured != 0 ? texture(uTexture, vUV) : vec4(1.0);
-    FragColor = sampleColor * vColor;
+    if (uTextured == 2) {\n        float coverage = texture(uTexture, vUV).r;\n        FragColor = vec4(vColor.rgb, vColor.a * coverage);\n    } else {\n        vec4 sampleColor = uTextured == 1 ? texture(uTexture, vUV) : vec4(1.0);\n        FragColor = sampleColor * vColor;\n    }
 }
 )";
 
@@ -126,6 +126,9 @@ void main() {
         if (vbo_) glDeleteBuffers(1, &vbo_);
         if (vao_) glDeleteVertexArrays(1, &vao_);
         if (program_) glDeleteProgram(program_);
+        for (GLuint texture : glyphTextures_) if (texture) glDeleteTextures(1, &texture);
+        glyphTextures_.clear();
+        glyphAtlasRevisions_.clear();
         vbo_ = vao_ = program_ = 0;
         viewportLocation_ = textureLocation_ = texturedLocation_ = -1;
     }
@@ -135,7 +138,8 @@ void main() {
     void draw(const UIPaintCommandList& commands,
               int viewportWidth,
               int viewportHeight,
-              ResourceManager& resources) {
+              ResourceManager& resources,
+              UIFontManager& fonts) {
         if (!ready() || viewportWidth <= 0 || viewportHeight <= 0 || commands.empty())
             return;
 
@@ -147,7 +151,7 @@ void main() {
             GLint first = 0;
             GLsizei count = 0;
             GLuint texture = 0;
-            bool textured = false;
+            int textureMode = 0;
         };
 
         std::vector<Vertex> vertices;
@@ -160,7 +164,7 @@ void main() {
         };
 
         auto addQuad = [&](const UIPaintCommand& command, GLuint texture,
-                           bool textured, float u0, float v0, float u1, float v1) {
+                           int textureMode, float u0, float v0, float u1, float v1) {
             const float x = finite(command.rect.position.x, 0.f);
             const float y = finite(command.rect.position.y, 0.f);
             const float width = std::max(0.f, finite(command.rect.size.x, 0.f));
@@ -213,11 +217,11 @@ void main() {
             vertices.insert(vertices.end(), std::begin(quad), std::end(quad));
             if (!batches.empty() &&
                 batches.back().texture == texture &&
-                batches.back().textured == textured &&
+                batches.back().textureMode == textureMode &&
                 batches.back().first + batches.back().count == first) {
                 batches.back().count += 6;
             } else {
-                batches.push_back({first, 6, texture, textured});
+                batches.push_back({first, 6, texture, textureMode});
             }
         };
 
@@ -249,10 +253,12 @@ void main() {
         glGetIntegerv(GL_SCISSOR_BOX, previousScissorBox);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture0);
+        const GLint previousUnpackAlignment = [&]() { GLint value = 4; glGetIntegerv(GL_UNPACK_ALIGNMENT, &value); return value; }();
+        syncGlyphAtlas(fonts);
 
         for (const UIPaintCommand& command : commands.commands()) {
             if (command.type == UIPaintCommandType::FillRect) {
-                addQuad(command, 0, false, 0.f, 0.f, 1.f, 1.f);
+                addQuad(command, 0, 0, 0.f, 0.f, 1.f, 1.f);
             } else if (command.type == UIPaintCommandType::Image) {
                 if (command.resourceId.empty()) continue;
                 const GLuint texture = resources.texture(command.resourceId);
@@ -275,9 +281,10 @@ void main() {
                         v1 = 1.f - std::clamp((sy + sh) / textureHeight, 0.f, 1.f);
                     }
                 }
-                addQuad(command, texture, true, u0, v0, u1, v1);
+                addQuad(command, texture, 1, u0, v0, u1, v1);
+            } else if (command.type == UIPaintCommandType::Text) {
+                drawText(command, fonts, addQuad);
             }
-            // Text and Nine-Slice intentionally remain for their dedicated stages.
         }
 
         if (!vertices.empty()) {
@@ -299,14 +306,14 @@ void main() {
             for (const Batch& batch : batches) {
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, batch.texture);
-                glUniform1i(texturedLocation_, batch.textured ? 1 : 0);
+                glUniform1i(texturedLocation_, batch.textureMode);
                 glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
             }
         }
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, (GLuint)previousTexture0);
-        glActiveTexture((GLenum)previousActiveTexture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);\n        glActiveTexture((GLenum)previousActiveTexture);
         glBindVertexArray((GLuint)previousVao);
         glBindBuffer(GL_ARRAY_BUFFER, (GLuint)previousArrayBuffer);
         glUseProgram((GLuint)previousProgram);
@@ -326,6 +333,135 @@ void main() {
     }
 
 private:
+    void syncGlyphAtlas(UIFontManager& fonts) {
+        while (glyphTextures_.size() < fonts.atlasPageCount()) {
+            GLuint texture = 0;
+            glGenTextures(1, &texture);
+            glyphTextures_.push_back(texture);
+            glyphAtlasRevisions_.push_back(0);
+        }
+        GLint previousTexture = 0;
+        GLint previousUnpack = 4;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &previousUnpack);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (std::size_t i = 0; i < fonts.atlasPageCount(); ++i) {
+            const UIFontAtlasPage* page = fonts.atlasPage(i);
+            if (!page || page->pixels.empty() || glyphAtlasRevisions_[i] == page->revision)
+                continue;
+            glBindTexture(GL_TEXTURE_2D, glyphTextures_[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (glyphAtlasRevisions_[i] == 0) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, page->width, page->height,
+                             0, GL_RED, GL_UNSIGNED_BYTE, page->pixels.data());
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, page->width, page->height,
+                                GL_RED, GL_UNSIGNED_BYTE, page->pixels.data());
+            }
+            glyphAtlasRevisions_[i] = page->revision;
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpack);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    }
+
+    template <typename AddQuad>
+    static void drawText(const UIPaintCommand& command, UIFontManager& fonts, AddQuad& addQuad) {
+        const std::string fontPath = command.resourceId.empty()
+            ? fonts.firstFontPath() : command.resourceId;
+        if (fontPath.empty() || !fonts.hasFont(fontPath) || command.text.empty())
+            return;
+
+        const float requestedSize = std::isfinite(command.fontSize)
+            ? std::clamp(command.fontSize, 1.f, 256.f) : 16.f;
+        const unsigned int pixelSize = static_cast<unsigned int>(std::max(1.f, std::round(requestedSize)));
+        UIFontLineMetrics metrics;
+        if (!fonts.lineMetrics(fontPath, pixelSize, metrics)) return;
+
+        std::vector<std::vector<unsigned int>> lines(1);
+        std::vector<float> lineWidths(1, 0.f);
+        const float maxWidth = std::max(0.f, command.rect.size.x);
+        for (std::size_t i = 0; i < command.text.size();) {
+            const unsigned char lead = static_cast<unsigned char>(command.text[i]);
+            unsigned int cp = 0xfffd;
+            std::size_t count = 1;
+            if (lead < 0x80) cp = lead;
+            else if ((lead & 0xe0) == 0xc0 && i + 1 < command.text.size()) {
+                cp = ((lead & 0x1f) << 6) |
+                     (static_cast<unsigned char>(command.text[i + 1]) & 0x3f);
+                count = 2;
+            } else if ((lead & 0xf0) == 0xe0 && i + 2 < command.text.size()) {
+                cp = ((lead & 0x0f) << 12) |
+                     ((static_cast<unsigned char>(command.text[i + 1]) & 0x3f) << 6) |
+                     (static_cast<unsigned char>(command.text[i + 2]) & 0x3f);
+                count = 3;
+            } else if ((lead & 0xf8) == 0xf0 && i + 3 < command.text.size()) {
+                cp = ((lead & 0x07) << 18) |
+                     ((static_cast<unsigned char>(command.text[i + 1]) & 0x3f) << 12) |
+                     ((static_cast<unsigned char>(command.text[i + 2]) & 0x3f) << 6) |
+                     (static_cast<unsigned char>(command.text[i + 3]) & 0x3f);
+                count = 4;
+            }
+            i += count;
+            if (cp == '\r') continue;
+            if (cp == '\n') {
+                lines.emplace_back();
+                lineWidths.push_back(0.f);
+                continue;
+            }
+            const UIFontGlyph* glyph = fonts.requestGlyph(fontPath, pixelSize, cp);
+            if (!glyph) glyph = fonts.requestGlyph(fontPath, pixelSize, 0xfffd);
+            if (!glyph) continue;
+            if (command.wordWrap && maxWidth > 0.f && !lines.back().empty() &&
+                lineWidths.back() + glyph->advanceX > maxWidth) {
+                lines.emplace_back();
+                lineWidths.push_back(0.f);
+            }
+            lines.back().push_back(cp);
+            lineWidths.back() += glyph->advanceX;
+        }
+
+        const float lineHeight = std::max(1.f, metrics.lineHeight);
+        const float totalHeight = lineHeight * static_cast<float>(lines.size());
+        float firstLineTop = command.rect.position.y;
+        if (command.textVerticalAlignment == UITextVerticalAlignment::Center)
+            firstLineTop += std::max(0.f, (command.rect.size.y - totalHeight) * 0.5f);
+        else if (command.textVerticalAlignment == UITextVerticalAlignment::Bottom)
+            firstLineTop += std::max(0.f, command.rect.size.y - totalHeight);
+
+        for (std::size_t lineIndex = 0; lineIndex < lines.size(); ++lineIndex) {
+            float penX = command.rect.position.x;
+            if (command.textAlignment == UITextAlignment::Center)
+                penX += std::max(0.f, (command.rect.size.x - lineWidths[lineIndex]) * 0.5f);
+            else if (command.textAlignment == UITextAlignment::Right)
+                penX += std::max(0.f, command.rect.size.x - lineWidths[lineIndex]);
+            const float baseline = firstLineTop + static_cast<float>(lineIndex) * lineHeight + metrics.ascender;
+
+            for (unsigned int cp : lines[lineIndex]) {
+                const UIFontGlyph* glyph = fonts.requestGlyph(fontPath, pixelSize, cp);
+                if (!glyph) glyph = fonts.requestGlyph(fontPath, pixelSize, 0xfffd);
+                if (!glyph) continue;
+                if (glyph->width > 0 && glyph->height > 0 &&
+                    glyph->atlasPage >= 0 &&
+                    static_cast<std::size_t>(glyph->atlasPage) < fonts.atlasPageCount() &&
+                    static_cast<std::size_t>(glyph->atlasPage) < glyphTextures_.size()) {
+                    UIPaintCommand quad = command;
+                    quad.rect.position = {penX + static_cast<float>(glyph->bearingX),
+                                          baseline - static_cast<float>(glyph->bearingY)};
+                    quad.rect.size = {static_cast<float>(glyph->width),
+                                      static_cast<float>(glyph->height)};
+                    quad.pivot = {0.f, 0.f};
+                    const std::size_t page = static_cast<std::size_t>(glyph->atlasPage);
+                    addQuad(quad, glyphTextures_[page], 2,
+                            glyph->u0, glyph->v0, glyph->u1, glyph->v1);
+                }
+                penX += glyph->advanceX;
+            }
+        }
+    }
+
     static GLuint compileShader(GLenum type, const char* source) {
         const GLuint shader = glCreateShader(type);
         glShaderSource(shader, 1, &source, nullptr);
@@ -349,6 +485,8 @@ private:
     GLint viewportLocation_ = -1;
     GLint textureLocation_ = -1;
     GLint texturedLocation_ = -1;
+    std::vector<GLuint> glyphTextures_;
+    std::vector<std::uint64_t> glyphAtlasRevisions_;
 };
 
 } // namespace ui
