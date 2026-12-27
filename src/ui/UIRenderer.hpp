@@ -160,6 +160,8 @@ void main() {
             GLsizei count = 0;
             GLuint texture = 0;
             int textureMode = 0;
+            bool hasClipRect = false;
+            UIRect clipRect{};
         };
 
         std::vector<Vertex> vertices;
@@ -223,13 +225,22 @@ void main() {
 
             const GLint first = (GLint)vertices.size();
             vertices.insert(vertices.end(), std::begin(quad), std::end(quad));
+            const bool sameClip = !batches.empty() &&
+                batches.back().hasClipRect == command.hasClipRect &&
+                (!command.hasClipRect ||
+                 (batches.back().clipRect.position.x == command.clipRect.position.x &&
+                  batches.back().clipRect.position.y == command.clipRect.position.y &&
+                  batches.back().clipRect.size.x == command.clipRect.size.x &&
+                  batches.back().clipRect.size.y == command.clipRect.size.y));
             if (!batches.empty() &&
                 batches.back().texture == texture &&
                 batches.back().textureMode == textureMode &&
-                batches.back().first + batches.back().count == first) {
+                batches.back().first + batches.back().count == first &&
+                sameClip) {
                 batches.back().count += 6;
             } else {
-                batches.push_back({first, 6, texture, textureMode});
+                batches.push_back({first, 6, texture, textureMode,
+                                   command.hasClipRect, command.clipRect});
             }
         };
 
@@ -319,6 +330,49 @@ void main() {
                          vertices.data(), GL_STREAM_DRAW);
 
             for (const Batch& batch : batches) {
+                if (batch.hasClipRect) {
+                    const float left = finite(batch.clipRect.position.x, 0.f);
+                    const float top = finite(batch.clipRect.position.y, 0.f);
+                    const float width = std::max(0.f, finite(batch.clipRect.size.x, 0.f));
+                    const float height = std::max(0.f, finite(batch.clipRect.size.y, 0.f));
+                    const int x0 = std::max(0, static_cast<int>(std::floor(left)));
+                    const int y0 = std::max(0, static_cast<int>(std::floor(top)));
+                    const int x1 = std::min(viewportWidth,
+                        static_cast<int>(std::ceil(left + width)));
+                    const int y1 = std::min(viewportHeight,
+                        static_cast<int>(std::ceil(top + height)));
+                    int scissorX = x0;
+                    int scissorY = viewportHeight - y1;
+                    int scissorW = std::max(0, x1 - x0);
+                    int scissorH = std::max(0, y1 - y0);
+
+                    if (previousScissor) {
+                        const int externalLeft = previousScissorBox[0];
+                        const int externalBottom = previousScissorBox[1];
+                        const int externalRight = externalLeft + previousScissorBox[2];
+                        const int externalTop = externalBottom + previousScissorBox[3];
+                        const int clippedLeft = std::max(scissorX, externalLeft);
+                        const int clippedBottom = std::max(scissorY, externalBottom);
+                        const int clippedRight = std::min(scissorX + scissorW, externalRight);
+                        const int clippedTop = std::min(scissorY + scissorH, externalTop);
+                        scissorX = clippedLeft;
+                        scissorY = clippedBottom;
+                        scissorW = std::max(0, clippedRight - clippedLeft);
+                        scissorH = std::max(0, clippedTop - clippedBottom);
+                    }
+
+                    if (scissorW <= 0 || scissorH <= 0)
+                        continue;
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(scissorX, scissorY, scissorW, scissorH);
+                } else if (previousScissor) {
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(previousScissorBox[0], previousScissorBox[1],
+                              previousScissorBox[2], previousScissorBox[3]);
+                } else {
+                    glDisable(GL_SCISSOR_TEST);
+                }
+
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, batch.texture);
                 glUniform1i(texturedLocation_, batch.textureMode);
