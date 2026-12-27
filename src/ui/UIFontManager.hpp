@@ -241,6 +241,28 @@ public:
         return output.lineHeight > 0.f;
     }
 
+    // Returns the horizontal kerning adjustment for a glyph pair in pixels.
+    // A zero adjustment is returned for fonts without pair kerning support.
+    float kerningAdvance(const std::string& fontPath, unsigned int pixelSize,
+                         unsigned int leftCodepoint, unsigned int rightCodepoint) {
+        auto found = fonts_.find(fontPath);
+        if (found == fonts_.end() || !found->second->face || pixelSize == 0)
+            return 0.f;
+
+        FT_Face face = found->second->face;
+        if (!FT_HAS_KERNING(face) || FT_Set_Pixel_Sizes(face, 0, pixelSize) != 0)
+            return 0.f;
+
+        const FT_UInt leftIndex = FT_Get_Char_Index(face, static_cast<FT_ULong>(leftCodepoint));
+        const FT_UInt rightIndex = FT_Get_Char_Index(face, static_cast<FT_ULong>(rightCodepoint));
+        if (leftIndex == 0 || rightIndex == 0) return 0.f;
+
+        FT_Vector adjustment{};
+        if (FT_Get_Kerning(face, leftIndex, rightIndex, FT_KERNING_DEFAULT, &adjustment) != 0)
+            return 0.f;
+        return static_cast<float>(adjustment.x) / 64.f;
+    }
+
     bool hasFont(const std::string& path) const {
         return fonts_.find(path) != fonts_.end();
     }
