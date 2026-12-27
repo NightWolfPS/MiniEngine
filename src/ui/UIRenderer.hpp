@@ -60,7 +60,13 @@ uniform int uTextured; // 0 = solid, 1 = RGBA image, 2 = grayscale glyph
 out vec4 FragColor;
 
 void main() {
-    if (uTextured == 2) {\n        float coverage = texture(uTexture, vUV).r;\n        FragColor = vec4(vColor.rgb, vColor.a * coverage);\n    } else {\n        vec4 sampleColor = uTextured == 1 ? texture(uTexture, vUV) : vec4(1.0);\n        FragColor = sampleColor * vColor;\n    }
+    if (uTextured == 2) {
+        float coverage = texture(uTexture, vUV).r;
+        FragColor = vec4(vColor.rgb, vColor.a * coverage);
+    } else {
+        vec4 sampleColor = uTextured == 1 ? texture(uTexture, vUV) : vec4(1.0);
+        FragColor = sampleColor * vColor;
+    }
 }
 )";
 
@@ -84,7 +90,8 @@ void main() {
         if (linked != GL_TRUE) {
             char log[2048]{};
             glGetProgramInfoLog(program, (GLsizei)sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[ui] shader link failed: %s\n", log);
+            std::fprintf(stderr, "[ui] shader link failed: %s
+", log);
             glDeleteProgram(program);
             return false;
         }
@@ -313,7 +320,8 @@ void main() {
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, (GLuint)previousTexture0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);\n        glActiveTexture((GLenum)previousActiveTexture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
+        glActiveTexture((GLenum)previousActiveTexture);
         glBindVertexArray((GLuint)previousVao);
         glBindBuffer(GL_ARRAY_BUFFER, (GLuint)previousArrayBuffer);
         glUseProgram((GLuint)previousProgram);
@@ -406,7 +414,8 @@ private:
             }
             i += count;
             if (cp == '\r') continue;
-            if (cp == '\n') {
+            if (cp == '
+') {
                 lines.emplace_back();
                 lineWidths.push_back(0.f);
                 continue;
@@ -472,7 +481,8 @@ private:
         if (compiled != GL_TRUE) {
             char log[2048]{};
             glGetShaderInfoLog(shader, (GLsizei)sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[ui] shader compile failed: %s\n", log);
+            std::fprintf(stderr, "[ui] shader compile failed: %s
+", log);
             glDeleteShader(shader);
             return 0;
         }
