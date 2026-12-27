@@ -98,6 +98,8 @@ public:
         FT_Face face = found->second->face;
         if (FT_Set_Pixel_Sizes(face, 0, pixelSize) != 0)
             return false;
+        if (codepoint != 0 && FT_Get_Char_Index(face, static_cast<FT_ULong>(codepoint)) == 0)
+            return false;
         if (FT_Load_Char(face, static_cast<FT_ULong>(codepoint), FT_LOAD_DEFAULT) != 0)
             return false;
         if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0)
