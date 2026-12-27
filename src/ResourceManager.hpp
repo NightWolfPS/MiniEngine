@@ -8,6 +8,7 @@
 #include <vector>
 #include <deque>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
@@ -31,6 +32,9 @@ struct ResourceManager {
     };
 
     std::unordered_map<std::string, Texture> textures;
+    // External owners (for example UI documents) keep cached textures alive
+    // independently of their last-used frame.
+    std::unordered_map<std::string, std::size_t> textureReferences;
     std::unordered_map<std::string, GLMesh> meshes;
     uint64_t frame = 0;
     uint64_t unusedFrameLimit = 600; // 10 seconds at 60 FPS; avoids churn when switching scenes/UI panels.
@@ -431,6 +435,36 @@ struct ResourceManager {
 
     void beginFrame() { ++frame; }
 
+    bool retainTexture(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        if (key.empty()) return false;
+
+        auto& references = textureReferences[key];
+        if (references == std::numeric_limits<std::size_t>::max()) return false;
+        ++references;
+        return true;
+    }
+
+    bool releaseTexture(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        if (key.empty()) return false;
+
+        auto it = textureReferences.find(key);
+        if (it == textureReferences.end()) return false;
+        if (it->second > 1) {
+            --it->second;
+        } else {
+            textureReferences.erase(it);
+        }
+        return true;
+    }
+
+    std::size_t textureReferenceCount(const std::string& path) const {
+        const std::string key = vfs::norm(path);
+        const auto it = textureReferences.find(key);
+        return it == textureReferences.end() ? 0 : it->second;
+    }
+
     GLuint texture(const std::string& path) {
         const std::string key = vfs::norm(path);
         auto it = textures.find(key);
@@ -505,7 +539,9 @@ struct ResourceManager {
 
     void collectUnused() {
         for (auto it = textures.begin(); it != textures.end();) {
-            if (frame >= it->second.lastUsedFrame &&
+            const auto references = textureReferences.find(it->first);
+            const bool retained = references != textureReferences.end() && references->second > 0;
+            if (!retained && frame >= it->second.lastUsedFrame &&
                 frame - it->second.lastUsedFrame > unusedFrameLimit) {
                 if (it->second.id) glDeleteTextures(1, &it->second.id);
                 it = textures.erase(it);
@@ -534,6 +570,7 @@ struct ResourceManager {
             if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
         }
         textures.clear();
+        textureReferences.clear();
         meshes.clear();
     }
 };
