@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -70,6 +72,7 @@ public:
     void shutdown() {
         glyphCache_.clear();
         atlasPages_.clear();
+        atlasCursors_.clear();
         fonts_.clear();
         if (library_) {
             FT_Done_FreeType(library_);
@@ -358,7 +361,7 @@ private:
     FT_Library library_ = nullptr;
     std::unordered_map<std::string, std::unique_ptr<Font>> fonts_;
     std::unordered_map<GlyphKey, UIFontGlyph, GlyphKeyHash> glyphCache_;
-    std::vector<UIFontAtlasPage> atlasPages_;
+    std::deque<UIFontAtlasPage> atlasPages_;
     std::vector<AtlasCursor> atlasCursors_;
     int atlasWidth_ = DefaultAtlasWidth;
     int atlasHeight_ = DefaultAtlasHeight;
