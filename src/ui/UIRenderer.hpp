@@ -252,7 +252,9 @@ void main() {
         auto addQuad = [&](const UIPaintCommand& command, GLuint texture,
                            int textureMode, float u0, float v0, float u1, float v1) {
             addQuadRegion(command, texture, textureMode, u0, v0, u1, v1,
-                          0.f, 0.f, command.rect.size.x, command.rect.size.y);
+                          0.f, 0.f,
+                          std::max(0.f, finite(command.rect.size.x, 0.f)),
+                          std::max(0.f, finite(command.rect.size.y, 0.f)));
         };
 
         // Capture state before resolving textures: ResourceManager may bind new textures.
