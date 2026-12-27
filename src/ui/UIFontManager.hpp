@@ -42,7 +42,14 @@ struct UIFontGlyph {
 struct UIFontAtlasPage {
     int width = 0;
     int height = 0;
+    std::uint64_t revision = 0;
     std::vector<unsigned char> pixels;
+};
+
+struct UIFontLineMetrics {
+    float ascender = 0.f;
+    float descender = 0.f;
+    float lineHeight = 0.f;
 };
 
 class UIFontManager {
@@ -218,6 +225,30 @@ public:
         return index < atlasPages_.size() ? &atlasPages_[index] : nullptr;
     }
 
+    bool lineMetrics(const std::string& fontPath, unsigned int pixelSize,
+                     UIFontLineMetrics& output) {
+        auto found = fonts_.find(fontPath);
+        if (found == fonts_.end() || !found->second->face || pixelSize == 0)
+            return false;
+        FT_Face face = found->second->face;
+        if (FT_Set_Pixel_Sizes(face, 0, pixelSize) != 0) return false;
+        const float scale = 1.f / 64.f;
+        output.ascender = static_cast<float>(face->size->metrics.ascender) * scale;
+        output.descender = static_cast<float>(face->size->metrics.descender) * scale;
+        output.lineHeight = static_cast<float>(face->size->metrics.height) * scale;
+        if (output.lineHeight <= 0.f)
+            output.lineHeight = output.ascender - output.descender;
+        return output.lineHeight > 0.f;
+    }
+
+    bool hasFont(const std::string& path) const {
+        return fonts_.find(path) != fonts_.end();
+    }
+
+    std::string firstFontPath() const {
+        return fonts_.empty() ? std::string{} : fonts_.begin()->first;
+    }
+
     std::size_t atlasPageCount() const { return atlasPages_.size(); }
     std::size_t cachedGlyphCount() const { return glyphCache_.size(); }
     std::size_t loadedFontCount() const { return fonts_.size(); }
@@ -348,6 +379,7 @@ private:
             std::copy(source, source + glyph.width, destination);
         }
 
+        ++target.revision;
         glyph.atlasPage = static_cast<int>(pageIndex);
         glyph.u0 = static_cast<float>(x) / static_cast<float>(target.width);
         glyph.v0 = static_cast<float>(y) / static_cast<float>(target.height);
