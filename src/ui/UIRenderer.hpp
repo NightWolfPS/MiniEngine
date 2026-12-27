@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <string>
@@ -90,8 +91,7 @@ void main() {
         if (linked != GL_TRUE) {
             char log[2048]{};
             glGetProgramInfoLog(program, (GLsizei)sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[ui] shader link failed: %s
-", log);
+            std::fprintf(stderr, "[ui] shader link failed: %s\\n", log);
             glDeleteProgram(program);
             return false;
         }
@@ -488,8 +488,7 @@ private:
         if (compiled != GL_TRUE) {
             char log[2048]{};
             glGetShaderInfoLog(shader, (GLsizei)sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[ui] shader compile failed: %s
-", log);
+            std::fprintf(stderr, "[ui] shader compile failed: %s\\n", log);
             glDeleteShader(shader);
             return 0;
         }
