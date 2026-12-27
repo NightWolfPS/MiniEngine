@@ -286,7 +286,7 @@ private:
         return true;
     }
 
-    bool tryPack(int width, int height, int& outX, int& outY) {
+    bool tryPack(int width, int height, int& outX, int& outY, std::size_t& outPage) {
         if (atlasPages_.empty()) createAtlasPage();
 
         for (std::size_t pageIndex = 0; pageIndex < atlasPages_.size(); ++pageIndex) {
@@ -304,6 +304,7 @@ private:
 
             outX = x;
             outY = y;
+            outPage = pageIndex;
             cursor.x = x + width + atlasPadding_;
             cursor.y = y;
             cursor.rowHeight = std::max(rowHeight, height);
@@ -315,6 +316,7 @@ private:
         if (width > atlasWidth_ || height > atlasHeight_) return false;
         outX = 0;
         outY = 0;
+        outPage = atlasPages_.size() - 1;
         cursor.x = width + atlasPadding_;
         cursor.y = 0;
         cursor.rowHeight = height;
@@ -330,24 +332,9 @@ private:
 
         int x = 0;
         int y = 0;
-        if (!tryPack(glyph.width, glyph.height, x, y)) return false;
+        std::size_t pageIndex = 0;
+        if (!tryPack(glyph.width, glyph.height, x, y, pageIndex)) return false;
 
-        UIFontAtlasPage& page = atlasPages_.back();
-        // tryPack may have placed the glyph on an earlier page.
-        std::size_t pageIndex = atlasPages_.size() - 1;
-        for (std::size_t i = 0; i < atlasCursors_.size(); ++i) {
-            const AtlasCursor& cursor = atlasCursors_[i];
-            if (y <= cursor.y && y + glyph.height <= atlasHeight_ &&
-                x + glyph.width <= atlasWidth_) {
-                // The most recently packed rectangle is on the page whose
-                // cursor was advanced to (x + width + padding, y).
-                if (cursor.x == x + glyph.width + atlasPadding_ &&
-                    cursor.y == y) {
-                    pageIndex = i;
-                    break;
-                }
-            }
-        }
         UIFontAtlasPage& target = atlasPages_[pageIndex];
         for (int row = 0; row < glyph.height; ++row) {
             const unsigned char* source = glyph.pixels.data() +
