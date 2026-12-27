@@ -1150,8 +1150,8 @@ int main(int argc, char** argv) {
     glewExperimental = GL_TRUE; glewInit();
     Renderer R; R.init();
 
-    // CPU-side font smoke test. Glyphs are rasterized now; atlas upload and
-    // actual text drawing are integrated in the following UI renderer stage.
+    // CPU-side font atlas smoke test. Text rendering and GPU atlas upload
+    // are integrated in the next UI renderer stage.
     ui::UIFontManager uiFonts;
     if (uiFonts.initialize()) {
         std::vector<std::string> fontFiles = vfs::list("fonts", ".ttf");
@@ -1164,12 +1164,13 @@ int main(int argc, char** argv) {
             };
             unsigned int rasterized = 0;
             for (unsigned int codepoint : testCodepoints) {
-                ui::UIFontGlyph glyph;
-                if (uiFonts.rasterizeGlyph(fontFiles.front(), 24, codepoint, glyph))
+                if (uiFonts.requestGlyph(fontFiles.front(), 24, codepoint))
                     ++rasterized;
             }
             std::fprintf(stdout, "[ui-font] rasterized %u/%zu test glyphs (including Cyrillic)\n",
                          rasterized, sizeof(testCodepoints) / sizeof(testCodepoints[0]));
+            std::fprintf(stdout, "[ui-font] atlas cached %zu glyphs in %zu page(s)\n",
+                         uiFonts.cachedGlyphCount(), uiFonts.atlasPageCount());
         } else {
             std::fprintf(stderr, "[ui-font] no loadable TTF/OTF font found in fonts/\n");
         }
