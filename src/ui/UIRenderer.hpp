@@ -424,8 +424,7 @@ private:
             }
             i += count;
             if (cp == '\r') continue;
-            if (cp == '
-') {
+            if (cp == '\n') {
                 lines.emplace_back();
                 lineWidths.push_back(0.f);
                 continue;
