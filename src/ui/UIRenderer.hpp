@@ -387,7 +387,9 @@ private:
     void drawText(const UIPaintCommand& command, UIFontManager& fonts, AddQuad& addQuad) {
         const std::string fontPath = command.resourceId.empty()
             ? fonts.firstFontPath() : command.resourceId;
-        if (fontPath.empty() || !fonts.hasFont(fontPath) || command.text.empty())
+        if (fontPath.empty() || command.text.empty())
+            return;
+        if (!fonts.hasFont(fontPath) && !fonts.loadFont(fontPath))
             return;
 
         const float requestedSize = std::isfinite(command.fontSize)
