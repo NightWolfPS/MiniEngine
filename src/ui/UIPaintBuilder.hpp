@@ -122,6 +122,7 @@ private:
             command.nineSliceEnabled = image->nineSliceEnabled();
             command.nineSliceBorders = image->nineSliceBorders();
             command.tileEnabled = image->tileEnabled();
+            command.imageFitMode = image->fitMode();
             applyClip(command, hasInheritedClip, inheritedClip);
             output.add(std::move(command));
         }
