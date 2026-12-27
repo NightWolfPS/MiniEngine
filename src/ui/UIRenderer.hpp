@@ -286,16 +286,27 @@ void main() {
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture0);
         const GLint previousUnpackAlignment = [&]() { GLint value = 4; glGetIntegerv(GL_UNPACK_ALIGNMENT, &value); return value; }();
-        // Populate all glyphs before uploading atlas pages so first-use text
-        // is visible immediately, including glyphs that allocate a new page.
-        auto discardQuad = [](const UIPaintCommand&, GLuint, int, float, float, float, float) {};
-        for (const UIPaintCommand& command : commands.commands()) {
-            if (command.type == UIPaintCommandType::Text)
-                drawText(command, fonts, discardQuad);
+        // Prepare each text command once. The resulting glyph quads are kept
+        // until atlas synchronization finishes, then emitted in paint order.
+        struct PendingTextQuad {
+            UIPaintCommand command;
+            std::size_t atlasPage = 0;
+            float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 0.f;
+        };
+        std::vector<std::vector<PendingTextQuad>> pendingText(commands.size());
+        for (std::size_t i = 0; i < commands.size(); ++i) {
+            const UIPaintCommand& command = commands.commands()[i];
+            if (command.type != UIPaintCommandType::Text) continue;
+            auto collectQuad = [&](const UIPaintCommand& quad, std::size_t page,
+                                   int, float u0, float v0, float u1, float v1) {
+                pendingText[i].push_back({quad, page, u0, v0, u1, v1});
+            };
+            drawText(command, fonts, collectQuad);
         }
         syncGlyphAtlas(fonts);
 
-        for (const UIPaintCommand& command : commands.commands()) {
+        for (std::size_t commandIndex = 0; commandIndex < commands.size(); ++commandIndex) {
+            const UIPaintCommand& command = commands.commands()[commandIndex];
             if (command.type == UIPaintCommandType::FillRect) {
                 addQuad(command, 0, 0, 0.f, 0.f, 1.f, 1.f);
             } else if (command.type == UIPaintCommandType::Image) {
@@ -522,7 +533,11 @@ void main() {
                     addQuad(command, texture, 1, u0, v0, u1, v1);
                 }
             } else if (command.type == UIPaintCommandType::Text) {
-                drawText(command, fonts, addQuad);
+                for (const PendingTextQuad& pending : pendingText[commandIndex]) {
+                    if (pending.atlasPage >= glyphTextures_.size()) continue;
+                    addQuad(pending.command, glyphTextures_[pending.atlasPage], 2,
+                            pending.u0, pending.v0, pending.u1, pending.v1);
+                }
             }
         }
 
@@ -779,8 +794,7 @@ private:
                 if (!glyph) continue;
                 if (glyph->width > 0 && glyph->height > 0 &&
                     glyph->atlasPage >= 0 &&
-                    static_cast<std::size_t>(glyph->atlasPage) < fonts.atlasPageCount() &&
-                    static_cast<std::size_t>(glyph->atlasPage) < glyphTextures_.size()) {
+                    static_cast<std::size_t>(glyph->atlasPage) < fonts.atlasPageCount()) {
                     UIPaintCommand quad = command;
                     const float glyphX = penX + static_cast<float>(glyph->bearingX);
                     const float glyphY = baseline - static_cast<float>(glyph->bearingY);
@@ -804,7 +818,7 @@ private:
                                       static_cast<float>(glyph->height)};
                     quad.pivot = {0.f, 0.f};
                     const std::size_t page = static_cast<std::size_t>(glyph->atlasPage);
-                    addQuad(quad, glyphTextures_[page], 2,
+                    addQuad(quad, page, 2,
                             glyph->u0, glyph->v0, glyph->u1, glyph->v1);
                 }
                 penX += glyph->advanceX;
