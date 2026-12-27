@@ -1191,12 +1191,12 @@ int main(int argc, char** argv) {
         auto testDocument = std::make_unique<ui::UIDocument>("renderer_smoke_test");
         auto card = std::make_unique<ui::UIPanel>(testDocument->createId(), "Test Card");
         card->transform().position = {24.f, 24.f};
-        card->transform().size = {260.f, 112.f};
+        card->transform().size = {300.f, 160.f};
         card->appearance().tint = {0.055f, 0.075f, 0.085f, 0.96f};
 
         auto accent = std::make_unique<ui::UIPanel>(testDocument->createId(), "Accent");
         accent->transform().position = {0.f, 0.f};
-        accent->transform().size = {260.f, 4.f};
+        accent->transform().size = {300.f, 4.f};
         accent->appearance().tint = {0.20f, 0.82f, 0.88f, 1.f};
         card->addChild(std::move(accent));
 
@@ -1211,6 +1211,16 @@ int main(int argc, char** argv) {
         sampleB->transform().size = {112.f, 64.f};
         sampleB->appearance().tint = {0.20f, 0.82f, 0.88f, 0.72f};
         card->addChild(std::move(sampleB));
+
+        auto sampleText = std::make_unique<ui::UIText>(testDocument->createId(), "Cyrillic Text Test");
+        sampleText->transform().position = {16.f, 104.f};
+        sampleText->transform().size = {268.f, 38.f};
+        sampleText->setText("Привет, MiniEngine!");
+        sampleText->setFontSize(22.f);
+        sampleText->setAlignment(ui::UITextAlignment::Left);
+        sampleText->setVerticalAlignment(ui::UITextVerticalAlignment::Center);
+        sampleText->appearance().tint = {0.94f, 0.96f, 0.98f, 1.f};
+        card->addChild(std::move(sampleText));
 
         if (testDocument->addChild(testDocument->root()->id(), std::move(card)))
             uiTestLayer->addDocument(std::move(testDocument));
@@ -1990,7 +2000,7 @@ int main(int argc, char** argv) {
                         if (!entry.document) continue;
                         ui::UILayoutEngine::calculate(*entry.document->root(), viewport);
                         ui::UIPaintBuilder::build(*entry.document, uiPaintCommands, layer->opacity());
-                        uiRenderer.draw(uiPaintCommands, framebufferWidth, framebufferHeight, R.resources);
+                        uiRenderer.draw(uiPaintCommands, framebufferWidth, framebufferHeight, R.resources, uiFonts);
                     }
                 }
             }
