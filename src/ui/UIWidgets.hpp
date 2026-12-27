@@ -78,12 +78,16 @@ public:
     UIMargins nineSliceBorders() const { return nineSliceBorders_; }
     void setNineSliceBorders(const UIMargins& borders) { nineSliceBorders_ = borders; }
 
+    bool tileEnabled() const { return tileEnabled_; }
+    void setTileEnabled(bool enabled) { tileEnabled_ = enabled; }
+
 private:
     std::string textureId_;
     UIRect sourceRect_{};
     bool hasSourceRect_ = false;
     bool nineSliceEnabled_ = false;
     UIMargins nineSliceBorders_{};
+    bool tileEnabled_ = false;
 };
 
 class UIButton : public UIContainer {
