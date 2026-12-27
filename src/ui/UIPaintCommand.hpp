@@ -36,6 +36,7 @@ struct UIPaintCommand {
     bool nineSliceEnabled = false;
     UIMargins nineSliceBorders{};
     bool tileEnabled = false;
+    UIImageFitMode imageFitMode = UIImageFitMode::Stretch;
 
     float fontSize = 16.f;
     UITextAlignment textAlignment = UITextAlignment::Left;
