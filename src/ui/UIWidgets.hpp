@@ -19,6 +19,12 @@ enum class UITextVerticalAlignment : std::uint8_t {
     Bottom
 };
 
+enum class UIImageFitMode : std::uint8_t {
+    Stretch,
+    Contain,
+    Cover
+};
+
 class UIPanel : public UIContainer {
 public:
     explicit UIPanel(UIID id, std::string name = {})
@@ -81,6 +87,9 @@ public:
     bool tileEnabled() const { return tileEnabled_; }
     void setTileEnabled(bool enabled) { tileEnabled_ = enabled; }
 
+    UIImageFitMode fitMode() const { return fitMode_; }
+    void setFitMode(UIImageFitMode mode) { fitMode_ = mode; }
+
 private:
     std::string textureId_;
     UIRect sourceRect_{};
@@ -88,6 +97,7 @@ private:
     bool nineSliceEnabled_ = false;
     UIMargins nineSliceBorders_{};
     bool tileEnabled_ = false;
+    UIImageFitMode fitMode_ = UIImageFitMode::Stretch;
 };
 
 class UIButton : public UIContainer {
