@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -80,6 +81,7 @@ public:
         glyphCache_.clear();
         atlasPages_.clear();
         atlasCursors_.clear();
+        fontReferences_.clear();
         fonts_.clear();
         if (library_) {
             FT_Done_FreeType(library_);
@@ -92,12 +94,14 @@ public:
     bool loadFont(const std::string& path) {
         if (!library_ && !initialize()) return false;
         if (path.empty()) return false;
-        if (fonts_.find(path) != fonts_.end()) return true;
+        const std::string key = vfs::norm(path);
+        if (key.empty()) return false;
+        if (fonts_.find(key) != fonts_.end()) return true;
 
         auto font = std::make_unique<Font>();
-        if (!vfs::read(path, font->data) || font->data.empty() ||
+        if (!vfs::read(key, font->data) || font->data.empty() ||
             font->data.size() > static_cast<std::size_t>(0x7fffffff)) {
-            std::fprintf(stderr, "[ui-font] cannot read font: %s\n", path.c_str());
+            std::fprintf(stderr, "[ui-font] cannot read font: %s\n", key.c_str());
             return false;
         }
 
@@ -108,13 +112,13 @@ public:
             0,
             &font->face);
         if (error) {
-            std::fprintf(stderr, "[ui-font] cannot open font %s (%d)\n", path.c_str(), error);
+            std::fprintf(stderr, "[ui-font] cannot open font %s (%d)\n", key.c_str(), error);
             return false;
         }
 
-        font->path = path;
-        fonts_.emplace(path, std::move(font));
-        std::fprintf(stdout, "[ui-font] loaded: %s\n", path.c_str());
+        font->path = key;
+        fonts_.emplace(key, std::move(font));
+        std::fprintf(stdout, "[ui-font] loaded: %s\n", key.c_str());
         return true;
     }
 
@@ -122,7 +126,8 @@ public:
                         unsigned int pixelSize,
                         unsigned int codepoint,
                         UIFontGlyph& output) {
-        auto found = fonts_.find(fontPath);
+        const std::string key = vfs::norm(fontPath);
+        auto found = fonts_.find(key);
         if (found == fonts_.end() || !found->second->face || pixelSize == 0)
             return false;
 
@@ -190,12 +195,13 @@ public:
                                    unsigned int pixelSize,
                                    unsigned int codepoint) {
         if (pixelSize == 0) return nullptr;
-        const GlyphKey key{fontPath, pixelSize, codepoint};
+        const std::string normalizedPath = vfs::norm(fontPath);
+        const GlyphKey key{normalizedPath, pixelSize, codepoint};
         const auto cached = glyphCache_.find(key);
         if (cached != glyphCache_.end()) return &cached->second;
 
         UIFontGlyph glyph;
-        if (!rasterizeGlyph(fontPath, pixelSize, codepoint, glyph))
+        if (!rasterizeGlyph(normalizedPath, pixelSize, codepoint, glyph))
             return nullptr;
 
         // Whitespace and other zero-area glyphs still need metrics, but do not
@@ -216,7 +222,7 @@ public:
     const UIFontGlyph* findGlyph(const std::string& fontPath,
                                  unsigned int pixelSize,
                                  unsigned int codepoint) const {
-        const GlyphKey key{fontPath, pixelSize, codepoint};
+        const GlyphKey key{vfs::norm(fontPath), pixelSize, codepoint};
         const auto found = glyphCache_.find(key);
         return found == glyphCache_.end() ? nullptr : &found->second;
     }
@@ -227,7 +233,7 @@ public:
 
     bool lineMetrics(const std::string& fontPath, unsigned int pixelSize,
                      UIFontLineMetrics& output) {
-        auto found = fonts_.find(fontPath);
+        auto found = fonts_.find(vfs::norm(fontPath));
         if (found == fonts_.end() || !found->second->face || pixelSize == 0)
             return false;
         FT_Face face = found->second->face;
@@ -245,7 +251,7 @@ public:
     // A zero adjustment is returned for fonts without pair kerning support.
     float kerningAdvance(const std::string& fontPath, unsigned int pixelSize,
                          unsigned int leftCodepoint, unsigned int rightCodepoint) {
-        auto found = fonts_.find(fontPath);
+        auto found = fonts_.find(vfs::norm(fontPath));
         if (found == fonts_.end() || !found->second->face || pixelSize == 0)
             return 0.f;
 
@@ -264,7 +270,40 @@ public:
     }
 
     bool hasFont(const std::string& path) const {
-        return fonts_.find(path) != fonts_.end();
+        return fonts_.find(vfs::norm(path)) != fonts_.end();
+    }
+
+    // A retained font keeps its FreeType face alive while UI documents use it.
+    // CPU glyph atlas entries are shared and intentionally survive face release.
+    bool retainFont(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        if (key.empty() || !loadFont(key)) return false;
+
+        std::size_t& references = fontReferences_[key];
+        if (references == std::numeric_limits<std::size_t>::max()) {
+            if (references == 0) fontReferences_.erase(key);
+            return false;
+        }
+        ++references;
+        return true;
+    }
+
+    bool releaseFont(const std::string& path) {
+        const std::string key = vfs::norm(path);
+        auto found = fontReferences_.find(key);
+        if (found == fontReferences_.end() || found->second == 0) return false;
+
+        --found->second;
+        if (found->second == 0) {
+            fontReferences_.erase(found);
+            fonts_.erase(key);
+        }
+        return true;
+    }
+
+    std::size_t fontReferenceCount(const std::string& path) const {
+        const auto found = fontReferences_.find(vfs::norm(path));
+        return found == fontReferences_.end() ? 0 : found->second;
     }
 
     std::string firstFontPath() const {
@@ -414,6 +453,7 @@ private:
 
     FT_Library library_ = nullptr;
     std::unordered_map<std::string, std::unique_ptr<Font>> fonts_;
+    std::unordered_map<std::string, std::size_t> fontReferences_;
     std::unordered_map<GlyphKey, UIFontGlyph, GlyphKeyHash> glyphCache_;
     std::deque<UIFontAtlasPage> atlasPages_;
     std::vector<AtlasCursor> atlasCursors_;
