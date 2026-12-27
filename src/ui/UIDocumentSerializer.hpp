@@ -39,7 +39,7 @@ public:
         std::uint32_t version = 0;
         if (!std::getline(stream, line) || !parseHeader(line, version))
             return fail(error, "Invalid UI document header.");
-        if (version != UIDocument::CurrentFormatVersion)
+        if (version != 1 && version != UIDocument::CurrentFormatVersion)
             return fail(error, "Unsupported UI document version.");
 
         if (!std::getline(stream, line)) return fail(error, "Missing document metadata.");
@@ -48,7 +48,7 @@ public:
             return fail(error, "Invalid document metadata.");
 
         UIDocument parsed(name);
-        parsed.setFormatVersion(version);
+        parsed.setFormatVersion(UIDocument::CurrentFormatVersion);
 
         if (!std::getline(stream, line) || !readLayout(line, *parsed.root()))
             return fail(error, "Invalid root layout.");
