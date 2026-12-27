@@ -19,7 +19,7 @@ public:
         if (!document.root()) return;
 
         const float opacity = sanitizeOpacity(layerOpacity);
-        buildNode(*document.root(), opacity, output);
+        buildNode(*document.root(), opacity, false, {}, output);
     }
 
 private:
@@ -33,6 +33,28 @@ private:
         color.b = std::isfinite(color.b) ? color.b : 1.f;
         color.a = sanitizeOpacity(color.a) * inheritedOpacity;
         return color;
+    }
+
+    static UIRect intersectRects(const UIRect& a, const UIRect& b) {
+        const float left = std::max(a.position.x, b.position.x);
+        const float top = std::max(a.position.y, b.position.y);
+        const float right = std::min(a.position.x + std::max(0.f, a.size.x),
+                                     b.position.x + std::max(0.f, b.size.x));
+        const float bottom = std::min(a.position.y + std::max(0.f, a.size.y),
+                                      b.position.y + std::max(0.f, b.size.y));
+        return {{left, top}, {std::max(0.f, right - left),
+                              std::max(0.f, bottom - top)}};
+    }
+
+    static void applyClip(UIPaintCommand& command, bool hasClip,
+                          const UIRect& clipRect) {
+        if (!hasClip) return;
+        if (command.hasClipRect)
+            command.clipRect = intersectRects(command.clipRect, clipRect);
+        else {
+            command.hasClipRect = true;
+            command.clipRect = clipRect;
+        }
     }
 
     static UIPaintCommand baseCommand(const UINode& node,
@@ -55,6 +77,8 @@ private:
 
     static void buildNode(const UINode& node,
                           float inheritedOpacity,
+                          bool hasInheritedClip,
+                          const UIRect& inheritedClip,
                           UIPaintCommandList& output) {
         if (!node.appearance().visible) return;
 
@@ -63,6 +87,7 @@ private:
 
         if (const auto* button = dynamic_cast<const UIButton*>(&node)) {
             UIPaintCommand background = baseCommand(node, UIPaintCommandType::FillRect, opacity);
+            applyClip(background, hasInheritedClip, inheritedClip);
             output.add(std::move(background));
 
             if (!button->label().empty()) {
@@ -70,10 +95,13 @@ private:
                 label.text = button->label();
                 label.hasClipRect = true;
                 label.clipRect = node.computedRect();
+                applyClip(label, hasInheritedClip, inheritedClip);
                 output.add(std::move(label));
             }
         } else if (const auto* panel = dynamic_cast<const UIPanel*>(&node)) {
-            output.add(baseCommand(*panel, UIPaintCommandType::FillRect, opacity));
+            UIPaintCommand command = baseCommand(*panel, UIPaintCommandType::FillRect, opacity);
+            applyClip(command, hasInheritedClip, inheritedClip);
+            output.add(std::move(command));
         } else if (const auto* text = dynamic_cast<const UIText*>(&node)) {
             UIPaintCommand command = baseCommand(node, UIPaintCommandType::Text, opacity);
             command.text = text->text();
@@ -84,6 +112,7 @@ private:
             command.wordWrap = text->wordWrap();
             command.hasClipRect = true;
             command.clipRect = node.computedRect();
+            applyClip(command, hasInheritedClip, inheritedClip);
             output.add(std::move(command));
         } else if (const auto* image = dynamic_cast<const UIImage*>(&node)) {
             UIPaintCommand command = baseCommand(node, UIPaintCommandType::Image, opacity);
@@ -92,12 +121,25 @@ private:
             command.hasSourceRect = image->hasSourceRect();
             command.nineSliceEnabled = image->nineSliceEnabled();
             command.nineSliceBorders = image->nineSliceBorders();
+            applyClip(command, hasInheritedClip, inheritedClip);
             output.add(std::move(command));
+        }
+
+        // A container clips descendants, not its own background/visual.
+        bool childHasClip = hasInheritedClip;
+        UIRect childClip = inheritedClip;
+        if (const auto* container = dynamic_cast<const UIContainer*>(&node)) {
+            if (container->clipChildren()) {
+                childClip = hasInheritedClip
+                    ? intersectRects(inheritedClip, node.computedRect())
+                    : node.computedRect();
+                childHasClip = true;
+            }
         }
 
         // Parent paint is emitted before descendants, preserving tree paint order.
         for (const auto& child : node.children())
-            buildNode(*child, opacity, output);
+            buildNode(*child, opacity, childHasClip, childClip, output);
     }
 };
 
