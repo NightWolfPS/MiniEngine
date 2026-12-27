@@ -335,12 +335,14 @@ void main() {
                     const float top = finite(batch.clipRect.position.y, 0.f);
                     const float width = std::max(0.f, finite(batch.clipRect.size.x, 0.f));
                     const float height = std::max(0.f, finite(batch.clipRect.size.y, 0.f));
-                    const int x0 = std::max(0, static_cast<int>(std::floor(left)));
-                    const int y0 = std::max(0, static_cast<int>(std::floor(top)));
-                    const int x1 = std::min(viewportWidth,
-                        static_cast<int>(std::ceil(left + width)));
-                    const int y1 = std::min(viewportHeight,
-                        static_cast<int>(std::ceil(top + height)));
+                    const float clippedLeft = std::clamp(left, 0.f, (float)viewportWidth);
+                    const float clippedTop = std::clamp(top, 0.f, (float)viewportHeight);
+                    const float clippedRight = std::clamp(left + width, 0.f, (float)viewportWidth);
+                    const float clippedBottom = std::clamp(top + height, 0.f, (float)viewportHeight);
+                    const int x0 = static_cast<int>(std::floor(clippedLeft));
+                    const int y0 = static_cast<int>(std::floor(clippedTop));
+                    const int x1 = static_cast<int>(std::ceil(clippedRight));
+                    const int y1 = static_cast<int>(std::ceil(clippedBottom));
                     int scissorX = x0;
                     int scissorY = viewportHeight - y1;
                     int scissorW = std::max(0, x1 - x0);
