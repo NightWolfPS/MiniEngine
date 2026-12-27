@@ -21,6 +21,8 @@ struct UIPaintCommand {
     UIPaintCommandType type = UIPaintCommandType::FillRect;
     UIID sourceNode = InvalidUIID;
     UIRect rect{};
+    bool hasClipRect = false;
+    UIRect clipRect{};
     UIColor color{};
     float rotation = 0.f;
     UIVec2 scale{1.f, 1.f};
