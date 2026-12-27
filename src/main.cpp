@@ -1154,7 +1154,7 @@ int main(int argc, char** argv) {
     ui::UIRenderer uiRenderer;
     ui::UIPaintCommandList uiPaintCommands;
     if (!uiRenderer.initialize())
-        std::fprintf(stderr, "[ui] renderer initialization failed; UI test overlay disabled\\n");
+        std::fprintf(stderr, "[ui] renderer initialization failed; UI test overlay disabled\n");
 
     ui::UILayer* uiTestLayer = uiRuntime.createLayer("UI Renderer Test", 1000);
     if (uiTestLayer) {
