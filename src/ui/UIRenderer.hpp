@@ -304,7 +304,8 @@ void main() {
                 if (!texture) continue;
 
                 GLint textureWidth = 0, textureHeight = 0;
-                if (command.hasSourceRect || command.nineSliceEnabled || command.tileEnabled) {
+                if (command.hasSourceRect || command.nineSliceEnabled || command.tileEnabled ||
+                    command.imageFitMode != UIImageFitMode::Stretch) {
                     glBindTexture(GL_TEXTURE_2D, texture);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &textureWidth);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &textureHeight);
@@ -452,6 +453,59 @@ void main() {
                             }
                         }
                     }
+                    }
+                } else if (command.imageFitMode != UIImageFitMode::Stretch &&
+                           textureWidth > 0 && textureHeight > 0) {
+                    const float sourceX = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.x, 0.f) : 0.f,
+                        0.f, (float)textureWidth);
+                    const float sourceY = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.y, 0.f) : 0.f,
+                        0.f, (float)textureHeight);
+                    const float sourceWidth = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.x, 0.f) : (float)textureWidth,
+                        0.f, (float)textureWidth - sourceX);
+                    const float sourceHeight = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.y, 0.f) : (float)textureHeight,
+                        0.f, (float)textureHeight - sourceY);
+                    const float destWidth = std::max(0.f, finite(command.rect.size.x, 0.f));
+                    const float destHeight = std::max(0.f, finite(command.rect.size.y, 0.f));
+
+                    if (sourceWidth > 0.f && sourceHeight > 0.f &&
+                        destWidth > 0.f && destHeight > 0.f) {
+                        float u0 = sourceX / textureWidth;
+                        float u1 = (sourceX + sourceWidth) / textureWidth;
+                        float v0 = 1.f - sourceY / textureHeight;
+                        float v1 = 1.f - (sourceY + sourceHeight) / textureHeight;
+                        float regionX = 0.f, regionY = 0.f;
+                        float regionWidth = destWidth, regionHeight = destHeight;
+                        const float sourceAspect = sourceWidth / sourceHeight;
+                        const float destAspect = destWidth / destHeight;
+
+                        if (command.imageFitMode == UIImageFitMode::Contain) {
+                            if (sourceAspect > destAspect) {
+                                regionHeight = destWidth / sourceAspect;
+                                regionY = (destHeight - regionHeight) * 0.5f;
+                            } else {
+                                regionWidth = destHeight * sourceAspect;
+                                regionX = (destWidth - regionWidth) * 0.5f;
+                            }
+                        } else if (command.imageFitMode == UIImageFitMode::Cover) {
+                            if (sourceAspect > destAspect) {
+                                const float visibleWidth = sourceHeight * destAspect;
+                                const float crop = (sourceWidth - visibleWidth) * 0.5f;
+                                u0 = (sourceX + crop) / textureWidth;
+                                u1 = (sourceX + sourceWidth - crop) / textureWidth;
+                            } else {
+                                const float visibleHeight = sourceWidth / destAspect;
+                                const float crop = (sourceHeight - visibleHeight) * 0.5f;
+                                v0 = 1.f - (sourceY + crop) / textureHeight;
+                                v1 = 1.f - (sourceY + sourceHeight - crop) / textureHeight;
+                            }
+                        }
+
+                        addQuadRegion(command, texture, 1, u0, v0, u1, v1,
+                                      regionX, regionY, regionWidth, regionHeight);
                     }
                 } else {
                     float u0 = 0.f, v0 = 1.f, u1 = 1.f, v1 = 0.f;
