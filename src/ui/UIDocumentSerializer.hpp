@@ -39,7 +39,7 @@ public:
         std::uint32_t version = 0;
         if (!std::getline(stream, line) || !parseHeader(line, version))
             return fail(error, "Invalid UI document header.");
-        if (version != 1 && version != UIDocument::CurrentFormatVersion)
+        if (version < 1 || version > UIDocument::CurrentFormatVersion)
             return fail(error, "Unsupported UI document version.");
 
         if (!std::getline(stream, line)) return fail(error, "Missing document metadata.");
@@ -224,7 +224,8 @@ private:
                    << rect.size.x << ' ' << rect.size.y << ' '
                    << (image->nineSliceEnabled() ? 1 : 0) << ' '
                    << borders.left << ' ' << borders.top << ' '
-                   << borders.right << ' ' << borders.bottom << '\n';
+                   << borders.right << ' ' << borders.bottom << ' '
+                   << (image->tileEnabled() ? 1 : 0) << '\n';
         } else if (const auto* button = dynamic_cast<const UIButton*>(&node)) {
             stream << "BUTTON " << quote(button->label()) << ' '
                    << (button->interactable() ? 1 : 0) << '\n';
@@ -380,7 +381,7 @@ private:
     static bool readImage(const std::string& line, UIImage& image) {
         std::istringstream stream(line);
         std::string token, texture, extra;
-        int hasRect = 0, nineSlice = 0;
+        int hasRect = 0, nineSlice = 0, tileEnabled = 0;
         UIRect rect;
         UIMargins borders;
         if (!(stream >> token) || token != "IMAGE" ||
@@ -388,8 +389,16 @@ private:
             !(stream >> hasRect >> rect.position.x >> rect.position.y
               >> rect.size.x >> rect.size.y >> nineSlice
               >> borders.left >> borders.top >> borders.right >> borders.bottom) ||
-            (stream >> extra) || (hasRect != 0 && hasRect != 1) ||
+            (hasRect != 0 && hasRect != 1) ||
             (nineSlice != 0 && nineSlice != 1))
+            return false;
+
+        const bool hasTileField = static_cast<bool>(stream >> tileEnabled);
+        if (hasTileField && (tileEnabled != 0 && tileEnabled != 1))
+            return false;
+        if (!hasTileField && !stream.eof())
+            return false;
+        if (stream >> extra)
             return false;
         const float values[] = {rect.position.x, rect.position.y, rect.size.x,
             rect.size.y, borders.left, borders.top, borders.right, borders.bottom};
@@ -399,6 +408,7 @@ private:
         image.setSourceRectEnabled(hasRect != 0);
         image.setNineSliceEnabled(nineSlice != 0);
         image.setNineSliceBorders(borders);
+        image.setTileEnabled(hasTileField && tileEnabled != 0);
         return true;
     }
 
