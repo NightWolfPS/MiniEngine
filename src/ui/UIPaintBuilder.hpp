@@ -68,6 +68,8 @@ private:
             if (!button->label().empty()) {
                 UIPaintCommand label = baseCommand(node, UIPaintCommandType::Text, opacity);
                 label.text = button->label();
+                label.hasClipRect = true;
+                label.clipRect = node.computedRect();
                 output.add(std::move(label));
             }
         } else if (const auto* panel = dynamic_cast<const UIPanel*>(&node)) {
@@ -80,6 +82,8 @@ private:
             command.textAlignment = text->alignment();
             command.textVerticalAlignment = text->verticalAlignment();
             command.wordWrap = text->wordWrap();
+            command.hasClipRect = true;
+            command.clipRect = node.computedRect();
             output.add(std::move(command));
         } else if (const auto* image = dynamic_cast<const UIImage*>(&node)) {
             UIPaintCommand command = baseCommand(node, UIPaintCommandType::Image, opacity);
