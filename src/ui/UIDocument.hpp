@@ -14,7 +14,7 @@ namespace ui {
 // Owns one UI tree. A document is independent from scenes and rendering backends.
 class UIDocument {
 public:
-    static constexpr std::uint32_t CurrentFormatVersion = 1;
+    static constexpr std::uint32_t CurrentFormatVersion = 2;
 
     explicit UIDocument(std::string name = {})
         : name_(std::move(name)),
