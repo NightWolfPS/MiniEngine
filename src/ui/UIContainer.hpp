@@ -20,6 +20,12 @@ public:
     bool insertWidget(std::size_t index, std::unique_ptr<UIWidget> widget) {
         return insertChild(index, std::move(widget));
     }
+
+    bool clipChildren() const { return clipChildren_; }
+    void setClipChildren(bool value) { clipChildren_ = value; }
+
+private:
+    bool clipChildren_ = false;
 };
 
 } // namespace ui
