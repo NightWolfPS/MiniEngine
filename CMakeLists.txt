@@ -22,6 +22,14 @@ set(glew-cmake_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(glew-cmake_BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(ONLY_LIBS ON CACHE BOOL "" FORCE)
 
+# FreeType: static, self-contained TTF/OTF rasterization for the UI Runtime.
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HVF ON CACHE BOOL "" FORCE)
+
 # Jolt is built as a static C++17 library. Keep its compiler options isolated from MiniEngine.
 set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
 set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
@@ -44,6 +52,7 @@ FetchContent_Declare(enet  GIT_REPOSITORY https://github.com/lsalzman/enet.git  
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git        GIT_TAG v1.91.5)
 FetchContent_Declare(lua   GIT_REPOSITORY https://github.com/lua/lua.git              GIT_TAG v5.4.6)
 FetchContent_Declare(stb   GIT_REPOSITORY https://github.com/nothings/stb.git        GIT_TAG master GIT_SHALLOW TRUE)
+FetchContent_Declare(freetype GIT_REPOSITORY https://github.com/freetype/freetype.git GIT_TAG VER-2-13-3 GIT_SHALLOW TRUE)
 FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaudio.git GIT_TAG 0.11.26 GIT_SHALLOW TRUE)
 FetchContent_Declare(JoltPhysics
   GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
@@ -51,7 +60,7 @@ FetchContent_Declare(JoltPhysics
   GIT_SHALLOW TRUE
   SOURCE_SUBDIR Build
 )
-FetchContent_MakeAvailable(glfw glm glew enet imgui lua stb JoltPhysics)
+FetchContent_MakeAvailable(glfw glm glew enet imgui lua stb freetype JoltPhysics)
 FetchContent_MakeAvailable(miniaudio)
 
 # Lua (в репозитории нет CMake — собираем исходники сами)
@@ -72,7 +81,7 @@ target_link_libraries(imgui_lib PUBLIC glfw)
 add_executable(engine src/main.cpp src/Audio.cpp)
 target_compile_definitions(engine PRIVATE GLEW_STATIC NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(engine PRIVATE ${enet_SOURCE_DIR}/include ${glew_SOURCE_DIR}/include ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR})
-target_link_libraries(engine PRIVATE glfw glm::glm libglew_static enet lua_lib imgui_lib Jolt)
+target_link_libraries(engine PRIVATE glfw glm::glm libglew_static enet lua_lib imgui_lib freetype Jolt)
 if(WIN32)
   target_link_libraries(engine PRIVATE ws2_32 winmm)
 endif()
