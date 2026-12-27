@@ -1168,10 +1168,10 @@ int main(int argc, char** argv) {
                 if (uiFonts.rasterizeGlyph(fontFiles.front(), 24, codepoint, glyph))
                     ++rasterized;
             }
-            std::fprintf(stdout, "[ui-font] rasterized %u/%zu test glyphs (including Cyrillic)\\n",
+            std::fprintf(stdout, "[ui-font] rasterized %u/%zu test glyphs (including Cyrillic)\n",
                          rasterized, sizeof(testCodepoints) / sizeof(testCodepoints[0]));
         } else {
-            std::fprintf(stderr, "[ui-font] no loadable TTF/OTF font found in fonts/\\n");
+            std::fprintf(stderr, "[ui-font] no loadable TTF/OTF font found in fonts/\n");
         }
     }
 
