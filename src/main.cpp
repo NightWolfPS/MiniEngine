@@ -1215,7 +1215,7 @@ int main(int argc, char** argv) {
         auto sampleText = std::make_unique<ui::UIText>(testDocument->createId(), "Cyrillic Text Test");
         sampleText->transform().position = {16.f, 104.f};
         sampleText->transform().size = {268.f, 38.f};
-        sampleText->setText("Привет, MiniEngine!");
+        sampleText->setText("AV To WA | Привет!");
         sampleText->setFontSize(22.f);
         sampleText->setAlignment(ui::UITextAlignment::Left);
         sampleText->setVerticalAlignment(ui::UITextVerticalAlignment::Center);
