@@ -432,8 +432,10 @@ private:
             const UIFontGlyph* glyph = fonts.requestGlyph(fontPath, pixelSize, cp);
             if (!glyph) glyph = fonts.requestGlyph(fontPath, pixelSize, 0xfffd);
             if (!glyph) continue;
+            const float pairKerning = lines.back().empty() ? 0.f :
+                fonts.kerningAdvance(fontPath, pixelSize, lines.back().back(), cp);
             if (command.wordWrap && maxWidth > 0.f && !lines.back().empty() &&
-                lineWidths.back() + glyph->advanceX > maxWidth) {
+                lineWidths.back() + pairKerning + glyph->advanceX > maxWidth) {
                 // Prefer breaking at the last whitespace so ordinary words stay
                 // together. Fall back to character wrapping for an oversized word.
                 auto& currentLine = lines.back();
@@ -445,14 +447,22 @@ private:
                     std::vector<unsigned int> tail(currentLine.begin() + split + 1, currentLine.end());
                     currentLine.erase(currentLine.begin() + split, currentLine.end());
                     float currentWidth = 0.f;
+                    unsigned int previous = 0;
                     for (unsigned int value : currentLine) {
+                        if (previous != 0)
+                            currentWidth += fonts.kerningAdvance(fontPath, pixelSize, previous, value);
                         const UIFontGlyph* item = fonts.requestGlyph(fontPath, pixelSize, value);
                         if (item) currentWidth += item->advanceX;
+                        previous = value;
                     }
                     float tailWidth = 0.f;
+                    previous = 0;
                     for (unsigned int value : tail) {
+                        if (previous != 0)
+                            tailWidth += fonts.kerningAdvance(fontPath, pixelSize, previous, value);
                         const UIFontGlyph* item = fonts.requestGlyph(fontPath, pixelSize, value);
                         if (item) tailWidth += item->advanceX;
+                        previous = value;
                     }
                     lineWidths.back() = currentWidth;
                     lines.push_back(std::move(tail));
@@ -461,13 +471,18 @@ private:
                     lines.emplace_back();
                     lineWidths.push_back(0.f);
                 }
-                if (!lines.back().empty() && lineWidths.back() + glyph->advanceX > maxWidth) {
+                const float tailKerning = lines.back().empty() ? 0.f :
+                    fonts.kerningAdvance(fontPath, pixelSize, lines.back().back(), cp);
+                if (!lines.back().empty() &&
+                    lineWidths.back() + tailKerning + glyph->advanceX > maxWidth) {
                     lines.emplace_back();
                     lineWidths.push_back(0.f);
                 }
             }
+            const float finalKerning = lines.back().empty() ? 0.f :
+                fonts.kerningAdvance(fontPath, pixelSize, lines.back().back(), cp);
             lines.back().push_back(cp);
-            lineWidths.back() += glyph->advanceX;
+            lineWidths.back() += finalKerning + glyph->advanceX;
         }
 
         const float lineHeight = std::max(1.f, metrics.lineHeight);
@@ -486,7 +501,10 @@ private:
                 penX += std::max(0.f, command.rect.size.x - lineWidths[lineIndex]);
             const float baseline = firstLineTop + static_cast<float>(lineIndex) * lineHeight + metrics.ascender;
 
+            unsigned int previousCodepoint = 0;
             for (unsigned int cp : lines[lineIndex]) {
+                if (previousCodepoint != 0)
+                    penX += fonts.kerningAdvance(fontPath, pixelSize, previousCodepoint, cp);
                 const UIFontGlyph* glyph = fonts.requestGlyph(fontPath, pixelSize, cp);
                 if (!glyph) glyph = fonts.requestGlyph(fontPath, pixelSize, 0xfffd);
                 if (!glyph) continue;
@@ -521,6 +539,7 @@ private:
                             glyph->u0, glyph->v0, glyph->u1, glyph->v1);
                 }
                 penX += glyph->advanceX;
+                previousCodepoint = cp;
             }
         }
     }
