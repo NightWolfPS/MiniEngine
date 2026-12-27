@@ -464,8 +464,24 @@ private:
                     static_cast<std::size_t>(glyph->atlasPage) < fonts.atlasPageCount() &&
                     static_cast<std::size_t>(glyph->atlasPage) < glyphTextures_.size()) {
                     UIPaintCommand quad = command;
-                    quad.rect.position = {penX + static_cast<float>(glyph->bearingX),
-                                          baseline - static_cast<float>(glyph->bearingY)};
+                    const float glyphX = penX + static_cast<float>(glyph->bearingX);
+                    const float glyphY = baseline - static_cast<float>(glyph->bearingY);
+                    const float pivotX = command.rect.position.x +
+                        command.rect.size.x * std::clamp(command.pivot.x, 0.f, 1.f);
+                    const float pivotY = command.rect.position.y +
+                        command.rect.size.y * std::clamp(command.pivot.y, 0.f, 1.f);
+                    const float scaleX = std::isfinite(command.scale.x) ? command.scale.x : 1.f;
+                    const float scaleY = std::isfinite(command.scale.y) ? command.scale.y : 1.f;
+                    const float angle = (std::isfinite(command.rotation) ? command.rotation : 0.f) *
+                        0.01745329251994329577f;
+                    const float cosine = std::cos(angle);
+                    const float sine = std::sin(angle);
+                    const float localX = (glyphX - pivotX) * scaleX;
+                    const float localY = (glyphY - pivotY) * scaleY;
+                    quad.rect.position = {
+                        pivotX + localX * cosine - localY * sine,
+                        pivotY + localX * sine + localY * cosine
+                    };
                     quad.rect.size = {static_cast<float>(glyph->width),
                                       static_cast<float>(glyph->height)};
                     quad.pivot = {0.f, 0.f};
