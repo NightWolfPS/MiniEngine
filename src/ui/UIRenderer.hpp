@@ -12,13 +12,14 @@
 #include <cstdio>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ui {
 
 // OpenGL 3.3 renderer for Screen Space Overlay paint commands.
 // Coordinates are canvas pixels with a top-left origin.
-// Rotation is expressed in degrees. Text and Nine-Slice are handled by later stages.
+// Rotation is expressed in degrees. Nine-Slice is handled by a later stage.
 class UIRenderer {
 public:
     UIRenderer() = default;
