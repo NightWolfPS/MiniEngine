@@ -261,6 +261,13 @@ void main() {
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture0);
         const GLint previousUnpackAlignment = [&]() { GLint value = 4; glGetIntegerv(GL_UNPACK_ALIGNMENT, &value); return value; }();
+        // Populate all glyphs before uploading atlas pages so first-use text
+        // is visible immediately, including glyphs that allocate a new page.
+        auto discardQuad = [](const UIPaintCommand&, GLuint, int, float, float, float, float) {};
+        for (const UIPaintCommand& command : commands.commands()) {
+            if (command.type == UIPaintCommandType::Text)
+                drawText(command, fonts, discardQuad);
+        }
         syncGlyphAtlas(fonts);
 
         for (const UIPaintCommand& command : commands.commands()) {
