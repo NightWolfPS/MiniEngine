@@ -432,8 +432,37 @@ private:
             if (!glyph) continue;
             if (command.wordWrap && maxWidth > 0.f && !lines.back().empty() &&
                 lineWidths.back() + glyph->advanceX > maxWidth) {
-                lines.emplace_back();
-                lineWidths.push_back(0.f);
+                // Prefer breaking at the last whitespace so ordinary words stay
+                // together. Fall back to character wrapping for an oversized word.
+                auto& currentLine = lines.back();
+                auto reverseSpace = std::find_if(currentLine.rbegin(), currentLine.rend(),
+                    [](unsigned int value) { return value == 0x20 || value == 0x09; });
+                if (reverseSpace != currentLine.rend()) {
+                    const std::size_t split = static_cast<std::size_t>(
+                        std::distance(currentLine.begin(), reverseSpace.base()) - 1);
+                    std::vector<unsigned int> tail(currentLine.begin() + split + 1, currentLine.end());
+                    currentLine.erase(currentLine.begin() + split, currentLine.end());
+                    float currentWidth = 0.f;
+                    for (unsigned int value : currentLine) {
+                        const UIFontGlyph* item = fonts.requestGlyph(fontPath, pixelSize, value);
+                        if (item) currentWidth += item->advanceX;
+                    }
+                    float tailWidth = 0.f;
+                    for (unsigned int value : tail) {
+                        const UIFontGlyph* item = fonts.requestGlyph(fontPath, pixelSize, value);
+                        if (item) tailWidth += item->advanceX;
+                    }
+                    lineWidths.back() = currentWidth;
+                    lines.push_back(std::move(tail));
+                    lineWidths.push_back(tailWidth);
+                } else {
+                    lines.emplace_back();
+                    lineWidths.push_back(0.f);
+                }
+                if (!lines.back().empty() && lineWidths.back() + glyph->advanceX > maxWidth) {
+                    lines.emplace_back();
+                    lineWidths.push_back(0.f);
+                }
             }
             lines.back().push_back(cp);
             lineWidths.back() += glyph->advanceX;
