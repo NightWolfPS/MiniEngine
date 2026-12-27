@@ -304,7 +304,7 @@ void main() {
                 if (!texture) continue;
 
                 GLint textureWidth = 0, textureHeight = 0;
-                if (command.hasSourceRect || command.nineSliceEnabled) {
+                if (command.hasSourceRect || command.nineSliceEnabled || command.tileEnabled) {
                     glBindTexture(GL_TEXTURE_2D, texture);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &textureWidth);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &textureHeight);
@@ -392,6 +392,50 @@ void main() {
                             const float v1 = 1.f - sy1 / textureHeight;
                             addQuadRegion(command, texture, 1, u0, v0, u1, v1,
                                           dx0, dy0, dx1 - dx0, dy1 - dy0);
+                        }
+                    }
+                } else if (command.tileEnabled && textureWidth > 0 && textureHeight > 0) {
+                    const float sourceX = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.x, 0.f) : 0.f,
+                        0.f, (float)textureWidth);
+                    const float sourceY = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.y, 0.f) : 0.f,
+                        0.f, (float)textureHeight);
+                    const float sourceWidth = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.x, 0.f) : (float)textureWidth,
+                        0.f, (float)textureWidth - sourceX);
+                    const float sourceHeight = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.y, 0.f) : (float)textureHeight,
+                        0.f, (float)textureHeight - sourceY);
+                    const float destWidth = std::max(0.f, finite(command.rect.size.x, 0.f));
+                    const float destHeight = std::max(0.f, finite(command.rect.size.y, 0.f));
+
+                    // Tile at the source region's pixel size. The final row/column
+                    // samples only the matching fraction of the source region.
+                    if (sourceWidth > 0.f && sourceHeight > 0.f &&
+                        destWidth > 0.f && destHeight > 0.f) {
+                        const double columns = std::ceil((double)destWidth / sourceWidth);
+                        const double rows = std::ceil((double)destHeight / sourceHeight);
+                        constexpr double maxTileCount = 16384.0;
+                        if (columns > 0.0 && rows > 0.0 &&
+                            columns * rows <= maxTileCount) {
+                            for (double row = 0.0; row < rows; ++row) {
+                                const float dy = (float)(row * sourceHeight);
+                                const float tileHeight = std::min(sourceHeight, destHeight - dy);
+                                const float vTop = 1.f - sourceY / textureHeight;
+                                const float vBottom = 1.f -
+                                    (sourceY + sourceHeight * (tileHeight / sourceHeight)) / textureHeight;
+                                for (double column = 0.0; column < columns; ++column) {
+                                    const float dx = (float)(column * sourceWidth);
+                                    const float tileWidth = std::min(sourceWidth, destWidth - dx);
+                                    const float uLeft = sourceX / textureWidth;
+                                    const float uRight =
+                                        (sourceX + sourceWidth * (tileWidth / sourceWidth)) / textureWidth;
+                                    addQuadRegion(command, texture, 1,
+                                                  uLeft, vTop, uRight, vBottom,
+                                                  dx, dy, tileWidth, tileHeight);
+                                }
+                            }
                         }
                     }
                 } else {
