@@ -19,7 +19,7 @@ namespace ui {
 
 // OpenGL 3.3 renderer for Screen Space Overlay paint commands.
 // Coordinates are canvas pixels with a top-left origin.
-// Rotation is expressed in degrees. Nine-Slice is handled by a later stage.
+// Rotation is expressed in degrees. Image Nine-Slice borders are source-pixel units.
 class UIRenderer {
 public:
     UIRenderer() = default;
@@ -173,18 +173,23 @@ void main() {
             return std::isfinite(value) ? value : fallback;
         };
 
-        auto addQuad = [&](const UIPaintCommand& command, GLuint texture,
-                           int textureMode, float u0, float v0, float u1, float v1) {
+        auto addQuadRegion = [&](const UIPaintCommand& command, GLuint texture,
+                                 int textureMode, float u0, float v0, float u1, float v1,
+                                 float regionX, float regionY,
+                                 float regionWidth, float regionHeight) {
             const float x = finite(command.rect.position.x, 0.f);
             const float y = finite(command.rect.position.y, 0.f);
             const float width = std::max(0.f, finite(command.rect.size.x, 0.f));
             const float height = std::max(0.f, finite(command.rect.size.y, 0.f));
-            if (width <= 0.f || height <= 0.f) return;
+            if (width <= 0.f || height <= 0.f ||
+                regionWidth <= 0.f || regionHeight <= 0.f) return;
 
+            const float pivotX = std::clamp(finite(command.pivot.x, 0.5f), 0.f, 1.f);
+            const float pivotY = std::clamp(finite(command.pivot.y, 0.5f), 0.f, 1.f);
             const float sx = finite(command.scale.x, 1.f);
             const float sy = finite(command.scale.y, 1.f);
-            const float px = x + width * std::clamp(finite(command.pivot.x, 0.5f), 0.f, 1.f);
-            const float py = y + height * std::clamp(finite(command.pivot.y, 0.5f), 0.f, 1.f);
+            const float px = x + width * pivotX;
+            const float py = y + height * pivotY;
             const float angle = finite(command.rotation, 0.f) * 0.01745329251994329577f;
             const float cosine = std::cos(angle);
             const float sine = std::sin(angle);
@@ -205,14 +210,14 @@ void main() {
                 std::clamp(finite(command.color.a, 1.f), 0.f, 1.f)
             };
 
-            const UIVec2 p0 = transformPoint(-width * finite(command.pivot.x, 0.5f),
-                                             -height * finite(command.pivot.y, 0.5f));
-            const UIVec2 p1 = transformPoint(width * (1.f - finite(command.pivot.x, 0.5f)),
-                                             -height * finite(command.pivot.y, 0.5f));
-            const UIVec2 p2 = transformPoint(width * (1.f - finite(command.pivot.x, 0.5f)),
-                                             height * (1.f - finite(command.pivot.y, 0.5f)));
-            const UIVec2 p3 = transformPoint(-width * finite(command.pivot.x, 0.5f),
-                                             height * (1.f - finite(command.pivot.y, 0.5f)));
+            const float left = regionX - width * pivotX;
+            const float top = regionY - height * pivotY;
+            const float right = left + regionWidth;
+            const float bottom = top + regionHeight;
+            const UIVec2 p0 = transformPoint(left, top);
+            const UIVec2 p1 = transformPoint(right, top);
+            const UIVec2 p2 = transformPoint(right, bottom);
+            const UIVec2 p3 = transformPoint(left, bottom);
 
             const Vertex quad[6] = {
                 {p0.x,p0.y,u0,v0,color.r,color.g,color.b,color.a},
@@ -242,6 +247,12 @@ void main() {
                 batches.push_back({first, 6, texture, textureMode,
                                    command.hasClipRect, command.clipRect});
             }
+        };
+
+        auto addQuad = [&](const UIPaintCommand& command, GLuint texture,
+                           int textureMode, float u0, float v0, float u1, float v1) {
+            addQuadRegion(command, texture, textureMode, u0, v0, u1, v1,
+                          0.f, 0.f, command.rect.size.x, command.rect.size.y);
         };
 
         // Capture state before resolving textures: ResourceManager may bind new textures.
@@ -290,13 +301,100 @@ void main() {
                 const GLuint texture = resources.texture(command.resourceId);
                 if (!texture) continue;
 
-                float u0 = 0.f, v0 = 1.f, u1 = 1.f, v1 = 0.f;
-                if (command.hasSourceRect) {
-                    GLint textureWidth = 0, textureHeight = 0;
+                GLint textureWidth = 0, textureHeight = 0;
+                if (command.hasSourceRect || command.nineSliceEnabled) {
                     glBindTexture(GL_TEXTURE_2D, texture);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &textureWidth);
                     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &textureHeight);
-                    if (textureWidth > 0 && textureHeight > 0) {
+                }
+
+                if (command.nineSliceEnabled && textureWidth > 0 && textureHeight > 0) {
+                    const float sourceX = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.x, 0.f) : 0.f,
+                        0.f, (float)textureWidth);
+                    const float sourceY = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.position.y, 0.f) : 0.f,
+                        0.f, (float)textureHeight);
+                    const float sourceWidth = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.x, 0.f) : (float)textureWidth,
+                        0.f, (float)textureWidth - sourceX);
+                    const float sourceHeight = std::clamp(
+                        command.hasSourceRect ? finite(command.sourceRect.size.y, 0.f) : (float)textureHeight,
+                        0.f, (float)textureHeight - sourceY);
+
+                    if (sourceWidth <= 0.f || sourceHeight <= 0.f) continue;
+
+                    float sourceLeft = std::clamp(finite(command.nineSliceBorders.left, 0.f), 0.f, sourceWidth);
+                    float sourceRight = std::clamp(finite(command.nineSliceBorders.right, 0.f), 0.f, sourceWidth);
+                    float sourceTop = std::clamp(finite(command.nineSliceBorders.top, 0.f), 0.f, sourceHeight);
+                    float sourceBottom = std::clamp(finite(command.nineSliceBorders.bottom, 0.f), 0.f, sourceHeight);
+                    if (sourceLeft + sourceRight > sourceWidth && sourceLeft + sourceRight > 0.f) {
+                        const float factor = sourceWidth / (sourceLeft + sourceRight);
+                        sourceLeft *= factor;
+                        sourceRight *= factor;
+                    }
+                    if (sourceTop + sourceBottom > sourceHeight && sourceTop + sourceBottom > 0.f) {
+                        const float factor = sourceHeight / (sourceTop + sourceBottom);
+                        sourceTop *= factor;
+                        sourceBottom *= factor;
+                    }
+
+                    const float destWidth = std::max(0.f, finite(command.rect.size.x, 0.f));
+                    const float destHeight = std::max(0.f, finite(command.rect.size.y, 0.f));
+                    float destLeft = sourceLeft;
+                    float destRight = sourceRight;
+                    float destTop = sourceTop;
+                    float destBottom = sourceBottom;
+                    if (destLeft + destRight > destWidth && destLeft + destRight > 0.f) {
+                        const float factor = destWidth / (destLeft + destRight);
+                        destLeft *= factor;
+                        destRight *= factor;
+                    }
+                    if (destTop + destBottom > destHeight && destTop + destBottom > 0.f) {
+                        const float factor = destHeight / (destTop + destBottom);
+                        destTop *= factor;
+                        destBottom *= factor;
+                    }
+
+                    const float sourceXEdges[4] = {
+                        sourceX, sourceX + sourceLeft,
+                        sourceX + sourceWidth - sourceRight, sourceX + sourceWidth
+                    };
+                    const float sourceYEdges[4] = {
+                        sourceY, sourceY + sourceTop,
+                        sourceY + sourceHeight - sourceBottom, sourceY + sourceHeight
+                    };
+                    const float destXEdges[4] = {
+                        0.f, destLeft, destWidth - destRight, destWidth
+                    };
+                    const float destYEdges[4] = {
+                        0.f, destTop, destHeight - destBottom, destHeight
+                    };
+
+                    for (int row = 0; row < 3; ++row) {
+                        for (int column = 0; column < 3; ++column) {
+                            const float sx0 = sourceXEdges[column];
+                            const float sx1 = sourceXEdges[column + 1];
+                            const float sy0 = sourceYEdges[row];
+                            const float sy1 = sourceYEdges[row + 1];
+                            const float dx0 = destXEdges[column];
+                            const float dx1 = destXEdges[column + 1];
+                            const float dy0 = destYEdges[row];
+                            const float dy1 = destYEdges[row + 1];
+                            if (sx1 <= sx0 || sy1 <= sy0 || dx1 <= dx0 || dy1 <= dy0)
+                                continue;
+
+                            const float u0 = sx0 / textureWidth;
+                            const float u1 = sx1 / textureWidth;
+                            const float v0 = 1.f - sy0 / textureHeight;
+                            const float v1 = 1.f - sy1 / textureHeight;
+                            addQuadRegion(command, texture, 1, u0, v0, u1, v1,
+                                          dx0, dy0, dx1 - dx0, dy1 - dy0);
+                        }
+                    }
+                } else {
+                    float u0 = 0.f, v0 = 1.f, u1 = 1.f, v1 = 0.f;
+                    if (command.hasSourceRect && textureWidth > 0 && textureHeight > 0) {
                         const float sx = finite(command.sourceRect.position.x, 0.f);
                         const float sy = finite(command.sourceRect.position.y, 0.f);
                         const float sw = std::max(0.f, finite(command.sourceRect.size.x, 0.f));
@@ -306,8 +404,8 @@ void main() {
                         v0 = 1.f - std::clamp(sy / textureHeight, 0.f, 1.f);
                         v1 = 1.f - std::clamp((sy + sh) / textureHeight, 0.f, 1.f);
                     }
+                    addQuad(command, texture, 1, u0, v0, u1, v1);
                 }
-                addQuad(command, texture, 1, u0, v0, u1, v1);
             } else if (command.type == UIPaintCommandType::Text) {
                 drawText(command, fonts, addQuad);
             }
