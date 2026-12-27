@@ -43,6 +43,7 @@
 #include "ui/UIPaintCommand.hpp"
 #include "ui/UIPaintBuilder.hpp"
 #include "ui/UIRenderer.hpp"
+#include "ui/UIFontManager.hpp"
 
 namespace fs = std::filesystem;
 static const int PORT = 7777;
@@ -1148,6 +1149,31 @@ int main(int argc, char** argv) {
     glfwMakeContextCurrent(win); glfwSwapInterval(1);
     glewExperimental = GL_TRUE; glewInit();
     Renderer R; R.init();
+
+    // CPU-side font smoke test. Glyphs are rasterized now; atlas upload and
+    // actual text drawing are integrated in the following UI renderer stage.
+    ui::UIFontManager uiFonts;
+    if (uiFonts.initialize()) {
+        std::vector<std::string> fontFiles = vfs::list("fonts", ".ttf");
+        const auto otfFiles = vfs::list("fonts", ".otf");
+        fontFiles.insert(fontFiles.end(), otfFiles.begin(), otfFiles.end());
+        if (!fontFiles.empty() && uiFonts.loadFont(fontFiles.front())) {
+            const unsigned int testCodepoints[] = {
+                0x0041, 0x0055, 0x0052, // A U R
+                0x041F, 0x0440, 0x0438, 0x0432, 0x0435, 0x0442 // Привет
+            };
+            unsigned int rasterized = 0;
+            for (unsigned int codepoint : testCodepoints) {
+                ui::UIFontGlyph glyph;
+                if (uiFonts.rasterizeGlyph(fontFiles.front(), 24, codepoint, glyph))
+                    ++rasterized;
+            }
+            std::fprintf(stdout, "[ui-font] rasterized %u/%zu test glyphs (including Cyrillic)\\n",
+                         rasterized, sizeof(testCodepoints) / sizeof(testCodepoints[0]));
+        } else {
+            std::fprintf(stderr, "[ui-font] no loadable TTF/OTF font found in fonts/\\n");
+        }
+    }
 
     // Temporary visual smoke test for the new retained UI pipeline.
     ui::UIRuntime uiRuntime;
