@@ -6,9 +6,11 @@
 #include FT_FREETYPE_H
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -16,8 +18,8 @@
 
 namespace ui {
 
-// CPU-side glyph raster data. The renderer will upload this bitmap to the
-// shared glyph atlas in the next integration stage.
+// CPU-side glyph data. UV coordinates address a grayscale atlas page whose
+// origin is the top-left corner.
 struct UIFontGlyph {
     unsigned int codepoint = 0;
     int width = 0;
@@ -25,11 +27,28 @@ struct UIFontGlyph {
     int bearingX = 0;
     int bearingY = 0;
     float advanceX = 0.f;
+    int atlasPage = -1;
+    float u0 = 0.f;
+    float v0 = 0.f;
+    float u1 = 0.f;
+    float v1 = 0.f;
+    // Populated by rasterizeGlyph(). Cached atlas glyphs keep pixels in the
+    // atlas page and leave this vector empty to avoid duplicate storage.
+    std::vector<unsigned char> pixels;
+};
+
+struct UIFontAtlasPage {
+    int width = 0;
+    int height = 0;
     std::vector<unsigned char> pixels;
 };
 
 class UIFontManager {
 public:
+    static constexpr int DefaultAtlasWidth = 1024;
+    static constexpr int DefaultAtlasHeight = 1024;
+    static constexpr int DefaultAtlasPadding = 1;
+
     UIFontManager() = default;
     UIFontManager(const UIFontManager&) = delete;
     UIFontManager& operator=(const UIFontManager&) = delete;
@@ -49,6 +68,8 @@ public:
     }
 
     void shutdown() {
+        glyphCache_.clear();
+        atlasPages_.clear();
         fonts_.clear();
         if (library_) {
             FT_Done_FreeType(library_);
@@ -121,8 +142,10 @@ public:
                              static_cast<unsigned int>(bitmap.pixel_mode), fontPath.c_str());
                 return false;
             }
+            if (!bitmap.buffer || bitmap.pitch == 0) return false;
 
-            glyph.pixels.resize(static_cast<std::size_t>(glyph.width) * glyph.height);
+            glyph.pixels.resize(static_cast<std::size_t>(glyph.width) *
+                                static_cast<std::size_t>(glyph.height));
             for (int y = 0; y < glyph.height; ++y) {
                 const int sourceY = bitmap.pitch >= 0 ? y : glyph.height - 1 - y;
                 const unsigned char* source = bitmap.buffer +
@@ -131,14 +154,17 @@ public:
                     unsigned char alpha = 0;
                     if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
                         alpha = source[x];
-                        if (bitmap.num_grays > 1 && bitmap.num_grays != 256)
+                        if (bitmap.num_grays > 1 && bitmap.num_grays != 256) {
                             alpha = static_cast<unsigned char>(
                                 (static_cast<unsigned int>(alpha) * 255u) /
                                 (bitmap.num_grays - 1u));
+                        }
                     } else {
                         alpha = (source[x >> 3] & (0x80u >> (x & 7))) ? 255 : 0;
                     }
-                    glyph.pixels[static_cast<std::size_t>(y) * glyph.width + x] = alpha;
+                    glyph.pixels[static_cast<std::size_t>(y) *
+                                 static_cast<std::size_t>(glyph.width) +
+                                 static_cast<std::size_t>(x)] = alpha;
                 }
             }
         }
@@ -147,7 +173,66 @@ public:
         return true;
     }
 
+    // Rasterizes a glyph once and stores it in a dynamically growing collection
+    // of fixed-size CPU atlas pages. The returned pointer remains valid until
+    // shutdown(); atlas page indices are stable for the same lifetime.
+    const UIFontGlyph* requestGlyph(const std::string& fontPath,
+                                   unsigned int pixelSize,
+                                   unsigned int codepoint) {
+        if (pixelSize == 0) return nullptr;
+        const GlyphKey key{fontPath, pixelSize, codepoint};
+        const auto cached = glyphCache_.find(key);
+        if (cached != glyphCache_.end()) return &cached->second;
+
+        UIFontGlyph glyph;
+        if (!rasterizeGlyph(fontPath, pixelSize, codepoint, glyph))
+            return nullptr;
+
+        // Whitespace and other zero-area glyphs still need metrics, but do not
+        // consume atlas space.
+        if (glyph.width > 0 && glyph.height > 0) {
+            if (!insertIntoAtlas(glyph)) {
+                std::fprintf(stderr,
+                    "[ui-font] glyph %u at %u px does not fit atlas (%dx%d)\n",
+                    codepoint, pixelSize, atlasWidth_, atlasHeight_);
+                return nullptr;
+            }
+        }
+
+        auto inserted = glyphCache_.emplace(key, std::move(glyph));
+        return inserted.second ? &inserted.first->second : nullptr;
+    }
+
+    const UIFontGlyph* findGlyph(const std::string& fontPath,
+                                 unsigned int pixelSize,
+                                 unsigned int codepoint) const {
+        const GlyphKey key{fontPath, pixelSize, codepoint};
+        const auto found = glyphCache_.find(key);
+        return found == glyphCache_.end() ? nullptr : &found->second;
+    }
+
+    const UIFontAtlasPage* atlasPage(std::size_t index) const {
+        return index < atlasPages_.size() ? &atlasPages_[index] : nullptr;
+    }
+
+    std::size_t atlasPageCount() const { return atlasPages_.size(); }
+    std::size_t cachedGlyphCount() const { return glyphCache_.size(); }
     std::size_t loadedFontCount() const { return fonts_.size(); }
+
+    bool setAtlasSize(int width, int height) {
+        if (!glyphCache_.empty() || !atlasPages_.empty()) return false;
+        if (width < 16 || height < 16) return false;
+        atlasWidth_ = width;
+        atlasHeight_ = height;
+        return true;
+    }
+
+    bool setAtlasPadding(int padding) {
+        if (!glyphCache_.empty() || !atlasPages_.empty()) return false;
+        if (padding < 0 || padding > 16) return false;
+        atlasPadding_ = padding;
+        return true;
+    }
 
 private:
     struct Font {
@@ -160,8 +245,137 @@ private:
         }
     };
 
+    struct GlyphKey {
+        std::string fontPath;
+        unsigned int pixelSize = 0;
+        unsigned int codepoint = 0;
+
+        bool operator==(const GlyphKey& other) const {
+            return fontPath == other.fontPath &&
+                   pixelSize == other.pixelSize &&
+                   codepoint == other.codepoint;
+        }
+    };
+
+    struct GlyphKeyHash {
+        std::size_t operator()(const GlyphKey& key) const {
+            const std::size_t h1 = std::hash<std::string>{}(key.fontPath);
+            const std::size_t h2 = std::hash<unsigned int>{}(key.pixelSize);
+            const std::size_t h3 = std::hash<unsigned int>{}(key.codepoint);
+            return h1 ^ (h2 + static_cast<std::size_t>(0x9e3779b9u) +
+                         (h1 << 6) + (h1 >> 2)) ^
+                   (h3 + static_cast<std::size_t>(0x9e3779b9u) +
+                         (h2 << 6) + (h2 >> 2));
+        }
+    };
+
+    struct AtlasCursor {
+        int x = 0;
+        int y = 0;
+        int rowHeight = 0;
+    };
+
+    bool createAtlasPage() {
+        UIFontAtlasPage page;
+        page.width = atlasWidth_;
+        page.height = atlasHeight_;
+        page.pixels.assign(static_cast<std::size_t>(atlasWidth_) *
+                           static_cast<std::size_t>(atlasHeight_), 0);
+        atlasPages_.push_back(std::move(page));
+        atlasCursors_.push_back(AtlasCursor{});
+        return true;
+    }
+
+    bool tryPack(int width, int height, int& outX, int& outY) {
+        if (atlasPages_.empty()) createAtlasPage();
+
+        for (std::size_t pageIndex = 0; pageIndex < atlasPages_.size(); ++pageIndex) {
+            AtlasCursor& cursor = atlasCursors_[pageIndex];
+            int x = cursor.x;
+            int y = cursor.y;
+            int rowHeight = cursor.rowHeight;
+
+            if (x + width > atlasWidth_) {
+                x = 0;
+                y += rowHeight + atlasPadding_;
+                rowHeight = 0;
+            }
+            if (y + height > atlasHeight_) continue;
+
+            outX = x;
+            outY = y;
+            cursor.x = x + width + atlasPadding_;
+            cursor.y = y;
+            cursor.rowHeight = std::max(rowHeight, height);
+            return true;
+        }
+
+        createAtlasPage();
+        AtlasCursor& cursor = atlasCursors_.back();
+        if (width > atlasWidth_ || height > atlasHeight_) return false;
+        outX = 0;
+        outY = 0;
+        cursor.x = width + atlasPadding_;
+        cursor.y = 0;
+        cursor.rowHeight = height;
+        return true;
+    }
+
+    bool insertIntoAtlas(UIFontGlyph& glyph) {
+        if (glyph.width <= 0 || glyph.height <= 0) return true;
+        if (glyph.width > atlasWidth_ || glyph.height > atlasHeight_) return false;
+        if (glyph.pixels.size() != static_cast<std::size_t>(glyph.width) *
+                                   static_cast<std::size_t>(glyph.height))
+            return false;
+
+        int x = 0;
+        int y = 0;
+        if (!tryPack(glyph.width, glyph.height, x, y)) return false;
+
+        UIFontAtlasPage& page = atlasPages_.back();
+        // tryPack may have placed the glyph on an earlier page.
+        std::size_t pageIndex = atlasPages_.size() - 1;
+        for (std::size_t i = 0; i < atlasCursors_.size(); ++i) {
+            const AtlasCursor& cursor = atlasCursors_[i];
+            if (y <= cursor.y && y + glyph.height <= atlasHeight_ &&
+                x + glyph.width <= atlasWidth_) {
+                // The most recently packed rectangle is on the page whose
+                // cursor was advanced to (x + width + padding, y).
+                if (cursor.x == x + glyph.width + atlasPadding_ &&
+                    cursor.y == y) {
+                    pageIndex = i;
+                    break;
+                }
+            }
+        }
+        UIFontAtlasPage& target = atlasPages_[pageIndex];
+        for (int row = 0; row < glyph.height; ++row) {
+            const unsigned char* source = glyph.pixels.data() +
+                static_cast<std::size_t>(row) * static_cast<std::size_t>(glyph.width);
+            unsigned char* destination = target.pixels.data() +
+                static_cast<std::size_t>(y + row) * static_cast<std::size_t>(target.width) +
+                static_cast<std::size_t>(x);
+            std::copy(source, source + glyph.width, destination);
+        }
+
+        glyph.atlasPage = static_cast<int>(pageIndex);
+        glyph.u0 = static_cast<float>(x) / static_cast<float>(target.width);
+        glyph.v0 = static_cast<float>(y) / static_cast<float>(target.height);
+        glyph.u1 = static_cast<float>(x + glyph.width) / static_cast<float>(target.width);
+        glyph.v1 = static_cast<float>(y + glyph.height) / static_cast<float>(target.height);
+        glyph.pixels.clear();
+        glyph.pixels.shrink_to_fit();
+        return true;
+    }
+
     FT_Library library_ = nullptr;
     std::unordered_map<std::string, std::unique_ptr<Font>> fonts_;
+    std::unordered_map<GlyphKey, UIFontGlyph, GlyphKeyHash> glyphCache_;
+    std::vector<UIFontAtlasPage> atlasPages_;
+    std::vector<AtlasCursor> atlasCursors_;
+    int atlasWidth_ = DefaultAtlasWidth;
+    int atlasHeight_ = DefaultAtlasHeight;
+    int atlasPadding_ = DefaultAtlasPadding;
 };
 
 } // namespace ui
