@@ -279,12 +279,14 @@ public:
         const std::string key = vfs::norm(path);
         if (key.empty() || !loadFont(key)) return false;
 
-        std::size_t& references = fontReferences_[key];
-        if (references == std::numeric_limits<std::size_t>::max()) {
-            if (references == 0) fontReferences_.erase(key);
-            return false;
+        auto found = fontReferences_.find(key);
+        if (found == fontReferences_.end()) {
+            fontReferences_.emplace(key, 1);
+            return true;
         }
-        ++references;
+        if (found->second == std::numeric_limits<std::size_t>::max())
+            return false;
+        ++found->second;
         return true;
     }
 
