@@ -225,7 +225,8 @@ private:
                    << (image->nineSliceEnabled() ? 1 : 0) << ' '
                    << borders.left << ' ' << borders.top << ' '
                    << borders.right << ' ' << borders.bottom << ' '
-                   << (image->tileEnabled() ? 1 : 0) << '\n';
+                   << (image->tileEnabled() ? 1 : 0) << ' '
+                   << static_cast<int>(image->fitMode()) << '\n';
         } else if (const auto* button = dynamic_cast<const UIButton*>(&node)) {
             stream << "BUTTON " << quote(button->label()) << ' '
                    << (button->interactable() ? 1 : 0) << '\n';
@@ -380,8 +381,10 @@ private:
 
     static bool readImage(const std::string& line, UIImage& image) {
         std::istringstream stream(line);
-        std::string token, texture, extra;
-        int hasRect = 0, nineSlice = 0, tileEnabled = 0;
+        std::string token, texture;
+        int hasRect = 0, nineSlice = 0;
+        int tileEnabled = 0, fitMode = 0;
+        bool hasTileField = false, hasFitModeField = false;
         UIRect rect;
         UIMargins borders;
         if (!(stream >> token) || token != "IMAGE" ||
@@ -393,13 +396,26 @@ private:
             (nineSlice != 0 && nineSlice != 1))
             return false;
 
-        const bool hasTileField = static_cast<bool>(stream >> tileEnabled);
-        if (hasTileField && (tileEnabled != 0 && tileEnabled != 1))
+        stream >> std::ws;
+        if (stream.peek() != std::char_traits<char>::eof()) {
+            if (!(stream >> tileEnabled) || (tileEnabled != 0 && tileEnabled != 1))
+                return false;
+            hasTileField = true;
+
+            stream >> std::ws;
+            if (stream.peek() != std::char_traits<char>::eof()) {
+                if (!(stream >> fitMode) ||
+                    fitMode < static_cast<int>(UIImageFitMode::Stretch) ||
+                    fitMode > static_cast<int>(UIImageFitMode::Cover))
+                    return false;
+                hasFitModeField = true;
+            }
+        }
+
+        stream >> std::ws;
+        if (stream.peek() != std::char_traits<char>::eof())
             return false;
-        if (!hasTileField && !stream.eof())
-            return false;
-        if (stream >> extra)
-            return false;
+
         const float values[] = {rect.position.x, rect.position.y, rect.size.x,
             rect.size.y, borders.left, borders.top, borders.right, borders.bottom};
         for (float value : values) if (!finite(value)) return false;
@@ -409,6 +425,9 @@ private:
         image.setNineSliceEnabled(nineSlice != 0);
         image.setNineSliceBorders(borders);
         image.setTileEnabled(hasTileField && tileEnabled != 0);
+        image.setFitMode(hasFitModeField
+            ? static_cast<UIImageFitMode>(fitMode)
+            : UIImageFitMode::Stretch);
         return true;
     }
 
