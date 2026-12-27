@@ -395,6 +395,20 @@ void main() {
                         }
                     }
                 } else if (command.tileEnabled && textureWidth > 0 && textureHeight > 0) {
+                    const float destWidth = std::max(0.f, finite(command.rect.size.x, 0.f));
+                    const float destHeight = std::max(0.f, finite(command.rect.size.y, 0.f));
+
+                    // For a full texture, let the sampler repeat UVs directly.
+                    // This avoids generating many tiny quads and relies on the
+                    // ResourceManager texture's GL_REPEAT wrap mode.
+                    if (!command.hasSourceRect) {
+                        if (destWidth > 0.f && destHeight > 0.f) {
+                            addQuad(command, texture, 1,
+                                    0.f, 1.f,
+                                    destWidth / (float)textureWidth,
+                                    1.f - destHeight / (float)textureHeight);
+                        }
+                    } else {
                     const float sourceX = std::clamp(
                         command.hasSourceRect ? finite(command.sourceRect.position.x, 0.f) : 0.f,
                         0.f, (float)textureWidth);
@@ -437,6 +451,7 @@ void main() {
                                 }
                             }
                         }
+                    }
                     }
                 } else {
                     float u0 = 0.f, v0 = 1.f, u1 = 1.f, v1 = 0.f;
