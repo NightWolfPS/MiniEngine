@@ -1148,6 +1148,46 @@ int main(int argc, char** argv) {
     glfwMakeContextCurrent(win); glfwSwapInterval(1);
     glewExperimental = GL_TRUE; glewInit();
     Renderer R; R.init();
+
+    // Temporary visual smoke test for the new retained UI pipeline.
+    ui::UIRuntime uiRuntime;
+    ui::UIRenderer uiRenderer;
+    ui::UIPaintCommandList uiPaintCommands;
+    if (!uiRenderer.initialize())
+        std::fprintf(stderr, "[ui] renderer initialization failed; UI test overlay disabled\\n");
+
+    ui::UILayer* uiTestLayer = uiRuntime.createLayer("UI Renderer Test", 1000);
+    if (uiTestLayer) {
+        uiTestLayer->setDisplaySpace(ui::UIDisplaySpace::ScreenOverlay);
+        uiTestLayer->setInputPolicy(ui::UIInputPolicy::None);
+
+        auto testDocument = std::make_unique<ui::UIDocument>("renderer_smoke_test");
+        auto card = std::make_unique<ui::UIPanel>(testDocument->createId(), "Test Card");
+        card->transform().position = {24.f, 24.f};
+        card->transform().size = {260.f, 112.f};
+        card->appearance().tint = {0.055f, 0.075f, 0.085f, 0.96f};
+
+        auto accent = std::make_unique<ui::UIPanel>(testDocument->createId(), "Accent");
+        accent->transform().position = {0.f, 0.f};
+        accent->transform().size = {260.f, 4.f};
+        accent->appearance().tint = {0.20f, 0.82f, 0.88f, 1.f};
+        card->addChild(std::move(accent));
+
+        auto sampleA = std::make_unique<ui::UIPanel>(testDocument->createId(), "Sample A");
+        sampleA->transform().position = {16.f, 24.f};
+        sampleA->transform().size = {104.f, 64.f};
+        sampleA->appearance().tint = {0.91f, 0.63f, 0.20f, 1.f};
+        card->addChild(std::move(sampleA));
+
+        auto sampleB = std::make_unique<ui::UIPanel>(testDocument->createId(), "Sample B");
+        sampleB->transform().position = {132.f, 24.f};
+        sampleB->transform().size = {112.f, 64.f};
+        sampleB->appearance().tint = {0.20f, 0.82f, 0.88f, 0.72f};
+        card->addChild(std::move(sampleB));
+
+        if (testDocument->addChild(testDocument->root()->id(), std::move(card)))
+            uiTestLayer->addDocument(std::move(testDocument));
+    }
     glfwSetDropCallback(win, dropCb);
     if (mode == "shot") {   // один кадр сцены с заданной камерой -> PNG
         Scene sc; if (!sc.load(scenePath)) { std::fprintf(stderr, "Cannot load %s\n", scenePath.c_str()); R.shutdown(); glfwTerminate(); return 1; }
@@ -1907,6 +1947,27 @@ int main(int argc, char** argv) {
         }
         if ((editing || playing) && !(playing && sim && sim->isSceneLoading()) && editorLoadPhase == EditorSceneLoadPhase::Idle) R.draw(view, view3, proj3, eye, editing ? sel : -1, editing ? -1 : myEnt, editing, editing ? &selectedEntities : nullptr, editing && polygonPaintMode, editing ? selectedSurfaceEntity : -1, editing ? selectedSurfaceId : -1, editing ? &selectedSurfaces : nullptr);
         else { glClearColor(0.05f, 0.06f, 0.09f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
+
+        // ----- New UI Runtime overlay (temporary renderer smoke test) -----
+        if (uiRenderer.ready()) {
+            int framebufferWidth = 0, framebufferHeight = 0;
+            glfwGetFramebufferSize(win, &framebufferWidth, &framebufferHeight);
+            if (framebufferWidth > 0 && framebufferHeight > 0) {
+                const ui::UIRect viewport{{0.f, 0.f},
+                    {(float)framebufferWidth, (float)framebufferHeight}};
+                for (const auto& layer : uiRuntime.layers()) {
+                    if (!layer || !layer->visible() ||
+                        layer->displaySpace() != ui::UIDisplaySpace::ScreenOverlay)
+                        continue;
+                    for (const auto& entry : layer->documents()) {
+                        if (!entry.document) continue;
+                        ui::UILayoutEngine::calculate(*entry.document->root(), viewport);
+                        ui::UIPaintBuilder::build(*entry.document, uiPaintCommands, layer->opacity());
+                        uiRenderer.draw(uiPaintCommands, framebufferWidth, framebufferHeight, R.resources);
+                    }
+                }
+            }
+        }
 
         // ----- Меню игры (главное, пауза и любые свои экраны) -----
         {
@@ -2951,6 +3012,8 @@ int main(int argc, char** argv) {
     if (playing && netMode != 2 && sim) sim->saveCurrentScene();
     nhost.close(); ncl.close();
     ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();
+    uiRuntime.clear();
+    uiRenderer.shutdown();
     R.shutdown();
     audio.shutdown();
     glfwTerminate(); return 0;
