@@ -368,7 +368,7 @@ private:
     }
 
     template <typename AddQuad>
-    static void drawText(const UIPaintCommand& command, UIFontManager& fonts, AddQuad& addQuad) {
+    void drawText(const UIPaintCommand& command, UIFontManager& fonts, AddQuad& addQuad) {
         const std::string fontPath = command.resourceId.empty()
             ? fonts.firstFontPath() : command.resourceId;
         if (fontPath.empty() || !fonts.hasFont(fontPath) || command.text.empty())
