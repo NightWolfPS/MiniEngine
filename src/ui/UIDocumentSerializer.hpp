@@ -203,7 +203,10 @@ private:
 
         if (const auto* widget = dynamic_cast<const UIWidget*>(&node)) {
             stream << "WIDGET " << (widget->enabled() ? 1 : 0) << ' '
-                   << (widget->focusable() ? 1 : 0) << '\n';
+                   << (widget->focusable() ? 1 : 0);
+            if (const auto* container = dynamic_cast<const UIContainer*>(&node))
+                stream << ' ' << (container->clipChildren() ? 1 : 0);
+            stream << '\n';
         }
 
         if (const auto* text = dynamic_cast<const UIText*>(&node)) {
@@ -330,13 +333,26 @@ private:
         if (!widget) return false;
         std::istringstream stream(line);
         std::string token, extra;
-        int enabled = 0, focusable = 0;
+        int enabled = 0, focusable = 0, clipChildren = 0;
         if (!(stream >> token >> enabled >> focusable) || token != "WIDGET" ||
-            (stream >> extra) || (enabled != 0 && enabled != 1) ||
+            (enabled != 0 && enabled != 1) ||
             (focusable != 0 && focusable != 1))
             return false;
+
+        const bool hasClipChildren = static_cast<bool>(stream >> clipChildren);
+        if (hasClipChildren) {
+            if ((clipChildren != 0 && clipChildren != 1) ||
+                !dynamic_cast<UIContainer*>(&node))
+                return false;
+        } else if (!stream.eof()) {
+            return false;
+        }
+        if (stream >> extra) return false;
+
         widget->setEnabled(enabled != 0);
         widget->setFocusable(focusable != 0);
+        if (auto* container = dynamic_cast<UIContainer*>(&node))
+            container->setClipChildren(hasClipChildren && clipChildren != 0);
         return true;
     }
 
