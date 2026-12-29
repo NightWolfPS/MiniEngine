@@ -173,6 +173,7 @@ void main(){
 
     void draw(Scene& s, const glm::mat4& view, const glm::mat4& proj, glm::vec3 cam, int selected, int skipId, bool gizmos) {
         resources.beginFrame();
+        beginMeshCacheFrame();
         glClearColor(0.45f * (0.2f + s.sun), 0.62f * (0.2f + s.sun), 0.85f * (0.2f + s.sun), 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(prog);
@@ -334,11 +335,13 @@ void main(){
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
         resources.collectUnused();
+        collectMeshCache();
     }
 
     // Call while the OpenGL context is still current.
     void shutdown() {
         resources.clear();
+        clearMeshCache();
         for (auto& [key, gpu] : roomGL) {
             if (gpu.vbo) glDeleteBuffers(1, &gpu.vbo);
             if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
